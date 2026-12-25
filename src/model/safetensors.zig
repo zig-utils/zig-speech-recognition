@@ -269,7 +269,7 @@ fn loadWhisperFromBytesInternal(allocator: std.mem.Allocator, bytes: []const u8,
             rows = e.shape[0];
             cols = e.shape[1] * e.shape[2];
         }
-        try ggml.assignTensorOpt(allocator, &model, canonical, e.dtype, rows, cols, nelements, payload, borrow);
+        try ggml.assignTensorEx(allocator, &model, canonical, e.dtype, rows, cols, nelements, payload, borrow);
     }
     return model;
 }
