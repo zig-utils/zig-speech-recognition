@@ -117,13 +117,26 @@ pub const MoonshineModel = struct {
         const d = self.cfg.d_model;
         const h_dim = d / self.cfg.n_heads;
 
-        // Stage 1: Conv1d(1 -> d, k=127, s=64) + tanh
+        // Stage 1: Conv1d(1 -> d, k=127, s=64) + SIMD tanh
         if (pcm_16k.len < 384) return error.AudioTooShort;
         const t1 = (pcm_16k.len - 127) / 64 + 1;
         const c1 = try allocator.alloc(f32, d * t1);
         defer allocator.free(c1);
         try ops.conv1d(allocator, pcm_16k, 1, pcm_16k.len, &self.conv1_w, null, 127, 64, 0, c1, n_threads);
-        for (c1) |*v| v.* = std.math.tanh(v.*);
+        {
+            const V4 = @Vector(4, f32);
+            const lo_v: V4 = @splat(-10.0);
+            const hi_v: V4 = @splat(10.0);
+            const two_v: V4 = @splat(2.0);
+            const one_v: V4 = @splat(1.0);
+            var i: usize = 0;
+            while (i + 4 <= c1.len) : (i += 4) {
+                const xv = @min(hi_v, @max(lo_v, @as(V4, c1[i..][0..4].*)));
+                const e2x = @exp(two_v * xv);
+                c1[i..][0..4].* = (e2x - one_v) / (e2x + one_v);
+            }
+            while (i < c1.len) : (i += 1) c1[i] = std.math.tanh(c1[i]);
+        }
 
         // Stage 2: Conv1d(d -> 2*d or d, k=7, s=3) + multi-threaded GELU
         const c2_ch = self.conv2_w.rows;
@@ -224,6 +237,7 @@ pub const MoonshineModel = struct {
         proj: []f32 = &.{},
         gate: []f32 = &.{},
         up: []f32 = &.{},
+        q8_scratch: []u8 = &.{},
 
         pub fn init(allocator: std.mem.Allocator, d: usize, ff_dim: usize) !DecodeWorkspace {
             const x = try allocator.alloc(f32, d);
@@ -239,7 +253,10 @@ pub const MoonshineModel = struct {
             const gate = try allocator.alloc(f32, ff_dim);
             errdefer allocator.free(gate);
             const up = try allocator.alloc(f32, ff_dim);
-            return .{ .x = x, .norm = norm, .q = q, .attn_out = attn_out, .proj = proj, .gate = gate, .up = up };
+            errdefer allocator.free(up);
+            const max_k = @max(d, ff_dim);
+            const q8_scratch = try allocator.alloc(u8, ((max_k + 31) / 32) * 34);
+            return .{ .x = x, .norm = norm, .q = q, .attn_out = attn_out, .proj = proj, .gate = gate, .up = up, .q8_scratch = q8_scratch };
         }
 
         pub fn deinit(self: *DecodeWorkspace, allocator: std.mem.Allocator) void {
@@ -250,6 +267,7 @@ pub const MoonshineModel = struct {
             if (self.proj.len > 0) allocator.free(self.proj);
             if (self.gate.len > 0) allocator.free(self.gate);
             if (self.up.len > 0) allocator.free(self.up);
+            if (self.q8_scratch.len > 0) allocator.free(self.q8_scratch);
             self.* = .{};
         }
     };
@@ -299,18 +317,18 @@ pub const MoonshineModel = struct {
                 .{ .w = &blk.k_w, .bias = null, .y = k_slot },
                 .{ .w = &blk.v_w, .bias = null, .y = v_slot },
             };
-            gemm.linearForwardMulti(1, ws.norm, &qkv, n_threads);
+            gemm.linearForwardMultiEx(1, ws.norm, &qkv, ws.q8_scratch, n_threads);
             ops.applyRoPE(ws.q, 1, self.cfg.n_heads, h_dim, self.cfg.rotary_dim, pos, self.cfg.rope_theta);
             ops.applyRoPE(k_slot, 1, self.cfg.n_heads, h_dim, self.cfg.rotary_dim, pos, self.cfg.rope_theta);
             ops.flashAttentionMT(ws.q, self_kv.layerKPrefix(li, new_len), self_kv.layerVPrefix(li, new_len), ws.attn_out, 1, new_len, self.cfg.n_heads, h_dim, true, pos, null, n_threads);
-            gemm.linearForward(1, &blk.o_w, ws.attn_out, null, ws.proj, n_threads);
+            gemm.linearForwardEx(1, &blk.o_w, ws.attn_out, null, ws.proj, 0, blk.o_w.rows, ws.q8_scratch, n_threads);
             ops.addInplace(ws.x, ws.proj);
 
             // 2. Cross-Attention
             ops.rmsNorm(ws.x, blk.norm2_w, ws.norm, 1, d, 1e-5);
-            gemm.linearForward(1, &blk.cross_q_w, ws.norm, null, ws.q, n_threads);
+            gemm.linearForwardEx(1, &blk.cross_q_w, ws.norm, null, ws.q, 0, blk.cross_q_w.rows, ws.q8_scratch, n_threads);
             ops.flashAttentionMT(ws.q, cross_kv.layerK(li), cross_kv.layerV(li), ws.attn_out, 1, cross_kv.enc_len, self.cfg.n_heads, h_dim, false, 0, null, n_threads);
-            gemm.linearForward(1, &blk.cross_o_w, ws.attn_out, null, ws.proj, n_threads);
+            gemm.linearForwardEx(1, &blk.cross_o_w, ws.attn_out, null, ws.proj, 0, blk.cross_o_w.rows, ws.q8_scratch, n_threads);
             ops.addInplace(ws.x, ws.proj);
 
             // 3. Fused Gate/Up SwiGLU MLP
@@ -319,15 +337,15 @@ pub const MoonshineModel = struct {
                 .{ .w = &blk.gate_w, .bias = null, .y = ws.gate },
                 .{ .w = &blk.up_w, .bias = null, .y = ws.up },
             };
-            gemm.linearForwardMulti(1, ws.norm, &gu, n_threads);
+            gemm.linearForwardMultiEx(1, ws.norm, &gu, ws.q8_scratch, n_threads);
             ops.swiglu(ws.gate, ws.up, ws.gate);
-            gemm.linearForward(1, &blk.down_w, ws.gate, null, ws.proj, n_threads);
+            gemm.linearForwardEx(1, &blk.down_w, ws.gate, null, ws.proj, 0, blk.down_w.rows, ws.q8_scratch, n_threads);
             ops.addInplace(ws.x, ws.proj);
         }
         self_kv.len = new_len;
 
         ops.rmsNorm(ws.x, self.dec_norm_w, ws.norm, 1, d, 1e-5);
-        gemm.linearForward(1, &self.embed_tokens, ws.norm, null, logits_out[0..self.cfg.vocab_size], n_threads);
+        gemm.linearForwardEx(1, &self.embed_tokens, ws.norm, null, logits_out[0..self.cfg.vocab_size], 0, self.cfg.vocab_size, ws.q8_scratch, n_threads);
     }
 
     /// End-to-end greedy Moonshine transcription for variable-length 16 kHz mono PCM.
@@ -360,19 +378,30 @@ pub const MoonshineModel = struct {
         var ws = try DecodeWorkspace.init(allocator, self.cfg.d_model, self.cfg.ff_dim);
         defer ws.deinit(allocator);
 
+        const decoder_mod = @import("../decode/decoder.zig");
         var cur_tok = bos_token;
         for (0..max_tokens) |_| {
             try self.decodeStepWithWorkspace(&ws, cur_tok, &cross_kv, &self_kv, logits, n_threads);
+            // SIMD max + exact argmax over 32k Moonshine vocabulary
+            var mv: @Vector(4, f32) = @splat(-std.math.inf(f32));
+            var li: usize = 0;
+            while (li + 4 <= logits.len) : (li += 4) {
+                mv = @max(mv, @as(@Vector(4, f32), logits[li..][0..4].*));
+            }
+            var best_val: f32 = @reduce(.Max, mv);
+            while (li < logits.len) : (li += 1) {
+                if (logits[li] > best_val) best_val = logits[li];
+            }
             var best_id: u32 = 0;
-            var best_val: f32 = -std.math.inf(f32);
             for (logits, 0..) |v, idx| {
-                if (v > best_val) {
-                    best_val = v;
+                if (v == best_val) {
                     best_id = @intCast(idx);
+                    break;
                 }
             }
             if (best_id == eos_token) break;
             try generated.append(allocator, best_id);
+            if (decoder_mod.hasRepetitionLoop(generated.items)) break;
             cur_tok = best_id;
         }
         return self.tokenizer.decode(allocator, generated.items);

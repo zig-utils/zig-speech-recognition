@@ -291,6 +291,159 @@ const msl_source: [:0]const u8 =
     \\        Y[col] = total;
     \\    }
     \\}
+    \\
+    \\kernel void gemv_f16(
+    \\    device const float* X [[buffer(0)]],
+    \\    device const half* W [[buffer(1)]],
+    \\    device const float* B [[buffer(2)]],
+    \\    device float* Y [[buffer(3)]],
+    \\    constant MatmulParams& p [[buffer(4)]],
+    \\    uint tgid [[threadgroup_position_in_grid]],
+    \\    uint lane [[thread_index_in_simdgroup]])
+    \\{
+    \\    uint col = tgid;
+    \\    if (col >= p.N) return;
+    \\    device const half* wrow = W + col * p.K;
+    \\    float4 acc4 = float4(0.0f);
+    \\    for (uint k = lane * 4; k + 4 <= p.K; k += 128) {
+    \\        acc4 = fma(*(device const float4*)(X + k), float4(*(device const half4*)(wrow + k)), acc4);
+    \\    }
+    \\    float total = simd_sum(acc4.x + acc4.y + acc4.z + acc4.w);
+    \\    if (lane == 0) {
+    \\        if (p.has_bias != 0) total += B[col];
+    \\        Y[col] = total;
+    \\    }
+    \\}
+    \\
+    \\kernel void gemv_q4_0(
+    \\    device const float* X [[buffer(0)]],
+    \\    device const uchar* W [[buffer(1)]],
+    \\    device const float* B [[buffer(2)]],
+    \\    device float* Y [[buffer(3)]],
+    \\    constant MatmulParams& p [[buffer(4)]],
+    \\    uint tgid [[threadgroup_position_in_grid]],
+    \\    uint lane [[thread_index_in_simdgroup]])
+    \\{
+    \\    uint col = tgid;
+    \\    if (col >= p.N) return;
+    \\    uint nb = p.K / 32;
+    \\    device const uchar* wrow = W + col * nb * 18;
+    \\    float partial = 0.0f;
+    \\    for (uint b = lane; b < nb; b += 32) {
+    \\        device const uchar* blk = wrow + b * 18;
+    \\        half d = *(device const half*)blk;
+    \\        device const float* xb = X + b * 32;
+    \\        float4 s0 = float4(0.0f), s1 = float4(0.0f);
+    \\        for (uint j = 0; j < 16; j += 4) {
+    \\            uchar b0 = blk[2 + j], b1 = blk[3 + j], b2 = blk[4 + j], b3 = blk[5 + j];
+    \\            float4 lo = float4(int(b0 & 15) - 8, int(b1 & 15) - 8, int(b2 & 15) - 8, int(b3 & 15) - 8);
+    \\            float4 hi = float4(int(b0 >> 4) - 8, int(b1 >> 4) - 8, int(b2 >> 4) - 8, int(b3 >> 4) - 8);
+    \\            s0 = fma(lo, *(device const float4*)(xb + j), s0);
+    \\            s1 = fma(hi, *(device const float4*)(xb + 16 + j), s1);
+    \\        }
+    \\        float4 st = s0 + s1;
+    \\        partial = fma(st.x + st.y + st.z + st.w, float(d), partial);
+    \\    }
+    \\    float total = simd_sum(partial);
+    \\    if (lane == 0) {
+    \\        if (p.has_bias != 0) total += B[col];
+    \\        Y[col] = total;
+    \\    }
+    \\}
+    \\
+    \\kernel void gemv_q5_0(
+    \\    device const float* X [[buffer(0)]],
+    \\    device const uchar* W [[buffer(1)]],
+    \\    device const float* B [[buffer(2)]],
+    \\    device float* Y [[buffer(3)]],
+    \\    constant MatmulParams& p [[buffer(4)]],
+    \\    uint tgid [[threadgroup_position_in_grid]],
+    \\    uint lane [[thread_index_in_simdgroup]])
+    \\{
+    \\    uint col = tgid;
+    \\    if (col >= p.N) return;
+    \\    uint nb = p.K / 32;
+    \\    device const uchar* wrow = W + col * nb * 22;
+    \\    float partial = 0.0f;
+    \\    for (uint b = lane; b < nb; b += 32) {
+    \\        device const uchar* blk = wrow + b * 22;
+    \\        half d = *(device const half*)blk;
+    \\        uint qh = uint(blk[2]) | (uint(blk[3]) << 8) | (uint(blk[4]) << 16) | (uint(blk[5]) << 24);
+    \\        device const float* xb = X + b * 32;
+    \\        float4 s0 = float4(0.0f), s1 = float4(0.0f);
+    \\        for (uint j = 0; j < 16; j += 4) {
+    \\            uchar c0 = blk[6 + j], c1 = blk[7 + j], c2 = blk[8 + j], c3 = blk[9 + j];
+    \\            float4 lo = float4(
+    \\                int((c0 & 15) | (((qh >> (j + 0)) & 1) << 4)) - 16,
+    \\                int((c1 & 15) | (((qh >> (j + 1)) & 1) << 4)) - 16,
+    \\                int((c2 & 15) | (((qh >> (j + 2)) & 1) << 4)) - 16,
+    \\                int((c3 & 15) | (((qh >> (j + 3)) & 1) << 4)) - 16);
+    \\            float4 hi = float4(
+    \\                int((c0 >> 4) | (((qh >> (j + 16)) & 1) << 4)) - 16,
+    \\                int((c1 >> 4) | (((qh >> (j + 17)) & 1) << 4)) - 16,
+    \\                int((c2 >> 4) | (((qh >> (j + 18)) & 1) << 4)) - 16,
+    \\                int((c3 >> 4) | (((qh >> (j + 19)) & 1) << 4)) - 16);
+    \\            s0 = fma(lo, *(device const float4*)(xb + j), s0);
+    \\            s1 = fma(hi, *(device const float4*)(xb + 16 + j), s1);
+    \\        }
+    \\        float4 st = s0 + s1;
+    \\        partial = fma(st.x + st.y + st.z + st.w, float(d), partial);
+    \\    }
+    \\    float total = simd_sum(partial);
+    \\    if (lane == 0) {
+    \\        if (p.has_bias != 0) total += B[col];
+    \\        Y[col] = total;
+    \\    }
+    \\}
+    \\
+    \\kernel void gemv_q5_1(
+    \\    device const float* X [[buffer(0)]],
+    \\    device const uchar* W [[buffer(1)]],
+    \\    device const float* B [[buffer(2)]],
+    \\    device float* Y [[buffer(3)]],
+    \\    constant MatmulParams& p [[buffer(4)]],
+    \\    uint tgid [[threadgroup_position_in_grid]],
+    \\    uint lane [[thread_index_in_simdgroup]])
+    \\{
+    \\    uint col = tgid;
+    \\    if (col >= p.N) return;
+    \\    uint nb = p.K / 32;
+    \\    device const uchar* wrow = W + col * nb * 24;
+    \\    float partial = 0.0f;
+    \\    for (uint b = lane; b < nb; b += 32) {
+    \\        device const uchar* blk = wrow + b * 24;
+    \\        half d = *(device const half*)blk;
+    \\        half m = *(device const half*)(blk + 2);
+    \\        uint qh = uint(blk[4]) | (uint(blk[5]) << 8) | (uint(blk[6]) << 16) | (uint(blk[7]) << 24);
+    \\        device const float* xb = X + b * 32;
+    \\        float4 s0 = float4(0.0f), s1 = float4(0.0f), sx = float4(0.0f);
+    \\        for (uint j = 0; j < 16; j += 4) {
+    \\            uchar c0 = blk[8 + j], c1 = blk[9 + j], c2 = blk[10 + j], c3 = blk[11 + j];
+    \\            float4 lo = float4(
+    \\                float((c0 & 15) | (((qh >> (j + 0)) & 1) << 4)),
+    \\                float((c1 & 15) | (((qh >> (j + 1)) & 1) << 4)),
+    \\                float((c2 & 15) | (((qh >> (j + 2)) & 1) << 4)),
+    \\                float((c3 & 15) | (((qh >> (j + 3)) & 1) << 4)));
+    \\            float4 hi = float4(
+    \\                float((c0 >> 4) | (((qh >> (j + 16)) & 1) << 4)),
+    \\                float((c1 >> 4) | (((qh >> (j + 17)) & 1) << 4)),
+    \\                float((c2 >> 4) | (((qh >> (j + 18)) & 1) << 4)),
+    \\                float((c3 >> 4) | (((qh >> (j + 19)) & 1) << 4)));
+    \\            float4 x0 = *(device const float4*)(xb + j);
+    \\            float4 x1 = *(device const float4*)(xb + 16 + j);
+    \\            s0 = fma(lo, x0, s0);
+    \\            s1 = fma(hi, x1, s1);
+    \\            sx += x0 + x1;
+    \\        }
+    \\        float4 st = s0 + s1;
+    \\        partial = fma(st.x + st.y + st.z + st.w, float(d), partial) + (sx.x + sx.y + sx.z + sx.w) * float(m);
+    \\    }
+    \\    float total = simd_sum(partial);
+    \\    if (lane == 0) {
+    \\        if (p.has_bias != 0) total += B[col];
+    \\        Y[col] = total;
+    \\    }
+    \\}
 ;
 
 const Impl = if (enabled) struct {
@@ -356,12 +509,16 @@ const Impl = if (enabled) struct {
     var queue: id = null;
     var pso_f32: id = null;
     var pso_f16: id = null;
+    var pso_gemv_f16: id = null;
     var pso_q8: id = null;
     var pso_gemv_q8: id = null;
     var pso_q4: id = null;
+    var pso_gemv_q4: id = null;
     var pso_q4_1: id = null;
     var pso_q5_0: id = null;
+    var pso_gemv_q5_0: id = null;
     var pso_q5_1: id = null;
+    var pso_gemv_q5_1: id = null;
     var dummy_bias_buf: id = null;
 
     // Persistent reusable unified-memory activation & output scratch buffers (zero per-call alloc!)
@@ -370,29 +527,35 @@ const Impl = if (enabled) struct {
     var scratch_y_buf: id = null;
     var scratch_y_cap: usize = 0;
 
-    /// Persistent GPU weight/bias MTLBuffer cache (1024 entries covers large-v3 / large-v3-turbo!).
+    /// O(1) Fibonacci open-addressed GPU weight/bias MTLBuffer cache (2048 slots covers large-v3!).
     const CacheEntry = struct {
         ptr: usize = 0,
         len: usize = 0,
         buf: id = null,
     };
-    const CacheSize: usize = 1024;
+    const CacheSize: usize = 2048;
+    const CacheMask: usize = CacheSize - 1;
     var weight_cache: [CacheSize]CacheEntry = @splat(.{});
-    var cache_cursor: usize = 0;
 
     fn getOrCreateStaticBufLocked(ptr: *const anyopaque, len: usize) id {
         const key_ptr = @intFromPtr(ptr);
-        for (&weight_cache) |entry| {
-            if (entry.buf != null and entry.ptr == key_ptr and entry.len == len) {
-                return entry.buf;
+        const h: usize = @truncate(((key_ptr >> 4) ^ (len << 7)) *% 0x9e37_79b9_7f4a_7c15);
+        const base = h & CacheMask;
+        var empty_slot: ?usize = null;
+        for (0..8) |probe| {
+            const idx = (base + probe) & CacheMask;
+            const entry = weight_cache[idx];
+            if (entry.buf != null) {
+                if (entry.ptr == key_ptr and entry.len == len) return entry.buf;
+            } else if (empty_slot == null) {
+                empty_slot = idx;
             }
         }
         const new_buf = sendNewBufBytes(device, sel_registerName("newBufferWithBytes:length:options:"), ptr, len, 0);
         if (new_buf == null) return null;
-        const slot = &weight_cache[cache_cursor % CacheSize];
-        cache_cursor +%= 1;
-        if (slot.buf != null) send1Void(slot.buf, sel_registerName("release"));
-        slot.* = .{ .ptr = key_ptr, .len = len, .buf = new_buf };
+        const target = empty_slot orelse base;
+        if (weight_cache[target].buf != null) send1Void(weight_cache[target].buf, sel_registerName("release"));
+        weight_cache[target] = .{ .ptr = key_ptr, .len = len, .buf = new_buf };
         return new_buf;
     }
 
@@ -438,15 +601,19 @@ const Impl = if (enabled) struct {
 
         pso_f32 = buildPso(lib, "matmul_f32");
         pso_f16 = buildPso(lib, "matmul_f16");
+        pso_gemv_f16 = buildPso(lib, "gemv_f16");
         pso_q8 = buildPso(lib, "matmul_q8_0");
         pso_gemv_q8 = buildPso(lib, "gemv_q8_0");
         pso_q4 = buildPso(lib, "matmul_q4_0");
+        pso_gemv_q4 = buildPso(lib, "gemv_q4_0");
         pso_q4_1 = buildPso(lib, "matmul_q4_1");
         pso_q5_0 = buildPso(lib, "matmul_q5_0");
+        pso_gemv_q5_0 = buildPso(lib, "gemv_q5_0");
         pso_q5_1 = buildPso(lib, "matmul_q5_1");
+        pso_gemv_q5_1 = buildPso(lib, "gemv_q5_1");
         var zero_f: [1]f32 = .{0.0};
         dummy_bias_buf = sendNewBufBytes(device, sel_registerName("newBufferWithBytes:length:options:"), &zero_f, 4, 0);
-        ready = (pso_f32 != null and pso_f16 != null and pso_q8 != null and pso_gemv_q8 != null and pso_q4 != null and pso_q4_1 != null and pso_q5_0 != null and pso_q5_1 != null and dummy_bias_buf != null);
+        ready = (pso_f32 != null and pso_f16 != null and pso_gemv_f16 != null and pso_q8 != null and pso_gemv_q8 != null and pso_q4 != null and pso_gemv_q4 != null and pso_q4_1 != null and pso_q5_0 != null and pso_gemv_q5_0 != null and pso_q5_1 != null and pso_gemv_q5_1 != null and dummy_bias_buf != null);
         return ready;
     }
 
@@ -461,8 +628,15 @@ const Impl = if (enabled) struct {
         y: []f32,
     ) bool {
         if (!ensureInit()) return false;
-        const use_gemv_q8 = (m == 1 and qtype == .q8_0 and n >= 16_384 and k >= 768);
-        const pso: id = if (use_gemv_q8) pso_gemv_q8 else switch (qtype) {
+        const use_gemv = (m == 1 and n >= 16_384 and k >= 768 and (qtype == .q8_0 or qtype == .q5_1 or qtype == .q5_0 or qtype == .q4_0 or (qtype == .f16 and k % 4 == 0)));
+        const pso: id = if (use_gemv) switch (qtype) {
+            .q8_0 => pso_gemv_q8,
+            .q5_1 => pso_gemv_q5_1,
+            .q5_0 => pso_gemv_q5_0,
+            .q4_0 => pso_gemv_q4,
+            .f16 => pso_gemv_f16,
+            else => return false,
+        } else switch (qtype) {
             .f32 => pso_f32,
             .f16 => pso_f16,
             .q8_0 => pso_q8,
@@ -511,7 +685,7 @@ const Impl = if (enabled) struct {
         };
         sendSetBytes(enc, sel_registerName("setBytes:length:atIndex:"), &params, @sizeOf(MatmulParams), 4);
 
-        if (use_gemv_q8) {
+        if (use_gemv) {
             sendDispatch(
                 enc,
                 sel_registerName("dispatchThreadgroups:threadsPerThreadgroup:"),
@@ -573,7 +747,7 @@ pub fn matmul(
     // Dispatch huge large-model M=1 Q8_0 vocab heads via SIMDgroup-cooperative GEMV, and large
     // encoder/prefill GEMMs via 2D Metal shaders; keep tiny M=1 hidden layers on zero-latency CPU!
     if (m == 1) {
-        if (!(qtype == .q8_0 and n >= 16_384 and k >= 768)) return false;
+        if (!(n >= 16_384 and k >= 768 and (qtype == .q8_0 or qtype == .q5_1 or qtype == .q5_0 or qtype == .q4_0 or (qtype == .f16 and k % 4 == 0)))) return false;
     } else if (m < 8 or m * n * k < 524_288) {
         return false;
     }
