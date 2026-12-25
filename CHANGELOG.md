@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.1.15 - 2026-12-25
+
+- fix(model): call ggml.assignTensorEx in zero-copy safetensors loader (07337ac)
+
 ## v0.1.14 - 2026-12-25
 
 - feat(app): fast dynamic-ctx language detection, CLI/server --patience, --agreement-n, --silence-commit-ms, CSV & max_line_width (a0bc504)
