@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.1.2 - 2026-12-24
+
+- fix(build): keep unwind tables on all Windows targets for SEH/mingw-w64 (fbcccf4)
+
 ## v0.1.1 - 2026-12-24
 
 - test(capi): check version >= 0.1.0 so automated patch releases stay green (43aa952)
