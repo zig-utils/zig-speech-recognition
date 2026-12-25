@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.1.22 - 2026-12-25
+
+- fix(server): allocate dynamic HTTP headers in response arena and propagate X-Request-Id to async jobs (b03d6d5)
+
 ## v0.1.21 - 2026-12-25
 
 - fix(vad,server): explicit V4 result before array coercion in Silero STFT and ASCII containsIgnoreCase helper (2f118c4)
