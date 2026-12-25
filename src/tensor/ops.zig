@@ -3,10 +3,45 @@
 //! and Flash-Style Online-Softmax Tiled Multi-Head Attention (with selective alignment capture).
 const std = @import("std");
 const math = std.math;
+const builtin = @import("builtin");
 const gemm = @import("gemm.zig");
 const tensor_mod = @import("Tensor.zig");
+const thread_pool = @import("thread_pool.zig");
 
 const WeightMatrix = tensor_mod.WeightMatrix;
+const VecLen: usize = if (builtin.cpu.arch == .x86_64) 8 else 4;
+const Vec = @Vector(VecLen, f32);
+
+inline fn simdDot(a: []const f32, b: []const f32) f32 {
+    var acc: Vec = @splat(0.0);
+    var i: usize = 0;
+    while (i + VecLen <= a.len) : (i += VecLen) {
+        acc = @mulAdd(Vec, a[i..][0..VecLen].*, b[i..][0..VecLen].*, acc);
+    }
+    var sum = @reduce(.Add, acc);
+    while (i < a.len) : (i += 1) sum += a[i] * b[i];
+    return sum;
+}
+
+inline fn simdAxpy(dst: []f32, scale: f32, src: []const f32) void {
+    const sv: Vec = @splat(scale);
+    var i: usize = 0;
+    while (i + VecLen <= dst.len) : (i += VecLen) {
+        const cur: Vec = dst[i..][0..VecLen].*;
+        dst[i..][0..VecLen].* = @mulAdd(Vec, sv, src[i..][0..VecLen].*, cur);
+    }
+    while (i < dst.len) : (i += 1) dst[i] += scale * src[i];
+}
+
+inline fn simdScale(dst: []f32, scale: f32) void {
+    const sv: Vec = @splat(scale);
+    var i: usize = 0;
+    while (i + VecLen <= dst.len) : (i += VecLen) {
+        const cur: Vec = dst[i..][0..VecLen].*;
+        dst[i..][0..VecLen].* = cur * sv;
+    }
+    while (i < dst.len) : (i += 1) dst[i] *= scale;
+}
 
 /// Exact Gaussian Error Linear Unit: `0.5 * x * (1 + erf(x / sqrt(2)))` (matches PyTorch & OpenAI Whisper).
 pub fn geluInplace(x: []f32) void {
@@ -224,101 +259,152 @@ pub fn flashAttention(
     q_offset: usize,
     align_capture: ?AlignmentCapture,
 ) void {
-    const d_model = n_heads * head_dim;
-    const scale: f32 = 1.0 / @sqrt(@as(f32, @floatFromInt(head_dim)));
-    const BC: usize = 64;
+    flashAttentionMT(q, k, v, out, q_len, k_len, n_heads, head_dim, causal, q_offset, align_capture, 1);
+}
 
-    var captured_idx: usize = 0;
-    for (0..n_heads) |h| {
-        const h_off = h * head_dim;
-        const capture_this = if (align_capture) |ac|
-            (ac.probs_out != null and h < 64 and ((ac.head_mask >> @intCast(h)) & 1) != 0)
-        else
-            false;
+/// Multi-threaded, SIMD-vectorized Flash-Style Online-Softmax Tiled Multi-Head Attention.
+/// Parallelizes cleanly across attention heads via the persistent worker pool with zero allocations.
+pub fn flashAttentionMT(
+    q: []const f32,
+    k: []const f32,
+    v: []const f32,
+    out: []f32,
+    q_len: usize,
+    k_len: usize,
+    n_heads: usize,
+    head_dim: usize,
+    causal: bool,
+    q_offset: usize,
+    align_capture: ?AlignmentCapture,
+    n_threads: usize,
+) void {
+    const Ctx = struct {
+        q: []const f32,
+        k: []const f32,
+        v: []const f32,
+        out: []f32,
+        q_len: usize,
+        k_len: usize,
+        n_heads: usize,
+        head_dim: usize,
+        causal: bool,
+        q_offset: usize,
+        align_capture: ?AlignmentCapture,
+    };
 
-        for (0..q_len) |qi| {
-            const q_vec = q[qi * d_model + h_off ..][0..head_dim];
-            const out_vec = out[qi * d_model + h_off ..][0..head_dim];
-            @memset(out_vec, 0.0);
+    const runHead = struct {
+        fn exec(raw: *anyopaque, h: usize) void {
+            const c: *const Ctx = @ptrCast(@alignCast(raw));
+            const d_model = c.n_heads * c.head_dim;
+            const scale: f32 = 1.0 / @sqrt(@as(f32, @floatFromInt(c.head_dim)));
+            const BC: usize = 64;
+            const h_off = h * c.head_dim;
 
-            const max_k = if (causal) @min(k_len, q_offset + qi + 1) else k_len;
-            if (max_k == 0) continue;
+            const capture_this = if (c.align_capture) |ac|
+                (ac.probs_out != null and h < 64 and ((ac.head_mask >> @intCast(h)) & 1) != 0)
+            else
+                false;
 
-            if (capture_this) {
-                // Direct exact softmax when capturing alignment head probabilities for DTW
-                const probs_base = (captured_idx * q_len + qi) * k_len;
-                const probs = align_capture.?.probs_out.?[probs_base .. probs_base + k_len];
-                var m_val: f32 = -math.inf(f32);
-                for (0..max_k) |ki| {
-                    const k_vec = k[ki * d_model + h_off ..][0..head_dim];
-                    var dot: f32 = 0.0;
-                    for (0..head_dim) |d| dot += q_vec[d] * k_vec[d];
-                    const s = dot * scale;
-                    probs[ki] = s;
-                    if (s > m_val) m_val = s;
+            // Compute deterministic capture index = popcount of lower bits of head_mask
+            const captured_idx: usize = if (capture_this) blk: {
+                const lower_mask: u64 = if (h == 0) 0 else (@as(u64, 1) << @intCast(h)) - 1;
+                break :blk @popCount(c.align_capture.?.head_mask & lower_mask);
+            } else 0;
+
+            for (0..c.q_len) |qi| {
+                const q_vec = c.q[qi * d_model + h_off ..][0..c.head_dim];
+                const out_vec = c.out[qi * d_model + h_off ..][0..c.head_dim];
+                @memset(out_vec, 0.0);
+
+                const max_k = if (c.causal) @min(c.k_len, c.q_offset + qi + 1) else c.k_len;
+                if (max_k == 0) continue;
+
+                if (capture_this) {
+                    const probs_base = (captured_idx * c.q_len + qi) * c.k_len;
+                    const probs = c.align_capture.?.probs_out.?[probs_base .. probs_base + c.k_len];
+                    var m_val: f32 = -math.inf(f32);
+                    for (0..max_k) |ki| {
+                        const k_vec = c.k[ki * d_model + h_off ..][0..c.head_dim];
+                        const s = simdDot(q_vec, k_vec) * scale;
+                        probs[ki] = s;
+                        if (s > m_val) m_val = s;
+                    }
+                    for (max_k..c.k_len) |ki| probs[ki] = 0.0;
+                    var l_val: f32 = 0.0;
+                    for (0..max_k) |ki| {
+                        const p = @exp(probs[ki] - m_val);
+                        probs[ki] = p;
+                        l_val += p;
+                    }
+                    const inv_l = 1.0 / l_val;
+                    for (0..max_k) |ki| {
+                        const p = probs[ki] * inv_l;
+                        probs[ki] = p;
+                        simdAxpy(out_vec, p, c.v[ki * d_model + h_off ..][0..c.head_dim]);
+                    }
+                    continue;
                 }
-                for (max_k..k_len) |ki| probs[ki] = 0.0;
-                var l_val: f32 = 0.0;
-                for (0..max_k) |ki| {
-                    const p = @exp(probs[ki] - m_val);
-                    probs[ki] = p;
-                    l_val += p;
-                }
-                const inv_l = 1.0 / l_val;
-                for (0..max_k) |ki| {
-                    const p = probs[ki] * inv_l;
-                    probs[ki] = p;
-                    const v_vec = v[ki * d_model + h_off ..][0..head_dim];
-                    for (0..head_dim) |d| out_vec[d] += p * v_vec[d];
-                }
-                continue;
-            }
 
-            // Standard Flash-Style online softmax over BC=64 key tiles (L1-resident, zero allocation!)
-            var m_i: f32 = -math.inf(f32);
-            var l_i: f32 = 0.0;
-            var scores: [BC]f32 = undefined;
+                // SIMD Flash-Style online softmax over BC=64 key tiles (L1-resident, zero alloc!)
+                var m_i: f32 = -math.inf(f32);
+                var l_i: f32 = 0.0;
+                var scores: [BC]f32 = undefined;
 
-            var k0: usize = 0;
-            while (k0 < max_k) : (k0 += BC) {
-                const k_end = @min(max_k, k0 + BC);
-                const blk_len = k_end - k0;
+                var k0: usize = 0;
+                while (k0 < max_k) : (k0 += BC) {
+                    const k_end = @min(max_k, k0 + BC);
+                    const blk_len = k_end - k0;
 
-                var m_blk: f32 = -math.inf(f32);
-                for (0..blk_len) |bi| {
-                    const k_vec = k[(k0 + bi) * d_model + h_off ..][0..head_dim];
-                    var dot: f32 = 0.0;
-                    for (0..head_dim) |d| dot += q_vec[d] * k_vec[d];
-                    const s = dot * scale;
-                    scores[bi] = s;
-                    if (s > m_blk) m_blk = s;
-                }
+                    var m_blk: f32 = -math.inf(f32);
+                    for (0..blk_len) |bi| {
+                        const k_vec = c.k[(k0 + bi) * d_model + h_off ..][0..c.head_dim];
+                        const s = simdDot(q_vec, k_vec) * scale;
+                        scores[bi] = s;
+                        if (s > m_blk) m_blk = s;
+                    }
 
-                const m_new = @max(m_i, m_blk);
-                const alpha = if (m_i == -math.inf(f32)) @as(f32, 0.0) else @exp(m_i - m_new);
-                if (alpha != 1.0) {
-                    for (out_vec) |*ov| ov.* *= alpha;
-                    l_i *= alpha;
+                    const m_new = @max(m_i, m_blk);
+                    const alpha = if (m_i == -math.inf(f32)) @as(f32, 0.0) else @exp(m_i - m_new);
+                    if (alpha != 1.0) {
+                        simdScale(out_vec, alpha);
+                        l_i *= alpha;
+                    }
+
+                    var l_blk: f32 = 0.0;
+                    for (0..blk_len) |bi| {
+                        const p = @exp(scores[bi] - m_new);
+                        l_blk += p;
+                        simdAxpy(out_vec, p, c.v[(k0 + bi) * d_model + h_off ..][0..c.head_dim]);
+                    }
+                    m_i = m_new;
+                    l_i += l_blk;
                 }
 
-                var l_blk: f32 = 0.0;
-                for (0..blk_len) |bi| {
-                    const p = @exp(scores[bi] - m_new);
-                    l_blk += p;
-                    const v_vec = v[(k0 + bi) * d_model + h_off ..][0..head_dim];
-                    for (0..head_dim) |d| out_vec[d] += p * v_vec[d];
+                if (l_i > 0.0) {
+                    simdScale(out_vec, 1.0 / l_i);
                 }
-                m_i = m_new;
-                l_i += l_blk;
-            }
-
-            if (l_i > 0.0) {
-                const inv_l = 1.0 / l_i;
-                for (out_vec) |*ov| ov.* *= inv_l;
             }
         }
+    }.exec;
 
-        if (capture_this) captured_idx += 1;
+    var ctx = Ctx{
+        .q = q,
+        .k = k,
+        .v = v,
+        .out = out,
+        .q_len = q_len,
+        .k_len = k_len,
+        .n_heads = n_heads,
+        .head_dim = head_dim,
+        .causal = causal,
+        .q_offset = q_offset,
+        .align_capture = align_capture,
+    };
+
+    if (n_threads > 1 and n_heads > 1 and q_len * k_len * head_dim >= 32_768) {
+        thread_pool.parallelFor(n_heads, 1, n_threads, @ptrCast(&ctx), runHead);
+    } else {
+        for (0..n_heads) |h| runHead(@ptrCast(&ctx), h);
     }
 }
 

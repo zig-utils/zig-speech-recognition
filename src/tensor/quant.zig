@@ -674,6 +674,91 @@ fn vecDotQ4_0xQ8_0(w_row: []const u8, x_row: []const u8, nb: usize) f32 {
     return total;
 }
 
+/// 4-row unrolled SIMD dot product (`[4]f32`): shares ONE activation vector (`x` / `x_q8`) across
+/// 4 weight rows in registers simultaneously, cutting activation loads by 4x on GEMV & GEMM!
+pub fn vecDot4(
+    qtype: QuantType,
+    w0: []const u8,
+    w1: []const u8,
+    w2: []const u8,
+    w3: []const u8,
+    x: []const f32,
+    x_q8: ?[]const u8,
+) [4]f32 {
+    const k = x.len;
+    switch (qtype) {
+        .q8_0 => {
+            if (x_q8) |xq| {
+                const nb = k / 32;
+                var t0: f32 = 0.0;
+                var t1: f32 = 0.0;
+                var t2: f32 = 0.0;
+                var t3: f32 = 0.0;
+                for (0..nb) |b| {
+                    const off = b * 34;
+                    const xb = xq[off..][0..34];
+                    const dx = readF16(xb[0..2]);
+                    const xptr: *const [32]i8 = @ptrCast(xb[2..34]);
+                    const x0: @Vector(16, i32) = @as(@Vector(16, i8), xptr[0..16].*);
+                    const x1: @Vector(16, i32) = @as(@Vector(16, i8), xptr[16..32].*);
+
+                    inline for (.{ w0, w1, w2, w3 }, .{ &t0, &t1, &t2, &t3 }) |wr, acc| {
+                        const wb = wr[off..][0..34];
+                        const dw = readF16(wb[0..2]);
+                        const wptr: *const [32]i8 = @ptrCast(wb[2..34]);
+                        const p0 = @as(@Vector(16, i32), @as(@Vector(16, i8), wptr[0..16].*)) * x0;
+                        const p1 = @as(@Vector(16, i32), @as(@Vector(16, i8), wptr[16..32].*)) * x1;
+                        acc.* += @as(f32, @floatFromInt(@reduce(.Add, p0 + p1))) * (dw * dx);
+                    }
+                }
+                return .{ t0, t1, t2, t3 };
+            }
+            return .{
+                vecDot(.q8_0, w0, x, null),
+                vecDot(.q8_0, w1, x, null),
+                vecDot(.q8_0, w2, x, null),
+                vecDot(.q8_0, w3, x, null),
+            };
+        },
+        .f16 => {
+            const h0 = std.mem.bytesAsSlice(f16, w0[0 .. k * 2]);
+            const h1 = std.mem.bytesAsSlice(f16, w1[0 .. k * 2]);
+            const h2 = std.mem.bytesAsSlice(f16, w2[0 .. k * 2]);
+            const h3 = std.mem.bytesAsSlice(f16, w3[0 .. k * 2]);
+            var v0: Vec = @splat(0.0);
+            var v1: Vec = @splat(0.0);
+            var v2: Vec = @splat(0.0);
+            var v3: Vec = @splat(0.0);
+            var i: usize = 0;
+            while (i + VecLen <= k) : (i += VecLen) {
+                const xv: Vec = x[i..][0..VecLen].*;
+                v0 = @mulAdd(Vec, @as(Vec, @floatCast(@as(@Vector(VecLen, f16), h0[i..][0..VecLen].*))), xv, v0);
+                v1 = @mulAdd(Vec, @as(Vec, @floatCast(@as(@Vector(VecLen, f16), h1[i..][0..VecLen].*))), xv, v1);
+                v2 = @mulAdd(Vec, @as(Vec, @floatCast(@as(@Vector(VecLen, f16), h2[i..][0..VecLen].*))), xv, v2);
+                v3 = @mulAdd(Vec, @as(Vec, @floatCast(@as(@Vector(VecLen, f16), h3[i..][0..VecLen].*))), xv, v3);
+            }
+            var s0 = @reduce(.Add, v0);
+            var s1 = @reduce(.Add, v1);
+            var s2 = @reduce(.Add, v2);
+            var s3 = @reduce(.Add, v3);
+            while (i < k) : (i += 1) {
+                const xv = x[i];
+                s0 += @as(f32, @floatCast(h0[i])) * xv;
+                s1 += @as(f32, @floatCast(h1[i])) * xv;
+                s2 += @as(f32, @floatCast(h2[i])) * xv;
+                s3 += @as(f32, @floatCast(h3[i])) * xv;
+            }
+            return .{ s0, s1, s2, s3 };
+        },
+        else => return .{
+            vecDot(qtype, w0, x, x_q8),
+            vecDot(qtype, w1, x, x_q8),
+            vecDot(qtype, w2, x, x_q8),
+            vecDot(qtype, w3, x, x_q8),
+        },
+    }
+}
+
 test "Q8_0, Q5_0, Q4_0, and F16 quantize + dequantize + fused vecDot match reference" {
     const k = 256;
     var prng = std.Random.DefaultPrng.init(42);

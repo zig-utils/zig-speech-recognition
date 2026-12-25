@@ -75,7 +75,7 @@ fn benchMatvecQ4_0() void {
 }
 
 fn benchFlashAttention() void {
-    speech.tensor.ops.flashAttention(&g_attn_q, &g_attn_k, &g_attn_v, &g_attn_o, 64, 150, 6, 64, false, 0, null);
+    speech.tensor.ops.flashAttentionMT(&g_attn_q, &g_attn_k, &g_attn_v, &g_attn_o, 64, 150, 6, 64, false, 0, null, 4);
     g_sink += g_attn_o[0];
 }
 

@@ -8,6 +8,7 @@ const build_options = @import("build_options");
 const quant = @import("quant.zig");
 const tensor_mod = @import("Tensor.zig");
 const metal = @import("metal.zig");
+const thread_pool = @import("thread_pool.zig");
 
 const WeightMatrix = tensor_mod.WeightMatrix;
 
@@ -278,55 +279,64 @@ pub fn linearForward(
         return;
     }
 
-    // Tier 1: Quantized/F16/BF16 fused SIMD linear projection (with multi-threading for large N or M)
+    // Tier 1: Quantized/F16/BF16 fused 4-row SIMD linear projection via persistent worker pool!
+    // Pre-quantize all M activation rows into Q8_0 ONCE (instead of once per worker chunk).
+    const use_q8_act = (w.qtype == .q8_0 or w.qtype == .q4_0) and (k % 32 == 0) and (k <= 8192);
+    const q_row_bytes: usize = if (use_q8_act) (k / 32) * 34 else 0;
+    const total_q_bytes = m * q_row_bytes;
+
+    var stack_q8: [8 * (8192 / 32) * 34]u8 = undefined;
+    var heap_q8: ?[]u8 = null;
+    defer if (heap_q8) |hb| std.heap.smp_allocator.free(hb);
+
+    const x_q8_all: ?[]const u8 = if (use_q8_act) blk: {
+        const dst: []u8 = if (total_q_bytes <= stack_q8.len)
+            stack_q8[0..total_q_bytes]
+        else alloc_blk: {
+            const hb = std.heap.smp_allocator.alloc(u8, total_q_bytes) catch break :blk null;
+            heap_q8 = hb;
+            break :alloc_blk hb;
+        };
+        for (0..m) |i| {
+            quant.quantizeRowQ8_0(x[i * k .. (i + 1) * k], dst[i * q_row_bytes .. (i + 1) * q_row_bytes]);
+        }
+        break :blk dst;
+    } else null;
+
     const work_items = m * n;
-    const workers = @min(@max(n_threads, 1), 8);
-    if (workers <= 1 or work_items * k < 65_536) {
-        linearQuantSlice(0, n, m, w, x, bias, y);
+    const workers = @min(@max(n_threads, 1), thread_pool.MaxWorkers);
+    if (workers <= 1 or work_items * k < 32_768) {
+        linearQuantSlice(0, n, m, w, x, x_q8_all, q_row_bytes, bias, y);
     } else {
-        const WorkerCtx = struct {
+        // Tile N in blocks of 16 rows (aligned to 4-row SIMD microkernel) across persistent worker pool!
+        const tile_rows: usize = 16;
+        const n_tiles = (n + tile_rows - 1) / tile_rows;
+        const Ctx = struct {
             m: usize,
             w: *const WeightMatrix,
             x: []const f32,
+            x_q8_all: ?[]const u8,
+            q_row_bytes: usize,
             bias: ?[]const f32,
             y: []f32,
-            next_row: std.atomic.Value(usize),
-            chunk: usize,
         };
-        const chunk = @max(@as(usize, 16), (n + workers * 4 - 1) / (workers * 4));
-        var ctx = WorkerCtx{
+        var ctx = Ctx{
             .m = m,
             .w = w,
             .x = x,
+            .x_q8_all = x_q8_all,
+            .q_row_bytes = q_row_bytes,
             .bias = bias,
             .y = y,
-            .next_row = .init(0),
-            .chunk = chunk,
         };
-        const runFn = struct {
-            fn work(c: *WorkerCtx) void {
-                const total_n = c.w.rows;
-                while (true) {
-                    const start = c.next_row.fetchAdd(c.chunk, .monotonic);
-                    if (start >= total_n) break;
-                    const end = @min(total_n, start + c.chunk);
-                    linearQuantSlice(start, end, c.m, c.w, c.x, c.bias, c.y);
-                }
+        thread_pool.parallelFor(n_tiles, 1, workers, @ptrCast(&ctx), struct {
+            fn run(raw: *anyopaque, tile_idx: usize) void {
+                const c: *const Ctx = @ptrCast(@alignCast(raw));
+                const start = tile_idx * tile_rows;
+                const end = @min(c.w.rows, start + tile_rows);
+                linearQuantSlice(start, end, c.m, c.w, c.x, c.x_q8_all, c.q_row_bytes, c.bias, c.y);
             }
-        }.work;
-
-        var handles: [7]?std.Thread = @splat(null);
-        var spawned: usize = 0;
-        for (0..workers - 1) |t| {
-            if (std.Thread.spawn(.{}, runFn, .{&ctx})) |th| {
-                handles[t] = th;
-                spawned += 1;
-            } else |_| break;
-        }
-        runFn(&ctx);
-        for (handles[0..spawned]) |maybe_h| {
-            if (maybe_h) |h| h.join();
-        }
+        }.run);
     }
 
     applyLoraResidual(m, w, x, y);
@@ -338,24 +348,43 @@ fn linearQuantSlice(
     m: usize,
     w: *const WeightMatrix,
     x: []const f32,
+    x_q8_all: ?[]const u8,
+    q_row_bytes: usize,
     bias: ?[]const f32,
     y: []f32,
 ) void {
     const n = w.rows;
     const k = w.cols;
-    const use_q8_act = (w.qtype == .q8_0 or w.qtype == .q4_0) and (k % 32 == 0) and (k <= 8192);
-    var q8_buf: [(8192 / 32) * 34]u8 = undefined;
 
     for (0..m) |i| {
         const xrow = x[i * k .. (i + 1) * k];
         const yrow = y[i * n .. (i + 1) * n];
-        const x_q8: ?[]const u8 = if (use_q8_act) blk: {
-            const qlen = (k / 32) * 34;
-            quant.quantizeRowQ8_0(xrow, q8_buf[0..qlen]);
-            break :blk q8_buf[0..qlen];
-        } else null;
+        const x_q8: ?[]const u8 = if (x_q8_all) |qa| qa[i * q_row_bytes .. (i + 1) * q_row_bytes] else null;
 
-        for (n_start..n_end) |j| {
+        var j = n_start;
+        while (j + 4 <= n_end) : (j += 4) {
+            const dots = quant.vecDot4(
+                w.qtype,
+                w.rowSlice(j + 0),
+                w.rowSlice(j + 1),
+                w.rowSlice(j + 2),
+                w.rowSlice(j + 3),
+                xrow,
+                x_q8,
+            );
+            if (bias) |b| {
+                yrow[j + 0] = dots[0] + b[j + 0];
+                yrow[j + 1] = dots[1] + b[j + 1];
+                yrow[j + 2] = dots[2] + b[j + 2];
+                yrow[j + 3] = dots[3] + b[j + 3];
+            } else {
+                yrow[j + 0] = dots[0];
+                yrow[j + 1] = dots[1];
+                yrow[j + 2] = dots[2];
+                yrow[j + 3] = dots[3];
+            }
+        }
+        while (j < n_end) : (j += 1) {
             const dot = quant.vecDot(w.qtype, w.rowSlice(j), xrow, x_q8);
             yrow[j] = dot + (if (bias) |b| b[j] else 0.0);
         }

@@ -4,6 +4,7 @@
 const std = @import("std");
 const math = std.math;
 const audio = @import("audio");
+const thread_pool = @import("../tensor/thread_pool.zig");
 
 pub const SAMPLE_RATE: usize = 16_000;
 pub const N_FFT: usize = 400;
@@ -116,43 +117,75 @@ pub fn computeLogMel(
     const mel_data = try allocator.alloc(f32, n_mels * n_frames);
     errdefer allocator.free(mel_data);
 
-    const pad: isize = N_FFT / 2; // 200 samples reflect padding on each side
-    const slen: isize = @intCast(samples.len);
-    var frame_buf: [N_FFT]f32 = undefined;
-    var power_buf: [N_FREQ_BINS]f32 = undefined;
+    const frame_maxes = try allocator.alloc(f32, n_frames);
+    defer allocator.free(frame_maxes);
+
+    const MelCtx = struct {
+        samples: []const f32,
+        filters: []const f32,
+        hann: *const [N_FFT]f32,
+        fft400: *const audio.RealFft400,
+        mel_data: []f32,
+        frame_maxes: []f32,
+        n_mels: usize,
+        n_frames: usize,
+    };
+    var ctx = MelCtx{
+        .samples = samples,
+        .filters = filters,
+        .hann = &hann,
+        .fft400 = &fft400,
+        .mel_data = mel_data,
+        .frame_maxes = frame_maxes,
+        .n_mels = n_mels,
+        .n_frames = n_frames,
+    };
+
+    const runFrame = struct {
+        fn exec(raw: *anyopaque, t: usize) void {
+            const c: *const MelCtx = @ptrCast(@alignCast(raw));
+            const pad: isize = N_FFT / 2;
+            const slen: isize = @intCast(c.samples.len);
+            var frame_buf: [N_FFT]f32 = undefined;
+            var power_buf: [N_FREQ_BINS]f32 = undefined;
+
+            const center: isize = @as(isize, @intCast(t * HOP_LENGTH)) - pad;
+            for (0..N_FFT) |i| {
+                var idx = center + @as(isize, @intCast(i));
+                var sample: f32 = 0.0;
+                if (slen > 1) {
+                    if (idx < 0) idx = -idx;
+                    if (idx < slen) sample = c.samples[@intCast(idx)];
+                } else if (slen == 1 and idx == 0) {
+                    sample = c.samples[0];
+                }
+                frame_buf[i] = sample * c.hann[i];
+            }
+
+            c.fft400.powerSpectrum(&frame_buf, &power_buf);
+
+            var fmax: f32 = -math.inf(f32);
+            for (0..c.n_mels) |m| {
+                const frow = c.filters[m * N_FREQ_BINS .. (m + 1) * N_FREQ_BINS];
+                var acc: f32 = 0.0;
+                for (0..N_FREQ_BINS) |k| acc += frow[k] * power_buf[k];
+                const log_val: f32 = @log10(@max(acc, 1e-10));
+                c.mel_data[m * c.n_frames + t] = log_val;
+                if (log_val > fmax) fmax = log_val;
+            }
+            c.frame_maxes[t] = fmax;
+        }
+    }.exec;
+
+    if (n_frames >= 256) {
+        thread_pool.parallelFor(n_frames, 32, 4, @ptrCast(&ctx), runFrame);
+    } else {
+        for (0..n_frames) |t| runFrame(@ptrCast(&ctx), t);
+    }
 
     var global_max: f32 = -math.inf(f32);
-
-    for (0..n_frames) |t| {
-        const center: isize = @as(isize, @intCast(t * HOP_LENGTH)) - pad;
-        for (0..N_FFT) |i| {
-            var idx = center + @as(isize, @intCast(i));
-            var sample: f32 = 0.0;
-            if (slen > 1) {
-                // Exact PyTorch reflect padding
-                if (idx < 0) idx = -idx;
-                if (idx >= slen) {
-                    // Beyond audio end in 30s padded window -> 0.0 (zero-padded waveform)
-                    sample = 0.0;
-                } else {
-                    sample = samples[@intCast(idx)];
-                }
-            } else if (slen == 1 and idx == 0) {
-                sample = samples[0];
-            }
-            frame_buf[i] = sample * hann[i];
-        }
-
-        fft400.powerSpectrum(&frame_buf, &power_buf);
-
-        for (0..n_mels) |m| {
-            const frow = filters[m * N_FREQ_BINS .. (m + 1) * N_FREQ_BINS];
-            var acc: f32 = 0.0;
-            for (0..N_FREQ_BINS) |k| acc += frow[k] * power_buf[k];
-            const log_val: f32 = @log10(@max(acc, 1e-10));
-            mel_data[m * n_frames + t] = log_val;
-            if (log_val > global_max) global_max = log_val;
-        }
+    for (frame_maxes) |fm| {
+        if (fm > global_max) global_max = fm;
     }
 
     // Whisper dynamic-range clamp & normalization: (max(val, max - 8.0) + 4.0) / 4.0

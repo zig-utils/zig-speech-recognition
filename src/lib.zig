@@ -22,6 +22,7 @@ pub const audio = struct {
 };
 
 pub const tensor = struct {
+    pub const thread_pool = @import("tensor/thread_pool.zig");
     pub const quant = @import("tensor/quant.zig");
     pub const Tensor = @import("tensor/Tensor.zig");
     pub const kv_cache = @import("tensor/kv_cache.zig");
