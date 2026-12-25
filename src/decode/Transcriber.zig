@@ -161,6 +161,10 @@ pub fn transcribePcm16k(
     var detected_lang_prob: f32 = 1.0;
     const h = model.hparams;
 
+    // Reusable CrossKVCache across all VAD chunks (eliminates per-chunk multi-MB alloc/free on long audio!)
+    var shared_cross_kv: ?kv_mod.CrossKVCache = null;
+    defer if (shared_cross_kv) |*ckv| ckv.deinit(allocator);
+
     for (spans) |span| {
         const chunk_pcm = pcm_16k[span.start_sample..span.end_sample];
         if (chunk_pcm.len < 400) continue;
@@ -186,9 +190,12 @@ pub fn transcribePcm16k(
         defer enc.deinit(allocator);
 
         const tc0 = monotonicNs();
-        var cross_kv = try kv_mod.CrossKVCache.init(allocator, h.n_text_layer, enc.enc_len, h.n_text_state);
-        defer cross_kv.deinit(allocator);
-        engine.precomputeCrossKV(model, &enc, &cross_kv, opts.n_threads);
+        if (shared_cross_kv == null or shared_cross_kv.?.max_enc_len < enc.enc_len) {
+            if (shared_cross_kv) |*old_ckv| old_ckv.deinit(allocator);
+            shared_cross_kv = try kv_mod.CrossKVCache.init(allocator, h.n_text_layer, @max(enc.enc_len, @min(@as(usize, h.n_audio_ctx), 512)), h.n_text_state);
+        }
+        const cross_kv = &shared_cross_kv.?;
+        engine.precomputeCrossKV(model, &enc, cross_kv, opts.n_threads);
         t_ckv_ns += monotonicNs() -| tc0;
 
         // Optional draft model cross-KV for speculative decoding!
@@ -225,7 +232,7 @@ pub fn transcribePcm16k(
         };
 
         const td0 = monotonicNs();
-        const decoded = try decoder.decodeChunk(allocator, model, &cross_kv, chunk_dur_ms, dec_opts);
+        const decoded = try decoder.decodeChunk(allocator, model, cross_kv, chunk_dur_ms, dec_opts);
         t_dec_ns += monotonicNs() -| td0;
         defer decoded.deinit(allocator);
 
@@ -260,7 +267,7 @@ pub fn transcribePcm16k(
             chunk_words = try computeChunkWordTimings(
                 allocator,
                 model,
-                &cross_kv,
+                cross_kv,
                 decoded.tokens,
                 decoded.token_probs,
                 span.startMs(),

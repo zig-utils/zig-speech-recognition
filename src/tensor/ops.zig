@@ -244,29 +244,59 @@ pub fn rmsNorm(
     d: usize,
     eps: f32,
 ) void {
-    const inv_d: f64 = 1.0 / @as(f64, @floatFromInt(d));
-    for (0..rows) |r| {
-        const xrow = x[r * d .. (r + 1) * d];
-        const yrow = y[r * d .. (r + 1) * d];
-        var sq_v: Vec = @splat(0.0);
-        var j: usize = 0;
-        while (j + VecLen <= d) : (j += VecLen) {
-            const xv: Vec = xrow[j..][0..VecLen].*;
-            sq_v = @mulAdd(Vec, xv, xv, sq_v);
+    rmsNormMT(x, gamma, y, rows, d, eps, 1);
+}
+
+pub fn rmsNormMT(
+    x: []const f32,
+    gamma: []const f32,
+    y: []f32,
+    rows: usize,
+    d: usize,
+    eps: f32,
+    n_threads: usize,
+) void {
+    const Ctx = struct {
+        x: []const f32,
+        gamma: []const f32,
+        y: []f32,
+        d: usize,
+        eps: f32,
+    };
+    const runRow = struct {
+        fn exec(raw: *anyopaque, r: usize) void {
+            const c: *const Ctx = @ptrCast(@alignCast(raw));
+            const d_val = c.d;
+            const inv_d: f64 = 1.0 / @as(f64, @floatFromInt(d_val));
+            const xrow = c.x[r * d_val .. (r + 1) * d_val];
+            const yrow = c.y[r * d_val .. (r + 1) * d_val];
+            var sq_v: Vec = @splat(0.0);
+            var j: usize = 0;
+            while (j + VecLen <= d_val) : (j += VecLen) {
+                const xv: Vec = xrow[j..][0..VecLen].*;
+                sq_v = @mulAdd(Vec, xv, xv, sq_v);
+            }
+            var sq: f64 = @reduce(.Add, sq_v);
+            while (j < d_val) : (j += 1) sq += @as(f64, xrow[j]) * @as(f64, xrow[j]);
+            const inv_rms: f32 = @floatCast(1.0 / @sqrt(sq * inv_d + @as(f64, c.eps)));
+            const ir_v: Vec = @splat(inv_rms);
+            j = 0;
+            while (j + VecLen <= d_val) : (j += VecLen) {
+                const xv: Vec = xrow[j..][0..VecLen].*;
+                const gv: Vec = c.gamma[j..][0..VecLen].*;
+                yrow[j..][0..VecLen].* = xv * ir_v * gv;
+            }
+            while (j < d_val) : (j += 1) {
+                yrow[j] = xrow[j] * inv_rms * c.gamma[j];
+            }
         }
-        var sq: f64 = @reduce(.Add, sq_v);
-        while (j < d) : (j += 1) sq += @as(f64, xrow[j]) * @as(f64, xrow[j]);
-        const inv_rms: f32 = @floatCast(1.0 / @sqrt(sq * inv_d + @as(f64, eps)));
-        const ir_v: Vec = @splat(inv_rms);
-        j = 0;
-        while (j + VecLen <= d) : (j += VecLen) {
-            const xv: Vec = xrow[j..][0..VecLen].*;
-            const gv: Vec = gamma[j..][0..VecLen].*;
-            yrow[j..][0..VecLen].* = xv * ir_v * gv;
-        }
-        while (j < d) : (j += 1) {
-            yrow[j] = xrow[j] * inv_rms * gamma[j];
-        }
+    }.exec;
+    var ctx = Ctx{ .x = x, .gamma = gamma, .y = y, .d = d, .eps = eps };
+    const workers = @min(@max(n_threads, 1), thread_pool.MaxWorkers);
+    if (workers > 1 and rows >= 32 and rows * d >= 16_384) {
+        thread_pool.parallelFor(rows, 8, workers, @ptrCast(&ctx), runRow);
+    } else {
+        for (0..rows) |r| runRow(@ptrCast(&ctx), r);
     }
 }
 

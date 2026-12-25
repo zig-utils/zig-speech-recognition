@@ -93,6 +93,16 @@ const TensorDesc = struct {
 };
 
 pub fn loadFromBytes(allocator: std.mem.Allocator, bytes: []const u8) !wm_mod.WhisperModel {
+    return loadFromBytesInternal(allocator, bytes, false);
+}
+
+/// Zero-copy GGUF loader: borrows aligned 2D quantized weights directly from `bytes` (e.g. mmap)
+/// and packs all vocabulary strings into a single contiguous slab (1 malloc/free instead of 51k!).
+pub fn loadFromBytesBorrowed(allocator: std.mem.Allocator, bytes: []const u8) !wm_mod.WhisperModel {
+    return loadFromBytesInternal(allocator, bytes, true);
+}
+
+fn loadFromBytesInternal(allocator: std.mem.Allocator, bytes: []const u8, borrow_weights: bool) !wm_mod.WhisperModel {
     if (!isGguf(bytes) or bytes.len < 24 or bytes.len > ggml.max_model_bytes) return error.InvalidModel;
     var r = Reader{ .data = bytes, .pos = 4 };
 
@@ -105,10 +115,14 @@ pub fn loadFromBytes(allocator: std.mem.Allocator, bytes: []const u8) !wm_mod.Wh
     var hp = wm_mod.HParams{};
     var alignment: usize = 32;
     var raw_tokens: ?[][]u8 = null;
-    errdefer if (raw_tokens) |toks| {
-        for (toks) |t| allocator.free(t);
-        allocator.free(toks);
-    };
+    var token_slab: ?[]u8 = null;
+    errdefer {
+        if (token_slab) |slab| allocator.free(slab);
+        if (raw_tokens) |toks| {
+            if (token_slab == null) for (toks) |t| allocator.free(t);
+            allocator.free(toks);
+        }
+    }
 
     for (0..@intCast(kv_count_u64)) |_| {
         const key = try r.readStr();
@@ -140,16 +154,27 @@ pub fn loadFromBytes(allocator: std.mem.Allocator, bytes: []const u8) !wm_mod.Wh
             const elem_type = try r.readU32();
             const count = try r.readU64();
             if (elem_type != 8 or count > 200_000) return error.InvalidModel;
-            const toks = try allocator.alloc([]u8, @intCast(count));
-            var filled: usize = 0;
-            errdefer {
-                for (toks[0..filled]) |t| allocator.free(t);
-                allocator.free(toks);
+            const n_tok: usize = @intCast(count);
+            // Pre-scan total token bytes to allocate ONE contiguous slab!
+            var scan_r = r;
+            var total_bytes: usize = 0;
+            for (0..n_tok) |_| {
+                const s = try scan_r.readStr();
+                total_bytes += s.len;
             }
-            for (0..@intCast(count)) |i| {
-                toks[i] = try allocator.dupe(u8, try r.readStr());
-                filled += 1;
+            const slab = try allocator.alloc(u8, @max(total_bytes, 1));
+            errdefer allocator.free(slab);
+            const toks = try allocator.alloc([]u8, n_tok);
+            errdefer allocator.free(toks);
+            var spos: usize = 0;
+            for (0..n_tok) |i| {
+                const s = try r.readStr();
+                const dst = slab[spos .. spos + s.len];
+                @memcpy(dst, s);
+                toks[i] = dst;
+                spos += s.len;
             }
+            token_slab = slab;
             raw_tokens = toks;
             hp.n_vocab = @intCast(count);
         } else {
@@ -187,8 +212,10 @@ pub fn loadFromBytes(allocator: std.mem.Allocator, bytes: []const u8) !wm_mod.Wh
     if (data_base > bytes.len) return error.InvalidModel;
 
     const tokenizer = if (raw_tokens) |toks| blk: {
+        const slab = token_slab;
         raw_tokens = null;
-        break :blk try tok_mod.Tokenizer.initFromTokens(allocator, toks, hp.n_vocab);
+        token_slab = null;
+        break :blk try tok_mod.Tokenizer.initFromSlab(allocator, toks, slab, hp.n_vocab);
     } else try tok_mod.Tokenizer.initSynthetic(allocator, hp.n_vocab);
     errdefer {
         var tk = tokenizer;
@@ -217,7 +244,7 @@ pub fn loadFromBytes(allocator: std.mem.Allocator, bytes: []const u8) !wm_mod.Wh
         const start = std.math.add(usize, data_base, d.offset) catch return error.InvalidModel;
         const end = std.math.add(usize, start, byte_len) catch return error.InvalidModel;
         if (end > bytes.len) return error.InvalidModel;
-        try assignGgufTensor(allocator, &model, d.name, d.qtype, rows, cols, nelements, bytes[start..end]);
+        try assignGgufTensor(allocator, &model, d.name, d.qtype, rows, cols, nelements, bytes[start..end], borrow_weights);
     }
 
     return model;
@@ -232,9 +259,10 @@ fn assignGgufTensor(
     cols: usize,
     nelements: usize,
     payload: []const u8,
+    borrow_weights: bool,
 ) !void {
     const norm_name = if (std.mem.startsWith(u8, name, "model.")) name["model.".len..] else name;
-    try ggml.assignTensor(allocator, m, norm_name, qtype, rows, cols, nelements, payload);
+    try ggml.assignTensorEx(allocator, m, norm_name, qtype, rows, cols, nelements, payload, borrow_weights);
 }
 
 test "GGUF header magic detection and corrupt rejection" {

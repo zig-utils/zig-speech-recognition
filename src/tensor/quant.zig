@@ -764,6 +764,29 @@ inline fn dot32I8x4(
               [xh] "w" (x_hi),
         );
         return out;
+    } else if (comptime has_x86_avx2) {
+        // Widen shared activation vector ONCE (4x fewer vpmovsxbw instructions on x86-64 AVX2!)
+        const xl16: @Vector(16, i16) = x_lo;
+        const xh16: @Vector(16, i16) = x_hi;
+        const wls = [4]@Vector(16, i8){ w0_lo, w1_lo, w2_lo, w3_lo };
+        const whs = [4]@Vector(16, i8){ w0_hi, w1_hi, w2_hi, w3_hi };
+        var res: [4]i32 = undefined;
+        inline for (0..4) |ri| {
+            const wl16: @Vector(16, i16) = wls[ri];
+            const wh16: @Vector(16, i16) = whs[ri];
+            const p0 = asm ("vpmaddwd %[x], %[w], %[out]"
+                : [out] "=x" (-> @Vector(8, i32)),
+                : [w] "x" (wl16),
+                  [x] "x" (xl16),
+            );
+            const p1 = asm ("vpmaddwd %[x], %[w], %[out]"
+                : [out] "=x" (-> @Vector(8, i32)),
+                : [w] "x" (wh16),
+                  [x] "x" (xh16),
+            );
+            res[ri] = @reduce(.Add, p0 + p1);
+        }
+        return res;
     } else {
         return .{
             dot32I8(w0_lo, w0_hi, x_lo, x_hi),

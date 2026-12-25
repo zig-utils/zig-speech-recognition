@@ -232,8 +232,11 @@ pub fn loadFromFile(allocator: std.mem.Allocator, io: std.Io, path: []const u8) 
                 })) |mm| {
                     var mapped = mm;
                     const fmt = detectFormat(mapped.memory, path);
-                    if (fmt == .ggml) {
-                        var m = ggml.loadFromBytesBorrowed(allocator, mapped.memory) catch |err| {
+                    if (fmt == .ggml or fmt == .gguf) {
+                        var m = (if (fmt == .ggml)
+                            ggml.loadFromBytesBorrowed(allocator, mapped.memory)
+                        else
+                            gguf.loadFromBytesBorrowed(allocator, mapped.memory)) catch |err| {
                             mapped.destroy(mmap_io);
                             file.close(mmap_io);
                             return err;
@@ -241,7 +244,7 @@ pub fn loadFromFile(allocator: std.mem.Allocator, io: std.Io, path: []const u8) 
                         m.backing = .{ .mmap = .{ .file = file, .map = mapped } };
                         return m;
                     }
-                    // For GGUF / Safetensors, load from mapped memory directly without readFileAlloc!
+                    // For Safetensors, load from mapped memory directly without readFileAlloc!
                     defer {
                         mapped.destroy(mmap_io);
                         file.close(mmap_io);
@@ -268,8 +271,11 @@ pub fn loadFromFile(allocator: std.mem.Allocator, io: std.Io, path: []const u8) 
     // Fallback: single-buffer zero-copy heap load
     const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(ggml.max_model_bytes));
     const fmt = detectFormat(bytes, path);
-    if (fmt == .ggml) {
-        var m = ggml.loadFromBytesBorrowed(allocator, bytes) catch |err| {
+    if (fmt == .ggml or fmt == .gguf) {
+        var m = (if (fmt == .ggml)
+            ggml.loadFromBytesBorrowed(allocator, bytes)
+        else
+            gguf.loadFromBytesBorrowed(allocator, bytes)) catch |err| {
             allocator.free(bytes);
             return err;
         };
