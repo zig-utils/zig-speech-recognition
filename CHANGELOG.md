@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.1.11 - 2026-12-25
+
+- fix(tensor): pack (generation, active_bg) atomically and enforce seq_cst Dekker ordering in thread_pool to prevent ARM64 lost wakeups (3c04777)
+- feat(app): add stdin (-) audio piping, models clean, --max-line-width captions, and enriched /v1/models metadata (e6bed84)
+- feat(audio,stream,train): add SIMD VAD ZCR, silence endpoint auto-commit, and SIMD cross-entropy + L2 LoRA grad clipping (06dfb5e)
+- perf(model): single-slab Tokenizer allocation, vocab-range pruning on timestamp steps, and fused zero-alloc Moonshine engine (a54192d)
+- perf(tensor): add x86 AVX2 vpmaddwd, stride-prefetched Q8_0 GEMV, encoder Q8 scratch reuse, and Metal SIMDgroup/Q4_1 shaders (36a5766)
+
 ## v0.1.10 - 2026-12-25
 
 - perf(tensor): replace CAS loop with single-instruction fetchAdd and 256-row tile cap for 140x RT throughput (09ef72d)
