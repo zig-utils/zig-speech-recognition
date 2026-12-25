@@ -294,7 +294,23 @@ pub fn decodeChunk(
         const low_lp = attempt.avg_logprob < opts.logprob_threshold;
         const is_silent = attempt.no_speech_prob > opts.no_speech_threshold and low_lp;
 
-        if (is_silent or (!high_comp and !low_lp)) {
+        if (is_silent) {
+            attempt.deinit(allocator);
+            if (best_attempt) |ba| ba.deinit(allocator);
+            return .{
+                .tokens = try allocator.alloc(u32, 0),
+                .token_probs = try allocator.alloc(f32, 0),
+                .text = try allocator.dupe(u8, ""),
+                .language = lang_code,
+                .language_prob = lang_prob,
+                .avg_logprob = 0.0,
+                .no_speech_prob = attempt.no_speech_prob,
+                .compression_ratio = 1.0,
+                .temperature_used = temp,
+                .fallback_triggered = false,
+            };
+        }
+        if (!high_comp and !low_lp) {
             if (best_attempt) |ba| ba.deinit(allocator);
             return attempt;
         }
@@ -325,17 +341,19 @@ fn decodeOnce(
         return decodeBeamSearch(allocator, model, cross_kv, prompt, lang_code, lang_prob, audio_duration_ms, opts);
     }
 
-    // Standard greedy / temperature-sampled KV-cached decoding
+    // Standard greedy / temperature-sampled KV-cached decoding (zero-alloc DecodeWorkspace!)
     const h = model.hparams;
     const sp = model.tokenizer.special;
     var self_kv = try SelfKVCache.init(allocator, h.n_text_layer, h.n_text_ctx, h.n_text_state);
     defer self_kv.deinit(allocator);
+    var ws: engine.DecodeWorkspace = .{};
+    defer ws.deinit(allocator);
 
     const logits = try allocator.alloc(f32, h.n_vocab);
     defer allocator.free(logits);
 
     // Prefill prompt tokens in one batched pass
-    try engine.decodeTokens(allocator, model, prompt, cross_kv, &self_kv, logits, false, null, opts.n_threads);
+    try engine.decodeTokensWithWorkspace(allocator, &ws, model, prompt, cross_kv, &self_kv, logits, false, null, opts.n_threads);
 
     // Extract initial no_speech_prob right after prompt
     const no_speech_prob = computeNoSpeechProb(logits, sp.no_speech);
@@ -363,7 +381,7 @@ fn decodeOnce(
         if (hasRepetitionLoop(tokens.items)) break;
         if (self_kv.len + 1 >= h.n_text_ctx) break;
 
-        try engine.decodeTokens(allocator, model, &.{picked.id}, cross_kv, &self_kv, logits, false, null, opts.n_threads);
+        try engine.decodeTokensWithWorkspace(allocator, &ws, model, &.{picked.id}, cross_kv, &self_kv, logits, false, null, opts.n_threads);
     }
 
     const text = try model.tokenizer.decode(allocator, tokens.items);
@@ -418,9 +436,14 @@ fn decodeSpeculative(
     const d_logits = try allocator.alloc(f32, dh.n_vocab);
     defer allocator.free(d_logits);
 
+    var t_ws: engine.DecodeWorkspace = .{};
+    defer t_ws.deinit(allocator);
+    var d_ws: engine.DecodeWorkspace = .{};
+    defer d_ws.deinit(allocator);
+
     // Prefill both target and draft with prompt
-    try engine.decodeTokens(allocator, target, prompt, target_cross, &t_kv, t_logits[0..th.n_vocab], false, null, opts.n_threads);
-    try engine.decodeTokens(allocator, draft, prompt, draft_cross, &d_kv, d_logits, false, null, opts.n_threads);
+    try engine.decodeTokensWithWorkspace(allocator, &t_ws, target, prompt, target_cross, &t_kv, t_logits[0..th.n_vocab], false, null, opts.n_threads);
+    try engine.decodeTokensWithWorkspace(allocator, &d_ws, draft, prompt, draft_cross, &d_kv, d_logits, false, null, opts.n_threads);
 
     const no_speech_prob = computeNoSpeechProb(t_logits[0..th.n_vocab], sp.no_speech);
 
@@ -473,7 +496,7 @@ fn decodeSpeculative(
         var n_drafted: usize = 0;
         var cur_d_tok = last_accepted;
         while (n_drafted < K and d_kv.len + 1 < dh.n_text_ctx) : (n_drafted += 1) {
-            try engine.decodeTokens(allocator, draft, &.{cur_d_tok}, draft_cross, &d_kv, d_logits, false, null, opts.n_threads);
+            try engine.decodeTokensWithWorkspace(allocator, &d_ws, draft, &.{cur_d_tok}, draft_cross, &d_kv, d_logits, false, null, opts.n_threads);
             applyLogitRules(draft, d_logits, draft_hist.items, opts, audio_duration_ms);
             const dp = pickToken(d_logits, 0.0, prng.random());
             if (dp.id == sp.eot) break;
@@ -484,7 +507,7 @@ fn decodeSpeculative(
 
         // 2. Verify all `1 + n_drafted` tokens in ONE batched target decoder pass!
         const batch_len = 1 + n_drafted;
-        try engine.decodeTokens(allocator, target, verify_buf[0..batch_len], target_cross, &t_kv, t_logits[0 .. batch_len * th.n_vocab], true, null, opts.n_threads);
+        try engine.decodeTokensWithWorkspace(allocator, &t_ws, target, verify_buf[0..batch_len], target_cross, &t_kv, t_logits[0 .. batch_len * th.n_vocab], true, null, opts.n_threads);
 
         // 3. Accept every matching drafted token; on first mismatch, take target's exact correction and rollback KV!
         var accepted: usize = 0;
@@ -580,9 +603,27 @@ fn decodeBeamSearch(
 
     const logits = try allocator.alloc(f32, h.n_vocab);
     defer allocator.free(logits);
+    var ws: engine.DecodeWorkspace = .{};
+    defer ws.deinit(allocator);
+
+    // Pre-allocate scratch KV caches ONCE across all beam steps (eliminates per-step KV allocs!)
+    const scratch_kvs = try allocator.alloc(SelfKVCache, B);
+    var sk_init: usize = 0;
+    errdefer {
+        for (scratch_kvs[0..sk_init]) |*sk| sk.deinit(allocator);
+        allocator.free(scratch_kvs);
+    }
+    for (0..B) |i| {
+        scratch_kvs[i] = try SelfKVCache.init(allocator, h.n_text_layer, h.n_text_ctx, h.n_text_state);
+        sk_init += 1;
+    }
+    defer {
+        for (scratch_kvs) |*sk| sk.deinit(allocator);
+        allocator.free(scratch_kvs);
+    }
 
     // Prefill beam 0 with prompt
-    try engine.decodeTokens(allocator, model, prompt, cross_kv, &beams[0].kv, logits, false, null, opts.n_threads);
+    try engine.decodeTokensWithWorkspace(allocator, &ws, model, prompt, cross_kv, &beams[0].kv, logits, false, null, opts.n_threads);
     const no_speech_prob = computeNoSpeechProb(logits, sp.no_speech);
 
     // Step 0 expansion from beam 0
@@ -606,7 +647,7 @@ fn decodeBeamSearch(
         active_beams += 1;
     }
 
-    const Cand = struct { parent: usize, tok: u32, lp: f32, total_score: f64 };
+    const Cand = struct { parent: usize, tok: u32, lp: f32, total_score: f64, rank_score: f64 };
     var cands: std.ArrayList(Cand) = .empty;
     defer cands.deinit(allocator);
 
@@ -618,53 +659,54 @@ fn decodeBeamSearch(
         for (0..active_beams) |bi| {
             if (beams[bi].finished or beams[bi].kv.len + 1 >= h.n_text_ctx or hasRepetitionLoop(beams[bi].tokens.items)) {
                 beams[bi].finished = true;
-                try cands.append(allocator, .{ .parent = bi, .tok = sp.eot, .lp = 0.0, .total_score = beams[bi].score });
+                const len_f: f64 = @floatFromInt(@max(beams[bi].tokens.items.len, 1));
+                const rscore = beams[bi].score / math.pow(f64, len_f, @as(f64, opts.length_penalty));
+                try cands.append(allocator, .{ .parent = bi, .tok = sp.eot, .lp = 0.0, .total_score = beams[bi].score, .rank_score = rscore });
                 continue;
             }
             all_done = false;
             const last_t = beams[bi].tokens.items[beams[bi].tokens.items.len - 1];
-            try engine.decodeTokens(allocator, model, &.{last_t}, cross_kv, &beams[bi].kv, logits, false, null, opts.n_threads);
+            try engine.decodeTokensWithWorkspace(allocator, &ws, model, &.{last_t}, cross_kv, &beams[bi].kv, logits, false, null, opts.n_threads);
             applyLogitRules(model, logits, beams[bi].tokens.items, opts, audio_duration_ms);
             ops.logSoftmaxInplace(logits);
             const kk = topK(logits, B, &top_ids, &top_lps);
+            const next_len_f: f64 = @floatFromInt(beams[bi].tokens.items.len + 1);
+            const len_denom = math.pow(f64, next_len_f, @as(f64, opts.length_penalty));
             for (0..kk) |ci| {
+                const tot = beams[bi].score + top_lps[ci];
                 try cands.append(allocator, .{
                     .parent = bi,
                     .tok = top_ids[ci],
                     .lp = top_lps[ci],
-                    .total_score = beams[bi].score + top_lps[ci],
+                    .total_score = tot,
+                    .rank_score = tot / len_denom,
                 });
             }
         }
         if (all_done or cands.items.len == 0) break;
 
         // Sort candidates by length-normalized score descending
-        std.mem.sort(Cand, cands.items, opts.length_penalty, struct {
-            fn cmp(_: f32, a: Cand, b: Cand) bool {
-                return a.total_score > b.total_score;
+        std.mem.sort(Cand, cands.items, {}, struct {
+            fn cmp(_: void, a: Cand, b: Cand) bool {
+                return a.rank_score > b.rank_score;
             }
         }.cmp);
 
         const next_b = @min(B, cands.items.len);
-        // Snapshot parent token lists & KV caches before updating beams in-place
         var next_toks: [8][]u32 = undefined;
         var next_probs: [8][]f32 = undefined;
-        var next_kvs = try allocator.alloc(SelfKVCache, next_b);
         var nk_init: usize = 0;
         defer {
             for (0..nk_init) |i| {
-                next_kvs[i].deinit(allocator);
                 allocator.free(next_toks[i]);
                 allocator.free(next_probs[i]);
             }
-            allocator.free(next_kvs);
         }
 
         for (0..next_b) |i| {
             const cand = cands.items[i];
             const p = &beams[cand.parent];
-            next_kvs[i] = try SelfKVCache.init(allocator, h.n_text_layer, h.n_text_ctx, h.n_text_state);
-            next_kvs[i].copyPrefixFrom(&p.kv);
+            scratch_kvs[i].copyPrefixFrom(&p.kv);
             next_toks[i] = try allocator.dupe(u32, p.tokens.items);
             next_probs[i] = try allocator.dupe(f32, p.probs.items);
             nk_init += 1;
@@ -672,7 +714,7 @@ fn decodeBeamSearch(
 
         for (0..next_b) |i| {
             const cand = cands.items[i];
-            beams[i].kv.copyPrefixFrom(&next_kvs[i]);
+            beams[i].kv.copyPrefixFrom(&scratch_kvs[i]);
             beams[i].tokens.clearRetainingCapacity();
             try beams[i].tokens.appendSlice(allocator, next_toks[i]);
             beams[i].probs.clearRetainingCapacity();

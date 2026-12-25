@@ -114,7 +114,7 @@ pub fn encodeMel(
         gemm.linearForward(enc_len, &layer.attn_k_w, norm, null, k, n_threads);
         gemm.linearForward(enc_len, &layer.attn_v_w, norm, layer.attn_v_b, v, n_threads);
 
-        ops.flashAttention(q, k, v, attn_out, enc_len, enc_len, n_heads, head_dim, false, 0, null);
+        ops.flashAttentionMT(q, k, v, attn_out, enc_len, enc_len, n_heads, head_dim, false, 0, null, n_threads);
         gemm.linearForward(enc_len, &layer.attn_out_w, attn_out, layer.attn_out_b, proj, n_threads);
         for (x, proj) |*dst, p| dst.* += p;
 
@@ -154,6 +154,59 @@ pub const MultiLayerAlignmentOut = struct {
     n_tokens: usize,
 };
 
+/// Reusable scratch workspace for zero-allocation autoregressive Whisper decoding.
+/// Keeps `x`, `norm`, `q`, `k_new`, `v_new`, `attn_out`, `proj`, `mlp_h` allocated once across
+/// every token step of a chunk (eliminating 8 heap alloc/free pairs per generated token!).
+pub const DecodeWorkspace = struct {
+    x: []f32 = &.{},
+    norm: []f32 = &.{},
+    q: []f32 = &.{},
+    k_new: []f32 = &.{},
+    v_new: []f32 = &.{},
+    attn_out: []f32 = &.{},
+    proj: []f32 = &.{},
+    mlp_h: []f32 = &.{},
+    cap_q_len: usize = 0,
+    d_model: usize = 0,
+    ff_dim: usize = 0,
+
+    pub fn ensureCapacity(self: *DecodeWorkspace, allocator: std.mem.Allocator, q_len: usize, d_model: usize, ff_dim: usize) !void {
+        if (self.cap_q_len >= q_len and self.d_model == d_model and self.ff_dim == ff_dim) return;
+        self.deinit(allocator);
+        const cap = @max(q_len, 16);
+        self.x = try allocator.alloc(f32, cap * d_model);
+        errdefer allocator.free(self.x);
+        self.norm = try allocator.alloc(f32, cap * d_model);
+        errdefer allocator.free(self.norm);
+        self.q = try allocator.alloc(f32, cap * d_model);
+        errdefer allocator.free(self.q);
+        self.k_new = try allocator.alloc(f32, cap * d_model);
+        errdefer allocator.free(self.k_new);
+        self.v_new = try allocator.alloc(f32, cap * d_model);
+        errdefer allocator.free(self.v_new);
+        self.attn_out = try allocator.alloc(f32, cap * d_model);
+        errdefer allocator.free(self.attn_out);
+        self.proj = try allocator.alloc(f32, cap * d_model);
+        errdefer allocator.free(self.proj);
+        self.mlp_h = try allocator.alloc(f32, cap * ff_dim);
+        self.cap_q_len = cap;
+        self.d_model = d_model;
+        self.ff_dim = ff_dim;
+    }
+
+    pub fn deinit(self: *DecodeWorkspace, allocator: std.mem.Allocator) void {
+        if (self.x.len > 0) allocator.free(self.x);
+        if (self.norm.len > 0) allocator.free(self.norm);
+        if (self.q.len > 0) allocator.free(self.q);
+        if (self.k_new.len > 0) allocator.free(self.k_new);
+        if (self.v_new.len > 0) allocator.free(self.v_new);
+        if (self.attn_out.len > 0) allocator.free(self.attn_out);
+        if (self.proj.len > 0) allocator.free(self.proj);
+        if (self.mlp_h.len > 0) allocator.free(self.mlp_h);
+        self.* = .{};
+    }
+};
+
 /// Run Whisper decoder on `tokens` starting at cache position `self_kv.len` (supports both
 /// `tokens.len == 1` fast autoregressive decoding and `tokens.len > 1` prompt prefill /
 /// speculative decoding verification!).
@@ -161,6 +214,24 @@ pub const MultiLayerAlignmentOut = struct {
 /// into `logits_out`.
 pub fn decodeTokens(
     allocator: std.mem.Allocator,
+    model: *const WhisperModel,
+    tokens: []const u32,
+    cross_kv: *const CrossKVCache,
+    self_kv: *SelfKVCache,
+    logits_out: []f32,
+    compute_all_logits: bool,
+    align_out: ?*MultiLayerAlignmentOut,
+    n_threads: usize,
+) !void {
+    var ws: DecodeWorkspace = .{};
+    defer ws.deinit(allocator);
+    return decodeTokensWithWorkspace(allocator, &ws, model, tokens, cross_kv, self_kv, logits_out, compute_all_logits, align_out, n_threads);
+}
+
+/// Zero-allocation Whisper decoder step using a caller-owned reusable `DecodeWorkspace`.
+pub fn decodeTokensWithWorkspace(
+    allocator: std.mem.Allocator,
+    ws: *DecodeWorkspace,
     model: *const WhisperModel,
     tokens: []const u32,
     cross_kv: *const CrossKVCache,
@@ -179,9 +250,19 @@ pub fn decodeTokens(
     const pos_offset = self_kv.len;
     if (q_len == 0 or pos_offset + q_len > h.n_text_ctx) return error.ContextExceeded;
 
+    const ff_dim = if (model.d_layers.len > 0) model.d_layers[0].mlp_0_w.rows else d_model * 4;
+    try ws.ensureCapacity(allocator, q_len, d_model, ff_dim);
+
+    const x = ws.x[0 .. q_len * d_model];
+    const norm = ws.norm[0 .. q_len * d_model];
+    const q = ws.q[0 .. q_len * d_model];
+    const k_new = ws.k_new[0 .. q_len * d_model];
+    const v_new = ws.v_new[0 .. q_len * d_model];
+    const attn_out = ws.attn_out[0 .. q_len * d_model];
+    const proj = ws.proj[0 .. q_len * d_model];
+    const mlp_h = ws.mlp_h[0 .. q_len * ff_dim];
+
     // 1. Token embedding lookup (dequantizes only the requested rows!) + decoder positional embedding
-    const x = try allocator.alloc(f32, q_len * d_model);
-    defer allocator.free(x);
     for (tokens, 0..) |tok_id, ti| {
         const row_dst = x[ti * d_model .. (ti + 1) * d_model];
         const safe_id = @min(@as(usize, tok_id), model.d_te.rows - 1);
@@ -190,22 +271,6 @@ pub fn decodeTokens(
         const pe_row = model.d_pe[pos * d_model .. (pos + 1) * d_model];
         for (0..d_model) |j| row_dst[j] += pe_row[j];
     }
-
-    const ff_dim = if (model.d_layers.len > 0) model.d_layers[0].mlp_0_w.rows else d_model * 4;
-    const norm = try allocator.alloc(f32, q_len * d_model);
-    defer allocator.free(norm);
-    const q = try allocator.alloc(f32, q_len * d_model);
-    defer allocator.free(q);
-    const k_new = try allocator.alloc(f32, q_len * d_model);
-    defer allocator.free(k_new);
-    const v_new = try allocator.alloc(f32, q_len * d_model);
-    defer allocator.free(v_new);
-    const attn_out = try allocator.alloc(f32, q_len * d_model);
-    defer allocator.free(attn_out);
-    const proj = try allocator.alloc(f32, q_len * d_model);
-    defer allocator.free(proj);
-    const mlp_h = try allocator.alloc(f32, q_len * ff_dim);
-    defer allocator.free(mlp_h);
 
     const new_kv_len = pos_offset + q_len;
     var align_head_cursor: usize = 0;
@@ -223,7 +288,7 @@ pub fn decodeTokens(
             @memcpy(self_kv.slotV(li, pos_offset + ti), v_new[ti * d_model .. (ti + 1) * d_model]);
         }
 
-        ops.flashAttention(
+        ops.flashAttentionMT(
             q,
             self_kv.layerKPrefix(li, new_kv_len),
             self_kv.layerVPrefix(li, new_kv_len),
@@ -235,6 +300,7 @@ pub fn decodeTokens(
             true,
             pos_offset,
             null,
+            n_threads,
         );
         gemm.linearForward(q_len, &layer.attn_out_w, attn_out, layer.attn_out_b, proj, n_threads);
         for (x, proj) |*dst, p| dst.* += p;
@@ -257,7 +323,7 @@ pub fn decodeTokens(
             }
         }
 
-        ops.flashAttention(
+        ops.flashAttentionMT(
             q,
             cross_kv.layerK(li),
             cross_kv.layerV(li),
@@ -269,6 +335,7 @@ pub fn decodeTokens(
             false,
             0,
             cap_opt,
+            n_threads,
         );
         gemm.linearForward(q_len, &layer.cross_out_w, attn_out, layer.cross_out_b, proj, n_threads);
         for (x, proj) |*dst, p| dst.* += p;

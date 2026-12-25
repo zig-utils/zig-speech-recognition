@@ -200,6 +200,50 @@ pub const WhisperModel = struct {
         if (h.n_audio_layer == 32 and h.n_text_layer == 32) return if (h.n_mels == 128) "large-v3" else "large-v2";
         return "custom";
     }
+
+    pub fn weightBytes(self: *const WhisperModel) usize {
+        var total: usize = self.e_conv1_w.bytes.len + self.e_conv2_w.bytes.len + self.d_te.bytes.len +
+            (self.e_conv1_b.len + self.e_conv2_b.len + self.e_pe.len + self.e_ln_post_w.len + self.e_ln_post_b.len +
+                self.d_pe.len + self.d_ln_w.len + self.d_ln_b.len) * 4;
+        for (self.e_layers) |*l| {
+            total += l.attn_q_w.bytes.len + l.attn_k_w.bytes.len + l.attn_v_w.bytes.len + l.attn_out_w.bytes.len +
+                l.mlp_0_w.bytes.len + l.mlp_2_w.bytes.len;
+        }
+        for (self.d_layers) |*l| {
+            total += l.attn_q_w.bytes.len + l.attn_k_w.bytes.len + l.attn_v_w.bytes.len + l.attn_out_w.bytes.len +
+                l.cross_q_w.bytes.len + l.cross_k_w.bytes.len + l.cross_v_w.bytes.len + l.cross_out_w.bytes.len +
+                l.mlp_0_w.bytes.len + l.mlp_2_w.bytes.len;
+        }
+        return total;
+    }
+
+    pub fn paramCount(self: *const WhisperModel) u64 {
+        var total: u64 = @as(u64, self.e_conv1_w.rows) * self.e_conv1_w.cols +
+            @as(u64, self.e_conv2_w.rows) * self.e_conv2_w.cols +
+            @as(u64, self.d_te.rows) * self.d_te.cols +
+            self.e_pe.len + self.d_pe.len;
+        for (self.e_layers) |*l| {
+            total += @as(u64, l.attn_q_w.rows) * l.attn_q_w.cols +
+                @as(u64, l.attn_k_w.rows) * l.attn_k_w.cols +
+                @as(u64, l.attn_v_w.rows) * l.attn_v_w.cols +
+                @as(u64, l.attn_out_w.rows) * l.attn_out_w.cols +
+                @as(u64, l.mlp_0_w.rows) * l.mlp_0_w.cols +
+                @as(u64, l.mlp_2_w.rows) * l.mlp_2_w.cols;
+        }
+        for (self.d_layers) |*l| {
+            total += @as(u64, l.attn_q_w.rows) * l.attn_q_w.cols +
+                @as(u64, l.attn_k_w.rows) * l.attn_k_w.cols +
+                @as(u64, l.attn_v_w.rows) * l.attn_v_w.cols +
+                @as(u64, l.attn_out_w.rows) * l.attn_out_w.cols +
+                @as(u64, l.cross_q_w.rows) * l.cross_q_w.cols +
+                @as(u64, l.cross_k_w.rows) * l.cross_k_w.cols +
+                @as(u64, l.cross_v_w.rows) * l.cross_v_w.cols +
+                @as(u64, l.cross_out_w.rows) * l.cross_out_w.cols +
+                @as(u64, l.mlp_0_w.rows) * l.mlp_0_w.cols +
+                @as(u64, l.mlp_2_w.rows) * l.mlp_2_w.cols;
+        }
+        return total;
+    }
 };
 
 /// Official OpenAI Whisper alignment head presets (layer, head) for DTW word timestamps.
