@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.1.13 - 2026-12-25
+
+- feat(app): expose --hotword-boost, --vad-min-silence-ms, --vad-speech-pad-ms, redact=all, and Moonshine rmsNormMT (cc23988)
+- feat(decode,eval): precompiled Redactor with url/dob/all PII, case-variant hotwords, and expanded OpenAI WER normalizer (90e72ba)
+- perf(model,tensor): zero-copy GGUF mmap + single-slab tokenizer, 4-way AVX2 dot32I8x4, rmsNormMT, and reusable CrossKVCache (286077c)
+- perf(audio,diarize): precompute Silero VAD FFT/Hann + pause split, O(N^3) Lance-Williams diarization, and 8-wide SIMD ingest (644cacb)
+
 ## v0.1.12 - 2026-12-25
 
 - fix(tensor): split x86_64 AVX2 vpmaddwd asm expressions to prevent register clobber (cc4f92d)
