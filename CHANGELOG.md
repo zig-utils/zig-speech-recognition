@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.1.18 - 2026-12-25
+
+- feat(app,server): parallel multi-file batch CLI (--jobs), --max-words-per-cue captions & X-Request-Id tracing (77a501e)
+- feat(export,decode,unicode): word-timed SRT/VTT cue splitting, JSONL word arrays, multilingual silence filter & Cyrillic/Latin-Ext folding (6ad889a)
+- feat(decode,model): deduplicated HotwordTrie prefix boosting, Moonshine safetensors loader & Distil-Whisper preset detection (476d77c)
+- perf(quant,gemm): SIMD dequantizeQ4K/Q5K & hardware SDOT/AVX2 integer Q4_K/Q5_K/Q6_K x Q8_0 dot products (125bc38)
+
 ## v0.1.17 - 2026-12-25
 
 - feat(app,server): CLI Q5_0 model quantization, beam/patience bench flags & /health uptime/telemetry (4e29c58)
