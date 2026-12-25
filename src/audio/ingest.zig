@@ -4,6 +4,7 @@
 //! anti-aliased 32-tap sinc `Resampler` to 16,000 Hz float32, and applies optional DC removal,
 //! 80 Hz speech high-pass filtering, and RMS normalization.
 const std = @import("std");
+const builtin = @import("builtin");
 const audio = @import("audio");
 
 pub const max_audio_bytes: usize = 512 * 1024 * 1024; // 512 MiB cap
@@ -46,16 +47,33 @@ pub fn loadMono16kFromBytes(
     if (total_samples == 0 or loaded.sample_rate == 0 or loaded.channels == 0) return error.InvalidAudio;
 
     const mono_src = try allocator.alloc(f32, total_samples);
-    const ch_f: f32 = @floatFromInt(loaded.channels);
     var idx: usize = 0;
-    for (loaded.frames.items) |*f| {
-        for (0..@as(usize, @intCast(f.num_samples))) |s| {
-            var acc: f32 = 0.0;
-            for (0..loaded.channels) |ch| {
-                acc += f.getSampleF32(s, @intCast(ch));
+    if (loaded.channels == 1) {
+        for (loaded.frames.items) |*f| {
+            for (0..@as(usize, @intCast(f.num_samples))) |s| {
+                mono_src[idx] = f.getSampleF32(s, 0);
+                idx += 1;
             }
-            mono_src[idx] = acc / ch_f;
-            idx += 1;
+        }
+    } else if (loaded.channels == 2) {
+        for (loaded.frames.items) |*f| {
+            for (0..@as(usize, @intCast(f.num_samples))) |s| {
+                mono_src[idx] = 0.5 * (f.getSampleF32(s, 0) + f.getSampleF32(s, 1));
+                idx += 1;
+            }
+        }
+    } else {
+        const ch_f: f32 = @floatFromInt(loaded.channels);
+        const inv_ch: f32 = 1.0 / ch_f;
+        for (loaded.frames.items) |*f| {
+            for (0..@as(usize, @intCast(f.num_samples))) |s| {
+                var acc: f32 = 0.0;
+                for (0..loaded.channels) |ch| {
+                    acc += f.getSampleF32(s, @intCast(ch));
+                }
+                mono_src[idx] = acc * inv_ch;
+                idx += 1;
+            }
         }
     }
 
@@ -109,14 +127,52 @@ pub fn fromRawS16Le(
 
     const mono = try allocator.alloc(f32, n_frames);
     const inv: f32 = 1.0 / (32768.0 * @as(f32, @floatFromInt(channels)));
-    for (0..n_frames) |i| {
-        var acc: f32 = 0.0;
-        for (0..channels) |ch| {
-            const off = (i * channels + ch) * 2;
-            const s = std.mem.readInt(i16, bytes[off..][0..2], .little);
-            acc += @floatFromInt(s);
+    const V8 = @Vector(8, f32);
+    const inv_v: V8 = @splat(inv);
+    if (channels == 1) {
+        var i: usize = 0;
+        if (comptime builtin.cpu.arch.endian() == .little) {
+            while (i + 8 <= n_frames) : (i += 8) {
+                var raw: [8]i16 = undefined;
+                @memcpy(std.mem.asBytes(&raw), bytes[i * 2 ..][0..16]);
+                const fv: V8 = @floatFromInt(@as(@Vector(8, i16), raw));
+                mono[i..][0..8].* = fv * inv_v;
+            }
         }
-        mono[i] = acc * inv;
+        while (i < n_frames) : (i += 1) {
+            const s = std.mem.readInt(i16, bytes[i * 2 ..][0..2], .little);
+            mono[i] = @as(f32, @floatFromInt(s)) * inv;
+        }
+    } else if (channels == 2) {
+        var i: usize = 0;
+        if (comptime builtin.cpu.arch.endian() == .little) {
+            while (i + 8 <= n_frames) : (i += 8) {
+                var raw0: [8]i16 = undefined;
+                var raw1: [8]i16 = undefined;
+                @memcpy(std.mem.asBytes(&raw0), bytes[i * 4 ..][0..16]);
+                @memcpy(std.mem.asBytes(&raw1), bytes[i * 4 + 16 ..][0..16]);
+                const f0: V8 = @floatFromInt(@as(@Vector(8, i16), raw0));
+                const f1: V8 = @floatFromInt(@as(@Vector(8, i16), raw1));
+                const left = @shuffle(f32, f0, f1, [8]i32{ 0, 2, 4, 6, -1, -3, -5, -7 });
+                const right = @shuffle(f32, f0, f1, [8]i32{ 1, 3, 5, 7, -2, -4, -6, -8 });
+                mono[i..][0..8].* = (left + right) * inv_v;
+            }
+        }
+        while (i < n_frames) : (i += 1) {
+            const l = std.mem.readInt(i16, bytes[i * 4 ..][0..2], .little);
+            const r = std.mem.readInt(i16, bytes[i * 4 + 2 ..][0..2], .little);
+            mono[i] = (@as(f32, @floatFromInt(l)) + @as(f32, @floatFromInt(r))) * inv;
+        }
+    } else {
+        for (0..n_frames) |i| {
+            var acc: f32 = 0.0;
+            for (0..channels) |ch| {
+                const off = (i * channels + ch) * 2;
+                const s = std.mem.readInt(i16, bytes[off..][0..2], .little);
+                acc += @floatFromInt(s);
+            }
+            mono[i] = acc * inv;
+        }
     }
 
     var out: []f32 = undefined;
@@ -144,7 +200,16 @@ pub fn fromPcmF32(
     if (channels == 1) {
         @memcpy(mono, pcm[0..n_frames]);
     } else if (channels == 2) {
+        const V8 = @Vector(8, f32);
+        const half_v: V8 = @splat(0.5);
         var i: usize = 0;
+        while (i + 8 <= n_frames) : (i += 8) {
+            const f0: V8 = pcm[i * 2 ..][0..8].*;
+            const f1: V8 = pcm[i * 2 + 8 ..][0..8].*;
+            const left = @shuffle(f32, f0, f1, [8]i32{ 0, 2, 4, 6, -1, -3, -5, -7 });
+            const right = @shuffle(f32, f0, f1, [8]i32{ 1, 3, 5, 7, -2, -4, -6, -8 });
+            mono[i..][0..8].* = (left + right) * half_v;
+        }
         while (i < n_frames) : (i += 1) {
             mono[i] = 0.5 * (pcm[i * 2] + pcm[i * 2 + 1]);
         }
@@ -243,5 +308,38 @@ pub fn applyPreprocess(samples: []f32, opts: PreprocessOptions) void {
             }
             while (i < samples.len) : (i += 1) samples[i] *= gain;
         }
+    }
+}
+
+test "SIMD fromRawS16Le and fromPcmF32 mono/stereo exact conversion" {
+    const a = std.testing.allocator;
+    // 19 frames (2x8 SIMD + 3 scalar tail)
+    var s16_mono: [19 * 2]u8 = undefined;
+    var s16_stereo: [19 * 4]u8 = undefined;
+    var f32_stereo: [19 * 2]f32 = undefined;
+    for (0..19) |i| {
+        const l: i16 = @intCast(@as(i32, @intCast(i)) * 1000 - 9000);
+        const r: i16 = @intCast(-@as(i32, @intCast(i)) * 500 + 4000);
+        std.mem.writeInt(i16, s16_mono[i * 2 ..][0..2], l, .little);
+        std.mem.writeInt(i16, s16_stereo[i * 4 ..][0..2], l, .little);
+        std.mem.writeInt(i16, s16_stereo[i * 4 + 2 ..][0..2], r, .little);
+        f32_stereo[i * 2] = @as(f32, @floatFromInt(l)) / 32768.0;
+        f32_stereo[i * 2 + 1] = @as(f32, @floatFromInt(r)) / 32768.0;
+    }
+
+    const m1 = try fromRawS16Le(a, &s16_mono, TARGET_SAMPLE_RATE, 1, .{ .remove_dc = false });
+    defer m1.deinit(a);
+    const m2 = try fromRawS16Le(a, &s16_stereo, TARGET_SAMPLE_RATE, 2, .{ .remove_dc = false });
+    defer m2.deinit(a);
+    const mf = try fromPcmF32(a, &f32_stereo, TARGET_SAMPLE_RATE, 2, .{ .remove_dc = false });
+    defer mf.deinit(a);
+
+    try std.testing.expectEqual(@as(usize, 19), m1.samples.len);
+    for (0..19) |i| {
+        const l: f32 = @as(f32, @floatFromInt(@as(i32, @intCast(i)) * 1000 - 9000)) / 32768.0;
+        const r: f32 = @as(f32, @floatFromInt(-@as(i32, @intCast(i)) * 500 + 4000)) / 32768.0;
+        try std.testing.expectApproxEqAbs(l, m1.samples[i], 1e-6);
+        try std.testing.expectApproxEqAbs(0.5 * (l + r), m2.samples[i], 1e-6);
+        try std.testing.expectApproxEqAbs(0.5 * (l + r), mf.samples[i], 1e-6);
     }
 }

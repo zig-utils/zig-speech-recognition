@@ -28,19 +28,17 @@ const DIAR_N_BINS: usize = DIAR_N_FFT / 2 + 1;
 const DIAR_N_MELS: usize = 26;
 const DIAR_N_MFCC: usize = 20;
 
-/// Reusable precomputed FFT + Hamming + sparse Mel + DCT-II tables shared across ALL segments
-/// of a recording (eliminates per-segment FFT allocs and redundant trig precomputation!).
+/// Reusable precomputed Hamming + sparse Mel + DCT-II tables shared across ALL segments
+/// of a recording (zero heap allocations, immutable across parallel diarization workers!).
 const DiarizeTables = struct {
-    fft: audio.FFT,
     hamming: [DIAR_N_FFT]f32,
     mel_weights: [DIAR_N_MELS][DIAR_N_BINS]f32,
     mel_start: [DIAR_N_MELS]usize,
     mel_end: [DIAR_N_MELS]usize,
     dct_cos: [DIAR_N_MFCC][DIAR_N_MELS]f32,
 
-    fn init(allocator: std.mem.Allocator) !DiarizeTables {
+    fn init() DiarizeTables {
         var self: DiarizeTables = undefined;
-        self.fft = try audio.FFT.init(allocator, DIAR_N_FFT);
         for (0..DIAR_N_FFT) |i| {
             self.hamming[i] = @floatCast(0.54 - 0.46 * @cos(2.0 * math.pi * @as(f64, @floatFromInt(i)) / @as(f64, @floatFromInt(DIAR_N_FFT - 1))));
         }
@@ -86,21 +84,18 @@ const DiarizeTables = struct {
         }
         return self;
     }
-
-    fn deinit(self: *DiarizeTables) void {
-        self.fft.deinit();
-    }
 };
 
 /// Compute an L2-normalized 44-dim acoustic speaker embedding for a 16 kHz mono speech segment.
 pub fn extractSpeakerEmbedding(allocator: std.mem.Allocator, pcm_16k: []const f32) ![EMBED_DIM]f32 {
     if (pcm_16k.len < 400) return @splat(0.0);
-    var tables = try DiarizeTables.init(allocator);
-    defer tables.deinit();
-    return extractSpeakerEmbeddingWithTables(&tables, pcm_16k);
+    const tables = DiarizeTables.init();
+    var fft = try audio.FFT.init(allocator, DIAR_N_FFT);
+    defer fft.deinit();
+    return extractSpeakerEmbeddingWithTables(&tables, &fft, pcm_16k);
 }
 
-fn extractSpeakerEmbeddingWithTables(tables: *DiarizeTables, pcm_16k: []const f32) [EMBED_DIM]f32 {
+fn extractSpeakerEmbeddingWithTables(tables: *const DiarizeTables, fft: *audio.FFT, pcm_16k: []const f32) [EMBED_DIM]f32 {
     var out: [EMBED_DIM]f32 = @splat(0.0);
     if (pcm_16k.len < 400) return out;
 
@@ -152,12 +147,26 @@ fn extractSpeakerEmbeddingWithTables(tables: *DiarizeTables, pcm_16k: []const f3
             if ((frame[zi] >= 0) != (frame[zi - 1] >= 0)) zc += 1;
         }
 
-        tables.fft.forward(&re, &im);
+        fft.forward(&re, &im);
 
-        var p_total: f64 = 0.0;
-        var weighted_f: f64 = 0.0;
+        var p_total_v: @Vector(4, f32) = @splat(0.0);
+        var weighted_v: @Vector(4, f32) = @splat(0.0);
+        var k_idx: @Vector(4, f32) = .{ 0.0, 1.0, 2.0, 3.0 };
+        const k_step: @Vector(4, f32) = @splat(4.0);
         var power: [n_bins]f32 = undefined;
-        for (0..n_bins) |k| {
+        var k: usize = 0;
+        while (k + 4 <= n_bins) : (k += 4) {
+            const rv: @Vector(4, f32) = re[k..][0..4].*;
+            const iv: @Vector(4, f32) = im[k..][0..4].*;
+            const pv = @mulAdd(@Vector(4, f32), rv, rv, iv * iv);
+            power[k..][0..4].* = pv;
+            p_total_v += pv;
+            weighted_v = @mulAdd(@Vector(4, f32), pv, k_idx, weighted_v);
+            k_idx += k_step;
+        }
+        var p_total: f64 = @reduce(.Add, p_total_v);
+        var weighted_f: f64 = @reduce(.Add, weighted_v);
+        while (k < n_bins) : (k += 1) {
             const p = re[k] * re[k] + im[k] * im[k];
             power[k] = p;
             p_total += p;
@@ -195,8 +204,16 @@ fn extractSpeakerEmbeddingWithTables(tables: *DiarizeTables, pcm_16k: []const f3
         }
 
         for (0..n_mels) |m| {
-            var acc: f32 = 0.0;
-            for (tables.mel_start[m]..tables.mel_end[m]) |k| acc += power[k] * tables.mel_weights[m][k];
+            const ms = tables.mel_start[m];
+            const me = tables.mel_end[m];
+            const mw = &tables.mel_weights[m];
+            var mv: @Vector(4, f32) = @splat(0.0);
+            var mk = ms;
+            while (mk + 4 <= me) : (mk += 4) {
+                mv = @mulAdd(@Vector(4, f32), power[mk..][0..4].*, mw[mk..][0..4].*, mv);
+            }
+            var acc = @reduce(.Add, mv);
+            while (mk < me) : (mk += 1) acc += power[mk] * mw[mk];
             log_mel[m] = @log(@max(acc, 1e-10));
         }
 
@@ -258,8 +275,13 @@ fn extractSpeakerEmbeddingWithTables(tables: *DiarizeTables, pcm_16k: []const f3
 }
 
 fn cosineSim(a: *const [EMBED_DIM]f32, b: *const [EMBED_DIM]f32) f32 {
-    var dot: f32 = 0.0;
-    for (0..EMBED_DIM) |i| dot += a[i] * b[i];
+    var dv: @Vector(4, f32) = @splat(0.0);
+    var i: usize = 0;
+    while (i + 4 <= EMBED_DIM) : (i += 4) {
+        dv = @mulAdd(@Vector(4, f32), a[i..][0..4].*, b[i..][0..4].*, dv);
+    }
+    var dot = @reduce(.Add, dv);
+    while (i < EMBED_DIM) : (i += 1) dot += a[i] * b[i];
     return dot;
 }
 
@@ -279,18 +301,67 @@ pub fn diarizeSegments(
         return labels;
     }
 
-    var tables = try DiarizeTables.init(allocator);
-    defer tables.deinit();
+    const tables = DiarizeTables.init();
 
     const embeds = try allocator.alloc([EMBED_DIM]f32, n);
     defer allocator.free(embeds);
-    for (segments, 0..) |seg, i| {
-        const s0 = @min(pcm_16k.len, (@as(usize, seg.start_ms) * 16_000) / 1000);
-        const s1 = @min(pcm_16k.len, (@as(usize, seg.end_ms) * 16_000) / 1000);
-        embeds[i] = if (s1 > s0)
-            extractSpeakerEmbeddingWithTables(&tables, pcm_16k[s0..s1])
-        else
-            @splat(0.0);
+
+    const n_workers: usize = if (n >= 8) @min(@as(usize, 4), n / 2) else 1;
+    if (n_workers == 1) {
+        var fft = try audio.FFT.init(allocator, DIAR_N_FFT);
+        defer fft.deinit();
+        for (segments, 0..) |seg, i| {
+            const s0 = @min(pcm_16k.len, (@as(usize, seg.start_ms) * 16_000) / 1000);
+            const s1 = @min(pcm_16k.len, (@as(usize, seg.end_ms) * 16_000) / 1000);
+            embeds[i] = if (s1 > s0)
+                extractSpeakerEmbeddingWithTables(&tables, &fft, pcm_16k[s0..s1])
+            else
+                @splat(0.0);
+        }
+    } else {
+        var ffts: [4]audio.FFT = undefined;
+        var initialized: usize = 0;
+        defer for (0..initialized) |wi| ffts[wi].deinit();
+        for (0..n_workers) |wi| {
+            ffts[wi] = try audio.FFT.init(allocator, DIAR_N_FFT);
+            initialized += 1;
+        }
+        const DiarizeCtx = struct {
+            tables: *const DiarizeTables,
+            pcm_16k: []const f32,
+            segments: []const SegmentSpan,
+            embeds: [][EMBED_DIM]f32,
+            next_idx: std.atomic.Value(usize) = .init(0),
+        };
+        var dctx = DiarizeCtx{
+            .tables = &tables,
+            .pcm_16k = pcm_16k,
+            .segments = segments,
+            .embeds = embeds,
+        };
+        const workerFn = struct {
+            fn run(dc: *DiarizeCtx, fft: *audio.FFT) void {
+                while (true) {
+                    const i = dc.next_idx.fetchAdd(1, .monotonic);
+                    if (i >= dc.segments.len) break;
+                    const seg = dc.segments[i];
+                    const s0 = @min(dc.pcm_16k.len, (@as(usize, seg.start_ms) * 16_000) / 1000);
+                    const s1 = @min(dc.pcm_16k.len, (@as(usize, seg.end_ms) * 16_000) / 1000);
+                    dc.embeds[i] = if (s1 > s0)
+                        extractSpeakerEmbeddingWithTables(dc.tables, fft, dc.pcm_16k[s0..s1])
+                    else
+                        @splat(0.0);
+                }
+            }
+        }.run;
+        var handles: [3]?std.Thread = @splat(null);
+        for (0..n_workers - 1) |wi| {
+            handles[wi] = std.Thread.spawn(.{}, workerFn, .{ &dctx, &ffts[wi + 1] }) catch null;
+        }
+        workerFn(&dctx, &ffts[0]);
+        for (handles[0 .. n_workers - 1]) |h_opt| {
+            if (h_opt) |th| th.join();
+        }
     }
 
     // O(N^3) Lance-Williams exact average-linkage cosine agglomerative clustering
@@ -410,4 +481,21 @@ test "diarizeSegments separates distinct pitch/timbre speakers cleanly" {
     try std.testing.expectEqual(labels[0], labels[1]);
     try std.testing.expectEqual(labels[2], labels[3]);
     try std.testing.expect(labels[0] != labels[2]);
+
+    // Also exercise parallel multi-worker embedding extraction path (n >= 8)
+    const segs8 = [_]SegmentSpan{
+        .{ .start_ms = 0, .end_ms = 250 },
+        .{ .start_ms = 250, .end_ms = 500 },
+        .{ .start_ms = 500, .end_ms = 750 },
+        .{ .start_ms = 750, .end_ms = 1000 },
+        .{ .start_ms = 1000, .end_ms = 1250 },
+        .{ .start_ms = 1250, .end_ms = 1500 },
+        .{ .start_ms = 1500, .end_ms = 1750 },
+        .{ .start_ms = 1750, .end_ms = 2000 },
+    };
+    const labels8 = try diarizeSegments(a, pcm, &segs8, .{ .num_speakers = 2 });
+    defer a.free(labels8);
+    for (0..4) |i| try std.testing.expectEqual(labels8[0], labels8[i]);
+    for (4..8) |i| try std.testing.expectEqual(labels8[4], labels8[i]);
+    try std.testing.expect(labels8[0] != labels8[4]);
 }
