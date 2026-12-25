@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.1.12 - 2026-12-25
+
+- fix(tensor): split x86_64 AVX2 vpmaddwd asm expressions to prevent register clobber (cc4f92d)
+
 ## v0.1.11 - 2026-12-25
 
 - fix(tensor): pack (generation, active_bg) atomically and enforce seq_cst Dekker ordering in thread_pool to prevent ARM64 lost wakeups (3c04777)
