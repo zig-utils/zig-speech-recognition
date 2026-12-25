@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.1.4 - 2026-12-24
+
+- fix(thread_pool): guard Linux non-libc TLS alignment when loaded via C/Bun FFI (e03eeb5)
+
 ## v0.1.3 - 2026-12-24
 
 - feat(app): stream live segment-by-segment SSE, add /metrics endpoint, corpus eval --manifest, --speakers, --live, and --without-timestamps (bd07115)
