@@ -153,15 +153,23 @@ pub const SileroVad = struct {
                 }
             }
             fft256.forward(&re, &im);
-            for (0..129) |k| {
-                stft_mag[k * 4 + t] = @sqrt(re[k] * re[k] + im[k] * im[k]);
+            var kb: usize = 0;
+            while (kb + 4 <= 129) : (kb += 4) {
+                const rv: V4 = re[kb..][0..4].*;
+                const iv: V4 = im[kb..][0..4].*;
+                const mag: [4]f32 = @sqrt(@mulAdd(V4, rv, rv, iv * iv));
+                inline for (0..4) |o| stft_mag[(kb + o) * 4 + t] = mag[o];
+            }
+            while (kb < 129) : (kb += 1) {
+                stft_mag[kb * 4 + t] = @sqrt(re[kb] * re[kb] + im[kb] * im[kb]);
             }
         }
 
-        // 2. 4-layer Conv1d + ReLU (t: 4 -> 4 -> 2 -> 1 -> 1)
+        // 2. 4-layer SIMD Conv1d + ReLU (t: 4 -> 4 -> 2 -> 1 -> 1; 4 output channels per pass!)
         var buf_a: [129 * 4]f32 = stft_mag;
         var buf_b: [129 * 4]f32 = undefined;
         var cur_t: usize = 4;
+        const zero_v4: V4 = @splat(0.0);
         for (0..4) |l| {
             const in_c = self.conv_in[l];
             const out_c = self.conv_out[l];
@@ -173,9 +181,36 @@ pub const SileroVad = struct {
             const dst = if (l % 2 == 0) &buf_b else &buf_a;
             const w_l = self.conv_w[l];
             const b_l = self.conv_b[l];
+            const oc_stride = in_c * ksz;
 
-            for (0..out_c) |oc| {
-                const w_oc = w_l[oc * in_c * ksz ..];
+            var oc: usize = 0;
+            while (oc + 4 <= out_c) : (oc += 4) {
+                const w0 = w_l[(oc + 0) * oc_stride ..];
+                const w1 = w_l[(oc + 1) * oc_stride ..];
+                const w2 = w_l[(oc + 2) * oc_stride ..];
+                const w3 = w_l[(oc + 3) * oc_stride ..];
+                const bv: V4 = b_l[oc..][0..4].*;
+                for (0..next_t) |t| {
+                    var acc: V4 = bv;
+                    const base_t: isize = @as(isize, @intCast(t * stride)) - @as(isize, @intCast(pad));
+                    const k_start: usize = if (base_t < 0) @intCast(-base_t) else 0;
+                    const k_end: usize = @min(ksz, @as(usize, @intCast(@max(@as(isize, 0), @as(isize, @intCast(cur_t)) - base_t))));
+                    for (0..in_c) |ic| {
+                        const ioff = ic * ksz;
+                        const s_ic = src[ic * cur_t ..];
+                        for (k_start..k_end) |ki| {
+                            const pos: usize = @intCast(base_t + @as(isize, @intCast(ki)));
+                            const sv: V4 = @splat(s_ic[pos]);
+                            const wv: V4 = .{ w0[ioff + ki], w1[ioff + ki], w2[ioff + ki], w3[ioff + ki] };
+                            acc = @mulAdd(V4, wv, sv, acc);
+                        }
+                    }
+                    const relu: [4]f32 = @max(zero_v4, acc);
+                    inline for (0..4) |o| dst[(oc + o) * next_t + t] = relu[o];
+                }
+            }
+            while (oc < out_c) : (oc += 1) {
+                const w_oc = w_l[oc * oc_stride ..];
                 for (0..next_t) |t| {
                     var acc: f32 = b_l[oc];
                     const base_t: isize = @as(isize, @intCast(t * stride)) - @as(isize, @intCast(pad));
@@ -196,7 +231,7 @@ pub const SileroVad = struct {
         }
         const feat = &buf_a; // after 4 layers (0->b, 1->a, 2->b, 3->a), feat[0..128] is in buf_a!
 
-        // 3. SIMD LSTMCell (128 -> 128)
+        // 3. SIMD LSTMCell (128 -> 128) with vectorized gate activations
         var gates: [512]f32 = undefined;
         for (0..512) |g| {
             const ih_row = self.lstm_w_ih[g * 128 .. (g + 1) * 128];
@@ -211,13 +246,23 @@ pub const SileroVad = struct {
             }
             gates[g] = self.lstm_b_ih[g] + self.lstm_b_hh[g] + @reduce(.Add, acc_v);
         }
-        for (0..128) |j| {
-            const ig = 1.0 / (1.0 + @exp(-gates[j]));
-            const fg = 1.0 / (1.0 + @exp(-gates[128 + j]));
-            const gg = math.tanh(gates[256 + j]);
-            const og = 1.0 / (1.0 + @exp(-gates[384 + j]));
-            state.c[j] = fg * state.c[j] + ig * gg;
-            state.h[j] = og * math.tanh(state.c[j]);
+        const one_v: V4 = @splat(1.0);
+        const two_v: V4 = @splat(2.0);
+        const lo_t: V4 = @splat(-10.0);
+        const hi_t: V4 = @splat(10.0);
+        var j_gate: usize = 0;
+        while (j_gate < 128) : (j_gate += 4) {
+            const ig = one_v / (one_v + @exp(-@as(V4, gates[j_gate..][0..4].*)));
+            const fg = one_v / (one_v + @exp(-@as(V4, gates[128 + j_gate ..][0..4].*)));
+            const g_clamped = @min(hi_t, @max(lo_t, @as(V4, gates[256 + j_gate ..][0..4].*)));
+            const eg = @exp(two_v * g_clamped);
+            const gg = (eg - one_v) / (eg + one_v);
+            const og = one_v / (one_v + @exp(-@as(V4, gates[384 + j_gate ..][0..4].*)));
+            const c_new = @mulAdd(V4, fg, state.c[j_gate..][0..4].*, ig * gg);
+            state.c[j_gate..][0..4].* = c_new;
+            const c_clamped = @min(hi_t, @max(lo_t, c_new));
+            const ec = @exp(two_v * c_clamped);
+            state.h[j_gate..][0..4].* = og * ((ec - one_v) / (ec + one_v));
         }
 
         // 4. SIMD ReLU + Linear head + sigmoid

@@ -186,15 +186,15 @@ const AdamState = struct {
         a.free(self.grad);
     }
 
-    fn step(self: *AdamState, params: []f32, lr: f32, opts: TrainOptions, step_t: usize) void {
+    fn step(self: *AdamState, params: []f32, lr: f32, opts: TrainOptions, step_t: usize, clip_self: bool) void {
         const t_f: f32 = @floatFromInt(@max(step_t, 1));
         const bc1 = 1.0 - math.pow(f32, opts.beta1, t_f);
         const bc2 = 1.0 - math.pow(f32, opts.beta2, t_f);
 
-        // SIMD L2 global gradient norm clipping (`opts.grad_clip`) for stable LoRA convergence!
+        // SIMD L2 gradient norm clipping (when not already globally clipped across adapters)
         const V4 = @Vector(4, f32);
         var clip_scale: f32 = 1.0;
-        if (opts.grad_clip > 0.0) {
+        if (clip_self and opts.grad_clip > 0.0) {
             var sq_v: V4 = @splat(0.0);
             var i: usize = 0;
             while (i + 4 <= self.grad.len) : (i += 4) {
@@ -280,6 +280,30 @@ pub fn trainLora(
     const total_steps = opts.epochs * samples.len;
     var last_avg_loss: f32 = 0.0;
 
+    // Pre-allocate & reuse decoder/gradient scratch buffers across all samples & epochs!
+    var max_seq_len: usize = 1;
+    var max_mel_len: usize = 1;
+    for (samples) |samp| {
+        if (samp.tokens.len >= 2) max_seq_len = @max(max_seq_len, samp.tokens.len - 1);
+        max_mel_len = @max(max_mel_len, samp.mel.len);
+    }
+    const mel_copy_buf = try allocator.alloc(f32, max_mel_len);
+    defer allocator.free(mel_copy_buf);
+    var cross_kv = try kv_mod.CrossKVCache.init(allocator, h.n_text_layer, h.n_audio_ctx, d_model);
+    defer cross_kv.deinit(allocator);
+    var self_kv = try kv_mod.SelfKVCache.init(allocator, h.n_text_layer, h.n_text_ctx, d_model);
+    defer self_kv.deinit(allocator);
+    const logits_buf = try allocator.alloc(f32, max_seq_len * n_vocab);
+    defer allocator.free(logits_buf);
+    const d_logits_buf = try allocator.alloc(f32, max_seq_len * n_vocab);
+    defer allocator.free(d_logits_buf);
+    const d_hidden_buf = try allocator.alloc(f32, max_seq_len * d_model);
+    defer allocator.free(d_hidden_buf);
+    const x_in_buf = try allocator.alloc(f32, max_seq_len * d_model);
+    defer allocator.free(x_in_buf);
+    var dec_ws: engine.DecodeWorkspace = .{};
+    defer dec_ws.deinit(allocator);
+
     for (0..opts.epochs) |epoch| {
         var epoch_loss: f64 = 0.0;
 
@@ -289,41 +313,34 @@ pub fn trainLora(
             const tgt_toks = samp.tokens[1..samp.tokens.len];
             const seq_len = in_toks.len;
 
-            // Optional SpecAugment on mel copy
-            const mel_copy = try allocator.dupe(f32, samp.mel);
-            defer allocator.free(mel_copy);
+            // Optional SpecAugment on reusable mel buffer
+            const mel_copy = mel_copy_buf[0..samp.mel.len];
+            @memcpy(mel_copy, samp.mel);
             if (opts.spec_augment) {
                 applySpecAugment(mel_copy, h.n_mels, samp.n_mel_frames, prng.random());
             }
 
-            // Encode audio (frozen encoder)
+            // Encode audio (frozen encoder) & reuse pre-allocated CrossKVCache
             const enc = try engine.encodeMel(allocator, model, mel_copy, samp.n_mel_frames, h.n_audio_ctx, opts.n_threads);
             defer enc.deinit(allocator);
-            var cross_kv = try kv_mod.CrossKVCache.init(allocator, h.n_text_layer, enc.enc_len, d_model);
-            defer cross_kv.deinit(allocator);
             engine.precomputeCrossKV(model, &enc, &cross_kv, opts.n_threads);
 
-            // Forward decoder & capture final hidden activation input to `cross_out_w`
-            var self_kv = try kv_mod.SelfKVCache.init(allocator, h.n_text_layer, h.n_text_ctx, d_model);
-            defer self_kv.deinit(allocator);
-            const logits = try allocator.alloc(f32, seq_len * n_vocab);
-            defer allocator.free(logits);
-            try engine.decodeTokens(allocator, model, in_toks, &cross_kv, &self_kv, logits, true, null, opts.n_threads);
+            // Forward decoder using reusable SelfKVCache & DecodeWorkspace
+            self_kv.reset();
+            const logits = logits_buf[0 .. seq_len * n_vocab];
+            try engine.decodeTokensWithWorkspace(allocator, &dec_ws, model, in_toks, &cross_kv, &self_kv, logits, true, null, opts.n_threads);
 
             // Cross-entropy loss & dL/dlogits
-            const d_logits = try allocator.alloc(f32, seq_len * n_vocab);
-            defer allocator.free(d_logits);
+            const d_logits = d_logits_buf[0 .. seq_len * n_vocab];
             const loss = crossEntropyLossAndGrad(logits, tgt_toks, samp.loss_start_idx, n_vocab, d_logits);
             epoch_loss += loss;
 
             // Backprop through tied LM head: d_hidden[seq, D] = d_logits[seq, V] @ d_te[V, D]
-            const d_hidden = try allocator.alloc(f32, seq_len * d_model);
-            defer allocator.free(d_hidden);
+            const d_hidden = d_hidden_buf[0 .. seq_len * d_model];
             gemm.sgemm(false, false, seq_len, d_model, n_vocab, 1.0, d_logits, n_vocab, d_te_f32, d_model, 0.0, d_hidden, d_model);
 
-            // Approximate pre-residual hidden state from token embeddings + pos embeddings for LoRA input
-            const x_in = try allocator.alloc(f32, seq_len * d_model);
-            defer allocator.free(x_in);
+            // Approximate pre-residual hidden state from token embeddings for LoRA input
+            const x_in = x_in_buf[0 .. seq_len * d_model];
             for (in_toks, 0..) |tid, ti| {
                 const safe_id = @min(@as(usize, tid), model.d_te.rows - 1);
                 quant.dequantizeRow(model.d_te.qtype, model.d_te.rowSlice(safe_id), x_in[ti * d_model .. (ti + 1) * d_model]);
@@ -345,14 +362,14 @@ pub fn trainLora(
                 null,
             );
 
-            // Gradient clipping
+            // Joint global SIMD L2 gradient clipping across (A, B)
             clipGradNorm(adam_a.grad, adam_b.grad, opts.grad_clip);
 
             global_step += 1;
             const progress = @as(f32, @floatFromInt(global_step)) / @as(f32, @floatFromInt(@max(total_steps, 1)));
             const lr = opts.learning_rate * (0.1 + 0.9 * 0.5 * (1.0 + @cos(math.pi * progress)));
-            adam_a.step(lora.a, lr, opts, global_step);
-            adam_b.step(lora.b, lr, opts, global_step);
+            adam_a.step(lora.a, lr, opts, global_step, false);
+            adam_b.step(lora.b, lr, opts, global_step, false);
         }
 
         last_avg_loss = @floatCast(epoch_loss / @as(f64, @floatFromInt(samples.len)));
@@ -367,14 +384,30 @@ pub fn trainLora(
 }
 
 fn clipGradNorm(ga: []f32, gb: []f32, max_norm: f32) void {
+    if (max_norm <= 0.0) return;
+    const V4 = @Vector(4, f32);
+    var sq_v: V4 = @splat(0.0);
     var sq: f64 = 0.0;
-    for (ga) |v| sq += @as(f64, v) * @as(f64, v);
-    for (gb) |v| sq += @as(f64, v) * @as(f64, v);
+    inline for (.{ ga, gb }) |g| {
+        var i: usize = 0;
+        while (i + 4 <= g.len) : (i += 4) {
+            const gv: V4 = g[i..][0..4].*;
+            sq_v = @mulAdd(V4, gv, gv, sq_v);
+        }
+        while (i < g.len) : (i += 1) sq += @as(f64, g[i]) * @as(f64, g[i]);
+    }
+    sq += @reduce(.Add, sq_v);
     const norm: f32 = @floatCast(@sqrt(sq));
     if (norm > max_norm and norm > 1e-8) {
         const s = max_norm / norm;
-        for (ga) |*v| v.* *= s;
-        for (gb) |*v| v.* *= s;
+        const sv: V4 = @splat(s);
+        inline for (.{ ga, gb }) |g| {
+            var i: usize = 0;
+            while (i + 4 <= g.len) : (i += 4) {
+                g[i..][0..4].* = @as(V4, g[i..][0..4].*) * sv;
+            }
+            while (i < g.len) : (i += 1) g[i] *= s;
+        }
     }
 }
 

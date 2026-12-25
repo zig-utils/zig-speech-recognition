@@ -226,13 +226,12 @@ pub fn computeLogMelEx(
             for (0..c.n_mels) |m| {
                 const rng = c.filter_ranges[m];
                 const frow = c.filters[m * N_FREQ_BINS .. (m + 1) * N_FREQ_BINS];
-                var acc: f32 = 0.0;
+                var acc_v: @Vector(4, f32) = @splat(0.0);
                 var k: usize = rng.start;
                 while (k + 4 <= rng.end) : (k += 4) {
-                    const fv: @Vector(4, f32) = frow[k..][0..4].*;
-                    const pv: @Vector(4, f32) = power_buf[k..][0..4].*;
-                    acc += @reduce(.Add, fv * pv);
+                    acc_v = @mulAdd(@Vector(4, f32), frow[k..][0..4].*, power_buf[k..][0..4].*, acc_v);
                 }
+                var acc = @reduce(.Add, acc_v);
                 while (k < rng.end) : (k += 1) acc += frow[k] * power_buf[k];
                 const log_val: f32 = @log10(@max(acc, 1e-10));
                 c.mel_data[m * c.n_frames + t] = log_val;
