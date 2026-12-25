@@ -41,9 +41,10 @@ const Pool = struct {
     work_ctx: ?*anyopaque = null,
     total_items: usize = 0,
     chunk_size: usize = 1,
+    active_bg: usize = 0,
     next_item: std.atomic.Value(usize) = .init(0),
 
-    const SpinIters: usize = 4096;
+    const SpinIters: usize = 256;
 
     fn io() std.Io {
         return std.Io.Threaded.global_single_threaded.io();
@@ -58,7 +59,7 @@ const Pool = struct {
 
         while (self.n_workers < want_bg) {
             const idx = self.n_workers;
-            if (std.Thread.spawn(.{}, workerLoop, .{ self, self.generation_atomic.load(.acquire) })) |th| {
+            if (std.Thread.spawn(.{}, workerLoop, .{ self, idx, self.generation_atomic.load(.acquire) })) |th| {
                 self.threads[idx] = th;
                 self.n_workers += 1;
                 self.started = true;
@@ -66,7 +67,7 @@ const Pool = struct {
         }
     }
 
-    fn workerLoop(self: *Pool, initial_gen: u64) void {
+    fn workerLoop(self: *Pool, worker_id: usize, initial_gen: u64) void {
         const i = io();
         var seen_gen: u64 = initial_gen;
 
@@ -93,6 +94,9 @@ const Pool = struct {
                 self.mutex.unlock(i);
             }
             seen_gen = cur_gen;
+
+            // Only the first `active_bg` workers participate in this batch!
+            if (worker_id >= self.active_bg) continue;
 
             const f = self.work_fn;
             const ctx = self.work_ctx;
@@ -155,14 +159,15 @@ pub fn parallelFor(
 
     global_pool.ensureStarted(clamped_threads);
     const chunk = @max(chunk_size, 1);
-    const expected_bg = global_pool.n_workers;
+    const active_bg = @min(global_pool.n_workers, clamped_threads - 1);
 
     global_pool.work_fn = func;
     global_pool.work_ctx = ctx;
     global_pool.total_items = total_items;
     global_pool.chunk_size = chunk;
+    global_pool.active_bg = active_bg;
     global_pool.next_item.store(0, .monotonic);
-    global_pool.remaining_atomic.store(expected_bg, .release);
+    global_pool.remaining_atomic.store(active_bg, .release);
 
     // Publish new generation (release barrier ensures all work fields are visible to spinning workers!)
     _ = global_pool.generation_atomic.fetchAdd(1, .acq_rel);
@@ -177,8 +182,8 @@ pub fn parallelFor(
     // Main thread immediately participates in stealing work!
     global_pool.drainItems(func, ctx, total_items, chunk);
 
-    // Lock-free short spin for workers to finish, falling back to cond_done if a worker takes longer
-    if (expected_bg > 0) {
+    // Lock-free short spin for active workers to finish, falling back to cond_done if a worker takes longer
+    if (active_bg > 0) {
         var spins: usize = 0;
         while (global_pool.remaining_atomic.load(.acquire) > 0) {
             if (spins < Pool.SpinIters) {

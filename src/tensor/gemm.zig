@@ -363,14 +363,19 @@ pub fn linearForward(
         break :blk dst;
     } else null;
 
-    const work_items = m * n;
-    if (workers <= 1 or work_items * k < 32_768) {
+    const work_macs = m * n * k;
+    const max_workers = @min(@max(n_threads, 1), thread_pool.MaxWorkers);
+    // Scale thread count proportionally to compute volume so tiny M=1 decoder projections
+    // (e.g. 384x384 = 147k MACs, ~6 us on 1 core with ARM64 SDOT) run inline with ZERO
+    // cross-core barrier overhead, while big encoder GEMMs & 51,865-row vocab head use all cores!
+    const eff_workers = @min(max_workers, work_macs / 786_432 + 1);
+    if (eff_workers <= 1) {
         linearQuantSlice(0, n, m, w, x, x_q8_all, q_row_bytes, bias, y);
     } else {
-        // Tile N in blocks of 16 rows (aligned to 4x4 SIMD microkernel) with low-contention chunking!
+        // Tile N in blocks of 16 rows (aligned to 4x4 & 8-row SIMD microkernels) with low-contention chunking!
         const tile_rows: usize = 16;
         const n_tiles = (n + tile_rows - 1) / tile_rows;
-        const steal_chunk = @max(@as(usize, 1), n_tiles / (workers * 8));
+        const steal_chunk = @max(@as(usize, 1), n_tiles / (eff_workers * 6));
         const Ctx = struct {
             m: usize,
             w: *const WeightMatrix,
@@ -389,7 +394,7 @@ pub fn linearForward(
             .bias = bias,
             .y = y,
         };
-        thread_pool.parallelFor(n_tiles, steal_chunk, workers, @ptrCast(&ctx), struct {
+        thread_pool.parallelFor(n_tiles, steal_chunk, eff_workers, @ptrCast(&ctx), struct {
             fn run(raw: *anyopaque, tile_idx: usize) void {
                 const c: *const Ctx = @ptrCast(@alignCast(raw));
                 const start = tile_idx * tile_rows;
@@ -501,12 +506,14 @@ pub fn linearForwardMulti(
     }
     const total_tiles = prefix_tiles[n_targs];
 
-    if (workers <= 1 or m * total_tiles * tile_rows * k < 32_768) {
+    const total_macs = m * total_tiles * tile_rows * k;
+    const eff_workers = @min(workers, total_macs / 786_432 + 1);
+    if (eff_workers <= 1) {
         for (targets[0..n_targs]) |t| {
             linearQuantSlice(0, t.w.rows, m, t.w, x, x_q8_all, q_row_bytes, t.bias, t.y);
         }
     } else {
-        const steal_chunk = @max(@as(usize, 1), total_tiles / (workers * 8));
+        const steal_chunk = @max(@as(usize, 1), total_tiles / (eff_workers * 6));
         const Ctx = struct {
             m: usize,
             x: []const f32,
@@ -525,7 +532,7 @@ pub fn linearForwardMulti(
             .prefix_tiles = &prefix_tiles,
             .n_targs = n_targs,
         };
-        thread_pool.parallelFor(total_tiles, steal_chunk, workers, @ptrCast(&ctx), struct {
+        thread_pool.parallelFor(total_tiles, steal_chunk, eff_workers, @ptrCast(&ctx), struct {
             fn run(raw: *anyopaque, global_tile: usize) void {
                 const c: *const Ctx = @ptrCast(@alignCast(raw));
                 var ti: usize = 0;
