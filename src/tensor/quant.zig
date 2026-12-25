@@ -2067,6 +2067,7 @@ pub fn vecDot8(
     x: []const f32,
     x_q8: ?[]const u8,
 ) [8]f32 {
+    @setEvalBranchQuota(10_000);
     const k = x.len;
     const V4 = @Vector(4, f32);
     switch (qtype) {
@@ -2321,6 +2322,7 @@ pub fn matMul4x4(
     xq2: ?[]const u8,
     xq3: ?[]const u8,
 ) [4][4]f32 {
+    @setEvalBranchQuota(10_000);
     const k = x0.len;
     const V4 = @Vector(4, f32);
     switch (qtype) {
