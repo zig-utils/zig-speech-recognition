@@ -7,11 +7,13 @@ const builtin = @import("builtin");
 pub const MaxWorkers: usize = 8;
 
 /// Returns true iff spawning background Zig threads is safe in the current process.
-/// When a non-libc Linux shared/static library (`libzig-speech-recognition.so/.a`) is loaded
-/// by a C/Bun/Python host, Zig's `_start` never ran so `linux.tls.area_desc.alignment == 0`.
+/// On Linux without libc, `std.Thread.spawn` uses raw `clone()` backed by Zig's `_start` TLS
+/// descriptor (`std.os.linux.tls.area_desc`, which is `undefined` in Debug / `0` in Release when
+/// a C/Bun/Python host loads a static or shared library). Only spawn raw Linux threads in `.Exe`
+/// outputs or libc-linked binaries.
 inline fn canSpawnThreads() bool {
-    if (comptime builtin.os.tag == .linux and !builtin.link_libc) {
-        return std.os.linux.tls.area_desc.alignment != 0;
+    if (comptime builtin.os.tag == .linux and !builtin.link_libc and builtin.output_mode != .Exe) {
+        return false;
     }
     return true;
 }
