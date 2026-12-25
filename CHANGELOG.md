@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.1.5 - 2026-12-24
+
+- fix(thread_pool): disable raw non-libc Linux clone threads in library outputs (safe in Debug and Release) (af368d2)
+
 ## v0.1.4 - 2026-12-24
 
 - fix(thread_pool): guard Linux non-libc TLS alignment when loaded via C/Bun FFI (e03eeb5)
