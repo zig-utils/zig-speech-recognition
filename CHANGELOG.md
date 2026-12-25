@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.1.1 - 2026-12-24
+
+- test(capi): check version >= 0.1.0 so automated patch releases stay green (43aa952)
+- docs: add README, changelog, and 7-platform release workflow (451470d)
+- feat(app): add OpenAI HTTP/SSE server, asr CLI, C99 ABI, Bun FFI, fuzzer, and zig-bench suite (081556a)
+- feat(decode): add Whisper decoder, speculative decoding, DTW word alignment, hotwords, diarization, PII redaction, streaming, LoRA trainer, and 8 exporters (11f5450)
+- feat(model): add Whisper/Moonshine models, BPE tokenizer, GGML/GGUF/Safetensors loaders, engine, and hub (a2e37ae)
+- feat(tensor): add GGML quantization, SIMD/Accelerate GEMM, Metal GPU shaders, KV-cache, and Flash-Attention (26b6047)
+- feat(audio): add zig-audio ingestion, exact 400-pt Log-Mel, adaptive VAD, and Silero VAD v5 (132bf69)
+- chore: scaffold zig-speech-recognition with Zig 0.17.1 and Pantry dependencies (f6a0901)
+
 ## 0.1.0
 
 - Initial release of `zig-speech-recognition`: pure-Zig ASR engine, Whisper (v1–v3-turbo, Distil) & Moonshine architectures, GGML/GGUF/Safetensors loaders, K-quants, Flash-style attention, KV-cache, speculative decoding, dynamic `audio_ctx`, dual VAD (adaptive + Silero VAD v5), DTW word timestamps, LocalAgreement-2 streaming, speaker diarization, `zig-regex` PII redaction, native LoRA trainer, OpenAI SSE HTTP server (`zig-http` + `zig-mime`), `asr` CLI (`zig-cli`), versioned C99 ABI, and Bun FFI binding.
