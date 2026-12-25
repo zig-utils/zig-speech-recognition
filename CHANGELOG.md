@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.1.26 (2026-12-25)
+
+[Compare changes](https://github.com/zig-utils/zig-speech-recognition/compare/v0.1.25...v0.1.26)
+
+### Bug Fixes
+
+- **quant**: raise comptime eval branch quota in matMul4x4 and vecDot8 for baseline/Windows ARM64 ([`46510a1`](https://github.com/zig-utils/zig-speech-recognition/commit/46510a160d45e813d17625e5f9ff23ec194322d1)) by [@chrisbbreuer](https://github.com/chrisbbreuer)
+
+### Contributors
+
+- [@chrisbbreuer](https://github.com/chrisbbreuer)
+
 ## v0.1.25 (2026-12-25)
 
 [Compare changes](https://github.com/zig-utils/zig-speech-recognition/compare/v0.1.24...v0.1.25)
