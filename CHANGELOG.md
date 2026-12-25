@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.1.7 - 2026-12-24
+
+- feat(app): fix /metrics?format=prometheus query parsing, add /v1/models/{id} and vad_filter compat, expand benchmarks (c1e5942)
+- feat(model): complete Moonshine KV-cached RoPE decoder and end-to-end greedy transcriber (fb87dfe)
+- perf(audio): add 12x sparse Mel filterbanks, dynamic Mel frame cap, SIMD VAD, and precomputed 10x faster diarization (92aa5a8)
+- perf(tensor): add hardware ARM64 SDOT inline asm for Q8_0/Q5_1/Q5_0/Q4_1/Q4_0, parallel Conv1d, and parallel AMX dequant (2c8be91)
+
 ## v0.1.6 - 2026-12-24
 
 - feat(app): add batch multi-file CLI, jsonl/markdown exporters, /v1/audio/detect, Prometheus /metrics, and extended C/Bun ABI (32477d6)
