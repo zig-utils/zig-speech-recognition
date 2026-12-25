@@ -34,10 +34,97 @@ pub const EncodeResult = struct {
     }
 };
 
+/// Reusable scratch workspace for zero-allocation Whisper audio encoding across VAD chunks
+/// and real-time streaming steps (eliminates 10+ multi-MB alloc/free pairs per chunk!).
+pub const EncodeWorkspace = struct {
+    c1: []f32 = &.{},
+    norm: []f32 = &.{},
+    q: []f32 = &.{},
+    k: []f32 = &.{},
+    v: []f32 = &.{},
+    attn_out: []f32 = &.{},
+    proj: []f32 = &.{},
+    mlp_h: []f32 = &.{},
+    q8_scratch: []u8 = &.{},
+    cap_mel_frames: usize = 0,
+    cap_enc_len: usize = 0,
+    d_model: usize = 0,
+    ff_dim: usize = 0,
+
+    pub fn ensureCapacity(
+        self: *EncodeWorkspace,
+        allocator: std.mem.Allocator,
+        mel_frames: usize,
+        enc_len: usize,
+        n_mels: usize,
+        d_model: usize,
+        ff_dim: usize,
+    ) !void {
+        const q8_conv1_bytes = mel_frames * ((n_mels * 3 + 31) / 32) * 34;
+        const q8_layer_bytes = enc_len * ((@max(@max(d_model * 3, d_model), ff_dim) + 31) / 32) * 34;
+        const q8_need = @max(q8_conv1_bytes, q8_layer_bytes);
+        if (self.cap_mel_frames >= mel_frames and self.cap_enc_len >= enc_len and
+            self.d_model == d_model and self.ff_dim == ff_dim and self.q8_scratch.len >= q8_need)
+        {
+            return;
+        }
+        self.deinit(allocator);
+        self.c1 = try allocator.alloc(f32, mel_frames * d_model);
+        errdefer allocator.free(self.c1);
+        self.norm = try allocator.alloc(f32, enc_len * d_model);
+        errdefer allocator.free(self.norm);
+        self.q = try allocator.alloc(f32, enc_len * d_model);
+        errdefer allocator.free(self.q);
+        self.k = try allocator.alloc(f32, enc_len * d_model);
+        errdefer allocator.free(self.k);
+        self.v = try allocator.alloc(f32, enc_len * d_model);
+        errdefer allocator.free(self.v);
+        self.attn_out = try allocator.alloc(f32, enc_len * d_model);
+        errdefer allocator.free(self.attn_out);
+        self.proj = try allocator.alloc(f32, enc_len * d_model);
+        errdefer allocator.free(self.proj);
+        self.mlp_h = try allocator.alloc(f32, enc_len * ff_dim);
+        errdefer allocator.free(self.mlp_h);
+        self.q8_scratch = try allocator.alloc(u8, q8_need);
+        self.cap_mel_frames = mel_frames;
+        self.cap_enc_len = enc_len;
+        self.d_model = d_model;
+        self.ff_dim = ff_dim;
+    }
+
+    pub fn deinit(self: *EncodeWorkspace, allocator: std.mem.Allocator) void {
+        if (self.c1.len > 0) allocator.free(self.c1);
+        if (self.norm.len > 0) allocator.free(self.norm);
+        if (self.q.len > 0) allocator.free(self.q);
+        if (self.k.len > 0) allocator.free(self.k);
+        if (self.v.len > 0) allocator.free(self.v);
+        if (self.attn_out.len > 0) allocator.free(self.attn_out);
+        if (self.proj.len > 0) allocator.free(self.proj);
+        if (self.mlp_h.len > 0) allocator.free(self.mlp_h);
+        if (self.q8_scratch.len > 0) allocator.free(self.q8_scratch);
+        self.* = .{};
+    }
+};
+
 /// Run Whisper audio encoder on a log-mel spectrogram `[n_mels, n_mel_frames]`.
 /// `audio_ctx_override`: if > 0 and `< n_audio_ctx`, runs dynamic `audio_ctx` (up to 9x faster on short clips!).
 pub fn encodeMel(
     allocator: std.mem.Allocator,
+    model: *const WhisperModel,
+    mel: []const f32,
+    n_mel_frames: usize,
+    audio_ctx_override: usize,
+    n_threads: usize,
+) !EncodeResult {
+    var ws: EncodeWorkspace = .{};
+    defer ws.deinit(allocator);
+    return encodeMelWithWorkspace(allocator, &ws, model, mel, n_mel_frames, audio_ctx_override, n_threads);
+}
+
+/// Zero-scratch-allocation Whisper audio encoder using a caller-owned reusable `EncodeWorkspace`.
+pub fn encodeMelWithWorkspace(
+    allocator: std.mem.Allocator,
+    ws: *EncodeWorkspace,
     model: *const WhisperModel,
     mel: []const f32,
     n_mel_frames: usize,
@@ -76,17 +163,19 @@ pub fn encodeMel(
 
     const enc_len = (use_mel_frames + 2 - 3) / 2 + 1;
     const ff_dim = if (model.e_layers.len > 0) model.e_layers[0].mlp_0_w.rows else d_model * 4;
-    // Reusable Q8_0 activation scratch shared across Conv1, Conv2, AND all encoder layers!
-    const q8_conv1_bytes = use_mel_frames * ((n_mels * 3 + 31) / 32) * 34;
-    const q8_layer_bytes = enc_len * ((@max(@max(d_model * 3, d_model), ff_dim) + 31) / 32) * 34;
-    const q8_scratch = try allocator.alloc(u8, @max(q8_conv1_bytes, q8_layer_bytes));
-    defer allocator.free(q8_scratch);
+    try ws.ensureCapacity(allocator, use_mel_frames, enc_len, n_mels, d_model, ff_dim);
+
+    const c1 = ws.c1[0 .. use_mel_frames * d_model];
+    const norm = ws.norm[0 .. enc_len * d_model];
+    const q = ws.q[0 .. enc_len * d_model];
+    const k = ws.k[0 .. enc_len * d_model];
+    const v = ws.v[0 .. enc_len * d_model];
+    const attn_out = ws.attn_out[0 .. enc_len * d_model];
+    const proj = ws.proj[0 .. enc_len * d_model];
+    const mlp_h = ws.mlp_h[0 .. enc_len * ff_dim];
+    const q8_scratch = ws.q8_scratch;
 
     // Zero-transpose seq-first Conv1 -> GELU -> Conv2 stem:
-    // Conv1 writes `[use_mel_frames, d_model]` directly (zero temporary `yt` alloc + zero transpose!),
-    // and Conv2 reads only 3 contiguous L1-resident rows per output frame!
-    const c1 = try allocator.alloc(f32, use_mel_frames * d_model);
-    defer allocator.free(c1);
     try ops.conv1dSeqFirstEx(allocator, mel_in, n_mels, use_mel_frames, &model.e_conv1_w, model.e_conv1_b, 3, 1, 1, c1, q8_scratch, n_threads);
     ops.geluInplaceMT(c1, n_threads);
 
@@ -96,22 +185,6 @@ pub fn encodeMel(
     ops.geluInplaceMT(x, n_threads);
     const pe_len = @min(x.len, model.e_pe.len);
     ops.addInplace(x[0..pe_len], model.e_pe[0..pe_len]);
-
-    // Reusable layer scratch buffers
-    const norm = try allocator.alloc(f32, enc_len * d_model);
-    defer allocator.free(norm);
-    const q = try allocator.alloc(f32, enc_len * d_model);
-    defer allocator.free(q);
-    const k = try allocator.alloc(f32, enc_len * d_model);
-    defer allocator.free(k);
-    const v = try allocator.alloc(f32, enc_len * d_model);
-    defer allocator.free(v);
-    const attn_out = try allocator.alloc(f32, enc_len * d_model);
-    defer allocator.free(attn_out);
-    const proj = try allocator.alloc(f32, enc_len * d_model);
-    defer allocator.free(proj);
-    const mlp_h = try allocator.alloc(f32, enc_len * ff_dim);
-    defer allocator.free(mlp_h);
 
     for (model.e_layers) |*layer| {
         // Pre-LN Self-Attention (fused Q/K/V: 1 activation quant + 1 thread-pool barrier!)
@@ -148,6 +221,16 @@ pub fn precomputeCrossKV(
     cross_kv: *CrossKVCache,
     n_threads: usize,
 ) void {
+    precomputeCrossKVWithScratch(model, enc, cross_kv, null, n_threads);
+}
+
+pub fn precomputeCrossKVWithScratch(
+    model: *const WhisperModel,
+    enc: *const EncodeResult,
+    cross_kv: *CrossKVCache,
+    q8_scratch: ?[]u8,
+    n_threads: usize,
+) void {
     cross_kv.enc_len = enc.enc_len;
     var targets_buf: [64]gemm.LinearTarget = undefined;
     var n_t: usize = 0;
@@ -157,12 +240,12 @@ pub fn precomputeCrossKV(
             targets_buf[n_t + 1] = .{ .w = &layer.cross_v_w, .bias = layer.cross_v_b, .y = cross_kv.layerV(li) };
             n_t += 2;
         } else {
-            gemm.linearForward(enc.enc_len, &layer.cross_k_w, enc.hidden, null, cross_kv.layerK(li), n_threads);
-            gemm.linearForward(enc.enc_len, &layer.cross_v_w, enc.hidden, layer.cross_v_b, cross_kv.layerV(li), n_threads);
+            gemm.linearForwardEx(enc.enc_len, &layer.cross_k_w, enc.hidden, null, cross_kv.layerK(li), 0, layer.cross_k_w.rows, q8_scratch, n_threads);
+            gemm.linearForwardEx(enc.enc_len, &layer.cross_v_w, enc.hidden, layer.cross_v_b, cross_kv.layerV(li), 0, layer.cross_v_w.rows, q8_scratch, n_threads);
         }
     }
     if (n_t > 0) {
-        gemm.linearForwardMulti(enc.enc_len, enc.hidden, targets_buf[0..n_t], n_threads);
+        gemm.linearForwardMultiEx(enc.enc_len, enc.hidden, targets_buf[0..n_t], q8_scratch, n_threads);
     }
 }
 
@@ -444,10 +527,11 @@ pub fn detectLanguage(
     const lang_logits = try allocator.alloc(f32, n_langs);
     defer allocator.free(lang_logits);
 
-    // Pre-quantize hidden once if d_te is Q8_0/Q4_0/Q5_0/Q5_1
+    // Pre-quantize hidden once if d_te is Q8_0/Q4_0/Q4_1/Q5_0/Q5_1/Q4_K/Q5_K/Q6_K
     var stack_q8: [(8192 / 32) * 34]u8 = undefined;
     const use_q8 = switch (model.d_te.qtype) {
         .q8_0, .q4_0, .q4_1, .q5_0, .q5_1 => (d_model % 32 == 0) and (d_model <= 8192),
+        .q4_k, .q5_k, .q6_k => (d_model % 256 == 0) and (d_model <= 8192),
         else => false,
     };
     const h_q8: ?[]const u8 = if (use_q8) blk: {

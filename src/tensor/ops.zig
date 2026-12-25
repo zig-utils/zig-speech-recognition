@@ -951,6 +951,7 @@ pub fn flashAttentionMT(
                 }
 
                 // SIMD Flash-Style online softmax over BC=64 key tiles (L1-resident, zero alloc!)
+                // 4-key unrolled Q·K and P·V loops cut Q loads and out_vec load-stores by 4x on M=1 decode!
                 var m_i: f32 = -math.inf(f32);
                 var l_i: f32 = 0.0;
                 var scores: [BC]f32 = undefined;
@@ -962,7 +963,46 @@ pub fn flashAttentionMT(
                     const blk_len = k_end - k0;
 
                     var m_blk: f32 = -math.inf(f32);
-                    for (0..blk_len) |bi| {
+                    var bi: usize = 0;
+                    while (bi + 4 <= blk_len) : (bi += 4) {
+                        const kv0 = c.k[(k0 + bi + 0) * d_model + h_off ..][0..c.head_dim];
+                        const kv1 = c.k[(k0 + bi + 1) * d_model + h_off ..][0..c.head_dim];
+                        const kv2 = c.k[(k0 + bi + 2) * d_model + h_off ..][0..c.head_dim];
+                        const kv3 = c.k[(k0 + bi + 3) * d_model + h_off ..][0..c.head_dim];
+                        var a0: Vec = @splat(0.0);
+                        var a1: Vec = @splat(0.0);
+                        var a2: Vec = @splat(0.0);
+                        var a3: Vec = @splat(0.0);
+                        var d: usize = 0;
+                        while (d + VecLen <= c.head_dim) : (d += VecLen) {
+                            const qv: Vec = q_vec[d..][0..VecLen].*;
+                            a0 = @mulAdd(Vec, qv, kv0[d..][0..VecLen].*, a0);
+                            a1 = @mulAdd(Vec, qv, kv1[d..][0..VecLen].*, a1);
+                            a2 = @mulAdd(Vec, qv, kv2[d..][0..VecLen].*, a2);
+                            a3 = @mulAdd(Vec, qv, kv3[d..][0..VecLen].*, a3);
+                        }
+                        var s0 = @reduce(.Add, a0);
+                        var s1 = @reduce(.Add, a1);
+                        var s2 = @reduce(.Add, a2);
+                        var s3 = @reduce(.Add, a3);
+                        while (d < c.head_dim) : (d += 1) {
+                            const qv = q_vec[d];
+                            s0 += qv * kv0[d];
+                            s1 += qv * kv1[d];
+                            s2 += qv * kv2[d];
+                            s3 += qv * kv3[d];
+                        }
+                        s0 *= scale;
+                        s1 *= scale;
+                        s2 *= scale;
+                        s3 *= scale;
+                        scores[bi + 0] = s0;
+                        scores[bi + 1] = s1;
+                        scores[bi + 2] = s2;
+                        scores[bi + 3] = s3;
+                        m_blk = @max(m_blk, @max(@max(s0, s1), @max(s2, s3)));
+                    }
+                    while (bi < blk_len) : (bi += 1) {
                         const k_vec = c.k[(k0 + bi) * d_model + h_off ..][0..c.head_dim];
                         const s = simdDot(q_vec, k_vec) * scale;
                         scores[bi] = s;
@@ -978,7 +1018,7 @@ pub fn flashAttentionMT(
 
                     const mv: Vec = @splat(m_new);
                     var l_acc: Vec = @splat(0.0);
-                    var bi: usize = 0;
+                    bi = 0;
                     while (bi + VecLen <= blk_len) : (bi += VecLen) {
                         const pv = @exp(@as(Vec, scores[bi..][0..VecLen].*) - mv);
                         probs_blk[bi..][0..VecLen].* = pv;
@@ -990,7 +1030,31 @@ pub fn flashAttentionMT(
                         probs_blk[bi] = p;
                         l_blk += p;
                     }
-                    for (0..blk_len) |b_idx| {
+                    var b_idx: usize = 0;
+                    while (b_idx + 4 <= blk_len) : (b_idx += 4) {
+                        const v0 = c.v[(k0 + b_idx + 0) * d_model + h_off ..][0..c.head_dim];
+                        const v1 = c.v[(k0 + b_idx + 1) * d_model + h_off ..][0..c.head_dim];
+                        const v2 = c.v[(k0 + b_idx + 2) * d_model + h_off ..][0..c.head_dim];
+                        const v3 = c.v[(k0 + b_idx + 3) * d_model + h_off ..][0..c.head_dim];
+                        const p0: Vec = @splat(probs_blk[b_idx + 0]);
+                        const p1: Vec = @splat(probs_blk[b_idx + 1]);
+                        const p2: Vec = @splat(probs_blk[b_idx + 2]);
+                        const p3: Vec = @splat(probs_blk[b_idx + 3]);
+                        var d: usize = 0;
+                        while (d + VecLen <= c.head_dim) : (d += VecLen) {
+                            var ov: Vec = out_vec[d..][0..VecLen].*;
+                            ov = @mulAdd(Vec, p0, v0[d..][0..VecLen].*, ov);
+                            ov = @mulAdd(Vec, p1, v1[d..][0..VecLen].*, ov);
+                            ov = @mulAdd(Vec, p2, v2[d..][0..VecLen].*, ov);
+                            ov = @mulAdd(Vec, p3, v3[d..][0..VecLen].*, ov);
+                            out_vec[d..][0..VecLen].* = ov;
+                        }
+                        while (d < c.head_dim) : (d += 1) {
+                            out_vec[d] += probs_blk[b_idx + 0] * v0[d] + probs_blk[b_idx + 1] * v1[d] +
+                                probs_blk[b_idx + 2] * v2[d] + probs_blk[b_idx + 3] * v3[d];
+                        }
+                    }
+                    while (b_idx < blk_len) : (b_idx += 1) {
                         simdAxpy(out_vec, probs_blk[b_idx], c.v[(k0 + b_idx) * d_model + h_off ..][0..c.head_dim]);
                     }
                     m_i = m_new;
