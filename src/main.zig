@@ -999,6 +999,64 @@ fn actionModelsClean(ctx: *cli.BaseCommand.ParseContext) !void {
     }
 }
 
+fn actionModelsVerify(ctx: *cli.BaseCommand.ParseContext) !void {
+    const app = getApp(ctx);
+    const a = app.allocator;
+    const path = ctx.getArgument(0) orelse {
+        ctx.setDiagnostic("missing model file path");
+        return error.MissingArgument;
+    };
+    const expected_sha = ctx.getOption("sha256");
+
+    // 1. Stream file in 64 KiB chunks to compute exact SHA-256 with constant RAM
+    const file = try std.Io.Dir.cwd().openFile(app.io, path, .{ .mode = .read_only });
+    defer file.close(app.io);
+    var rbuf: [64 * 1024]u8 = undefined;
+    var reader = file.reader(app.io, &rbuf);
+    var hasher = std.crypto.hash.sha2.Sha256.init(.{});
+    var file_bytes: u64 = 0;
+    var chunk: [64 * 1024]u8 = undefined;
+    while (true) {
+        const n = try reader.interface.readSliceShort(&chunk);
+        if (n == 0) break;
+        hasher.update(chunk[0..n]);
+        file_bytes += n;
+    }
+    var digest: [32]u8 = undefined;
+    hasher.final(&digest);
+    const sha_hex = std.fmt.bytesToHex(digest, .lower);
+
+    const sha_ok = if (expected_sha) |exp| std.ascii.eqlIgnoreCase(exp, &sha_hex) else true;
+
+    // 2. Verify structural integrity via zero-copy mmap load
+    var model = try speech.model.hub.loadFromFile(a, app.io, path);
+    defer model.deinit(a);
+    const hp = model.hparams;
+
+    if (ctx.wantsJson()) {
+        try app.stdout.print(
+            "{{\"path\":\"{s}\",\"bytes\":{d},\"sha256\":\"{s}\",\"sha256_ok\":{},\"preset\":\"{s}\",\"params\":{d},\"n_vocab\":{d},\"n_mels\":{d},\"n_audio_layer\":{d},\"n_text_layer\":{d}}}\n",
+            .{ path, file_bytes, sha_hex, sha_ok, model.modelPresetName(), model.paramCount(), hp.n_vocab, hp.n_mels, hp.n_audio_layer, hp.n_text_layer },
+        );
+    } else {
+        try app.stdout.print(
+            "OK  {s}\n  preset:  {s} ({d} params, {d} enc / {d} dec layers, {d} mels)\n  bytes:   {d}\n  sha256:  {s}{s}\n",
+            .{
+                path,
+                model.modelPresetName(),
+                model.paramCount(),
+                hp.n_audio_layer,
+                hp.n_text_layer,
+                hp.n_mels,
+                file_bytes,
+                sha_hex,
+                if (expected_sha != null) (if (sha_ok) " (MATCH)" else " (MISMATCH)") else "",
+            },
+        );
+    }
+    if (!sha_ok) return error.ChecksumMismatch;
+}
+
 fn actionModelsGet(ctx: *cli.BaseCommand.ParseContext) !void {
     const app = getApp(ctx);
     const a = app.allocator;
@@ -1383,6 +1441,12 @@ fn buildRootCommand(allocator: std.mem.Allocator) !*cli.BaseCommand {
     const models_clean = try cli.BaseCommand.init(allocator, "clean", "Remove cached Whisper model files and stray .part downloads from the cache directory");
     models_clean.action = actionModelsClean;
     _ = try models_cmd.addCommand(models_clean);
+
+    const models_verify = try cli.BaseCommand.init(allocator, "verify", "Verify SHA-256 checksum and structural tensor integrity of a model file");
+    _ = try models_verify.addArgument(cli.Argument.init("path", "Model file path", .string));
+    _ = try models_verify.addOption(cli.Option.init("sha256", "sha256", "Expected SHA-256 hex digest", .string));
+    models_verify.action = actionModelsVerify;
+    _ = try models_cmd.addCommand(models_verify);
     _ = try root.addCommand(models_cmd);
 
     const bench_cmd = try cli.BaseCommand.init(allocator, "bench", "Benchmark model load time, RTF, and per-stage inference timings (mel/encode/cross_kv/decode)");

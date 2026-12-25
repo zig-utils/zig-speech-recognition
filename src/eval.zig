@@ -41,6 +41,23 @@ pub fn normalizeWhisperText(allocator: std.mem.Allocator, raw: []const u8) ![]u8
             try clean.append(allocator, '\'');
             continue;
         }
+        // Strip thousands separator commas directly between ASCII digits (`2,500` -> `2500`)
+        if (cp == ',' and clean.items.len > 0 and std.ascii.isDigit(clean.items[clean.items.len - 1]) and i < raw.len and std.ascii.isDigit(raw[i])) {
+            continue;
+        }
+        // Keep currency/percent symbols attached so Pass 1 normalizes `$25` <-> `twenty five dollars`, `50%` <-> `fifty percent`
+        if (cp == '$' or cp == '%') {
+            try clean.append(allocator, @intCast(cp));
+            continue;
+        }
+        if (cp == 0x20AC) { // €
+            try clean.appendSlice(allocator, "€");
+            continue;
+        }
+        if (cp == 0x00A3) { // £
+            try clean.appendSlice(allocator, "£");
+            continue;
+        }
         if (unicode.isPunctuation(cp) or unicode.isWhitespace(cp)) {
             try clean.append(allocator, ' ');
             continue;
@@ -52,13 +69,33 @@ pub fn normalizeWhisperText(allocator: std.mem.Allocator, raw: []const u8) ![]u8
         try clean.appendSlice(allocator, buf[0..n]);
     }
 
-    // Pass 1: expand contractions / UK->US / fillers into a flat token list
+    // Pass 1: expand contractions / UK->US / fillers / currency & percent symbols into a flat token list
     var toks: std.ArrayList([]const u8) = .empty;
     defer toks.deinit(allocator);
     var it = std.mem.tokenizeScalar(u8, clean.items, ' ');
     while (it.next()) |raw_tok| {
         const tok = std.mem.trim(u8, raw_tok, "'");
         if (tok.len == 0 or isFiller(tok)) continue;
+        if (tok.len > 1 and tok[0] == '$' and std.ascii.isDigit(tok[1])) {
+            try toks.append(allocator, tok[1..]);
+            try toks.append(allocator, "dollars");
+            continue;
+        }
+        if (tok.len > 3 and std.mem.startsWith(u8, tok, "€") and std.ascii.isDigit(tok[3])) {
+            try toks.append(allocator, tok[3..]);
+            try toks.append(allocator, "euros");
+            continue;
+        }
+        if (tok.len > 2 and std.mem.startsWith(u8, tok, "£") and std.ascii.isDigit(tok[2])) {
+            try toks.append(allocator, tok[2..]);
+            try toks.append(allocator, "pounds");
+            continue;
+        }
+        if (tok.len > 1 and tok[tok.len - 1] == '%' and std.ascii.isDigit(tok[0])) {
+            try toks.append(allocator, tok[0 .. tok.len - 1]);
+            try toks.append(allocator, "%");
+            continue;
+        }
         const mapped = mapContractionOrSpelling(tok);
         var sub_it = std.mem.tokenizeScalar(u8, mapped, ' ');
         while (sub_it.next()) |st| try toks.append(allocator, st);
@@ -445,8 +482,12 @@ test "Whisper normalizer and exact WER/CER evaluator" {
     try std.testing.expect(s_comp.exact_match);
     try std.testing.expectApproxEqAbs(@as(f64, 0.0), s_comp.wer, 1e-9);
 
-    const s_thou = try evaluate(a, "three thousand five hundred", "3500");
+    const s_thou = try evaluate(a, "three thousand five hundred", "3,500");
     try std.testing.expect(s_thou.exact_match);
+
+    const s_curr = try evaluate(a, "$25 is 50% off a hundred euros", "twenty five dollars is fifty percent off 100 euros");
+    try std.testing.expect(s_curr.exact_match);
+    try std.testing.expectApproxEqAbs(@as(f64, 0.0), s_curr.wer, 1e-9);
 
     const s2 = try evaluate(a, "the quick brown fox", "the fast brown fox");
     try std.testing.expectEqual(@as(usize, 1), s2.substitutions);
