@@ -34,6 +34,7 @@ pub const AppState = struct {
     /// Guard concurrent heavy inference calls to avoid oversubscribing RAM/CPU cores.
     infer_mutex: http.io.Mutex = .{},
     requests_total: std.atomic.Value(u64) = .init(0),
+    in_flight: std.atomic.Value(u64) = .init(0),
     transcriptions_ok: std.atomic.Value(u64) = .init(0),
     audio_ms_total: std.atomic.Value(u64) = .init(0),
     processing_ms_total: std.atomic.Value(u64) = .init(0),
@@ -115,21 +116,40 @@ fn handleRequest(context: *anyopaque, ctx: *http.Ctx, req: *const http.Request, 
         return;
     }
 
-    if (req.method == .GET and std.mem.eql(u8, req.path, "/metrics")) {
-        res.status = 200;
-        res.content_type = "application/json; charset=utf-8";
+    if (req.method == .GET and (std.mem.eql(u8, req.path, "/metrics") or std.mem.startsWith(u8, req.path, "/metrics?"))) {
         const reqs = state.requests_total.load(.monotonic);
+        const inflight = state.in_flight.load(.monotonic);
         const ok_cnt = state.transcriptions_ok.load(.monotonic);
         const audio_ms = state.audio_ms_total.load(.monotonic);
         const proc_ms = state.processing_ms_total.load(.monotonic);
         const mean_rtf: f64 = if (audio_ms > 0) @as(f64, @floatFromInt(proc_ms)) / @as(f64, @floatFromInt(audio_ms)) else 0.0;
+
+        const want_prom = std.mem.indexOf(u8, req.path, "prometheus") != null or
+            (if (req.header("accept")) |acc| std.mem.indexOf(u8, acc, "text/plain") != null else false);
+
         var out: std.ArrayList(u8) = .empty;
         defer out.deinit(res.gpa);
-        out.print(
-            res.gpa,
-            "{{\"requests_total\":{d},\"transcriptions_ok\":{d},\"audio_ms_total\":{d},\"processing_ms_total\":{d},\"mean_rtf\":{d:.4}}}\n",
-            .{ reqs, ok_cnt, audio_ms, proc_ms, mean_rtf },
-        ) catch return;
+        res.status = 200;
+        if (want_prom) {
+            res.content_type = "text/plain; version=0.0.4; charset=utf-8";
+            out.print(
+                res.gpa,
+                "# TYPE zsr_requests_total counter\nzsr_requests_total {d}\n" ++
+                    "# TYPE zsr_in_flight_requests gauge\nzsr_in_flight_requests {d}\n" ++
+                    "# TYPE zsr_transcriptions_ok_total counter\nzsr_transcriptions_ok_total {d}\n" ++
+                    "# TYPE zsr_audio_ms_total counter\nzsr_audio_ms_total {d}\n" ++
+                    "# TYPE zsr_processing_ms_total counter\nzsr_processing_ms_total {d}\n" ++
+                    "# TYPE zsr_mean_rtf gauge\nzsr_mean_rtf {d:.6}\n",
+                .{ reqs, inflight, ok_cnt, audio_ms, proc_ms, mean_rtf },
+            ) catch return;
+        } else {
+            res.content_type = "application/json; charset=utf-8";
+            out.print(
+                res.gpa,
+                "{{\"requests_total\":{d},\"in_flight\":{d},\"transcriptions_ok\":{d},\"audio_ms_total\":{d},\"processing_ms_total\":{d},\"mean_rtf\":{d:.4}}}\n",
+                .{ reqs, inflight, ok_cnt, audio_ms, proc_ms, mean_rtf },
+            ) catch return;
+        }
         res.writeBody(out.items) catch {};
         return;
     }
@@ -173,7 +193,8 @@ fn handleRequest(context: *anyopaque, ctx: *http.Ctx, req: *const http.Request, 
 
     const is_transcribe = req.method == .POST and std.mem.eql(u8, req.path, "/v1/audio/transcriptions");
     const is_translate = req.method == .POST and std.mem.eql(u8, req.path, "/v1/audio/translations");
-    if (!is_transcribe and !is_translate) {
+    const is_detect = req.method == .POST and std.mem.eql(u8, req.path, "/v1/audio/detect");
+    if (!is_transcribe and !is_translate and !is_detect) {
         writeJsonError(res, 404, "Not found");
         return;
     }
@@ -183,7 +204,7 @@ fn handleRequest(context: *anyopaque, ctx: *http.Ctx, req: *const http.Request, 
         return;
     };
 
-    const task: speech.decode.decoder.Task = if (is_translate) .translate else .transcribe;
+    const kind: JobKind = if (is_detect) .detect else if (is_translate) .translate else .transcribe;
 
     // Offload heavy inference onto a detached worker thread via `ctx.later()` so HTTP workers stay responsive
     // and SSE (`stream=true`) can flush chunks live over the socket!
@@ -204,7 +225,7 @@ fn handleRequest(context: *anyopaque, ctx: *http.Ctx, req: *const http.Request, 
             .later = later,
             .content_type = ct_copy,
             .body = req.body,
-            .task = task,
+            .kind = kind,
         };
         const th = std.Thread.spawn(.{}, runInferenceJob, .{job}) catch {
             // Fallback to running synchronously on this thread if thread creation fails
@@ -216,15 +237,21 @@ fn handleRequest(context: *anyopaque, ctx: *http.Ctx, req: *const http.Request, 
     }
 
     // Synchronous fallback when called outside a worker (e.g. unit tests)
-    _ = executeTranscription(state, content_type, req.body, task, res, null);
+    if (kind == .detect) {
+        executeDetect(state, content_type, req.body, res);
+    } else {
+        _ = executeTranscription(state, content_type, req.body, if (kind == .translate) .translate else .transcribe, res, null);
+    }
 }
+
+const JobKind = enum { transcribe, translate, detect };
 
 const InferenceJob = struct {
     state: *AppState,
     later: *http.server.Later,
     content_type: []const u8,
     body: []const u8,
-    task: speech.decode.decoder.Task,
+    kind: JobKind,
 };
 
 fn runInferenceJob(job: *InferenceJob) void {
@@ -232,15 +259,85 @@ fn runInferenceJob(job: *InferenceJob) void {
     const later = job.later;
     const ct = job.content_type;
     const body = job.body;
-    const task = job.task;
+    const kind = job.kind;
     state.allocator.destroy(job);
 
-    const streamed = executeTranscription(state, ct, body, task, &later.res, later);
+    _ = state.in_flight.fetchAdd(1, .monotonic);
+    defer _ = state.in_flight.fetchSub(1, .monotonic);
+
+    if (kind == .detect) {
+        executeDetect(state, ct, body, &later.res);
+        later.finish();
+        return;
+    }
+    const streamed = executeTranscription(state, ct, body, if (kind == .translate) .translate else .transcribe, &later.res, later);
     if (streamed) {
         later.finishStream();
     } else {
         later.finish();
     }
+}
+
+fn executeDetect(state: *AppState, content_type: []const u8, body: []const u8, res: *http.Response) void {
+    const a = state.allocator;
+    var form = mime.multipart.parseFormData(a, content_type, body, .{
+        .max_field_bytes = state.opts.max_body_bytes,
+        .max_total_bytes = state.opts.max_body_bytes,
+    }) catch {
+        writeJsonError(res, 400, "Invalid multipart/form-data");
+        return;
+    };
+    defer form.deinit(a);
+
+    const file_field = form.get("file") orelse {
+        writeJsonError(res, 400, "Missing required multipart field 'file'");
+        return;
+    };
+    const mono = speech.audio.ingest.loadMono16kFromBytes(a, file_field.data, .{}) catch {
+        writeJsonError(res, 400, "Failed to decode audio file");
+        return;
+    };
+    defer mono.deinit(a);
+
+    state.infer_mutex.lock();
+    defer state.infer_mutex.unlock();
+
+    const h = state.model.hparams;
+    const mel = speech.audio.mel.computeLogMel(a, mono.samples, h.n_mels, state.model.mel_filters, true) catch {
+        writeJsonError(res, 500, "Log-Mel computation failed");
+        return;
+    };
+    defer mel.deinit(a);
+    const enc = speech.model.Engine.encodeMel(a, state.model, mel.data, mel.n_frames, h.n_audio_ctx, state.opts.inference_threads) catch {
+        writeJsonError(res, 500, "Encoder failed");
+        return;
+    };
+    defer enc.deinit(a);
+    var cross_kv = speech.tensor.kv_cache.CrossKVCache.init(a, h.n_text_layer, enc.enc_len, h.n_text_state) catch {
+        writeJsonError(res, 500, "Out of memory");
+        return;
+    };
+    defer cross_kv.deinit(a);
+    speech.model.Engine.precomputeCrossKV(state.model, &enc, &cross_kv, state.opts.inference_threads);
+
+    const probs = speech.model.Engine.detectLanguage(a, state.model, &cross_kv, state.opts.inference_threads) catch {
+        writeJsonError(res, 500, "Language detection failed");
+        return;
+    };
+    defer a.free(probs);
+
+    const top_k = @min(probs.len, 5);
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(a);
+    out.appendSlice(a, "{\"languages\":[") catch return;
+    for (probs[0..top_k], 0..) |lp, i| {
+        if (i > 0) out.append(a, ',') catch return;
+        out.print(a, "{{\"code\":\"{s}\",\"probability\":{d:.4}}}", .{ lp.code, lp.prob }) catch return;
+    }
+    out.appendSlice(a, "]}\n") catch return;
+    res.status = 200;
+    res.content_type = "application/json; charset=utf-8";
+    res.writeBody(out.items) catch {};
 }
 
 /// Returns `true` if the response was streamed as SSE directly via `later`.
@@ -323,6 +420,22 @@ fn executeTranscription(
         std.fmt.parseInt(usize, sp_s, 10) catch 0
     else
         0;
+    const beam_size: usize = if (form.getText("beam_size")) |bs|
+        std.fmt.parseInt(usize, bs, 10) catch 1
+    else
+        1;
+    const best_of: usize = if (form.getText("best_of")) |bo|
+        std.fmt.parseInt(usize, bo, 10) catch 1
+    else
+        1;
+    const without_ts = if (form.getText("without_timestamps")) |s|
+        std.ascii.eqlIgnoreCase(s, "true") or std.mem.eql(u8, s, "1")
+    else
+        false;
+    const no_vad = if (form.getText("no_vad")) |s|
+        std.ascii.eqlIgnoreCase(s, "true") or std.mem.eql(u8, s, "1")
+    else
+        false;
 
     const mono = speech.audio.ingest.loadMono16kFromBytes(a, file_field.data, .{}) catch {
         writeJsonError(res, 400, "Failed to decode audio file (supported: wav, flac, mp3, ogg, opus, m4a, aac, webm, aiff)");
@@ -374,7 +487,11 @@ fn executeTranscription(
         .language = form.getText("language"),
         .prompt = form.getText("prompt"),
         .hotwords = hotwords.items,
+        .beam_size = beam_size,
+        .best_of = best_of,
         .temperature = temperature,
+        .without_timestamps = without_ts,
+        .use_vad = !no_vad,
         .word_timestamps = want_words,
         .diarize = want_diarize or num_speakers > 0,
         .diarize_opts = .{ .num_speakers = num_speakers },

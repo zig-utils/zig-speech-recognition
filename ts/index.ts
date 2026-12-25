@@ -126,6 +126,8 @@ export function version(): number {
 
 export interface ModelInfo {
   preset: string
+  params: number
+  weight_bytes: number
   n_vocab: number
   n_mels: number
   n_audio_ctx: number
@@ -141,10 +143,13 @@ export interface ModelInfo {
 export interface TranscribeOptions {
   task?: 'transcribe' | 'translate'
   beamSize?: number
+  bestOf?: number
   useVad?: boolean
   dynamicAudioCtx?: boolean
   wordTimestamps?: boolean
+  withoutTimestamps?: boolean
   diarize?: boolean
+  speakers?: number
   temperatureFallback?: boolean
   temperature?: number
   threads?: number
@@ -215,7 +220,7 @@ function packOptions(opts?: TranscribeOptions): { buf: Uint8Array, refs: Uint8Ar
   buf[8] = (opts?.wordTimestamps ?? false) ? 1 : 0
   buf[9] = (opts?.diarize ?? false) ? 1 : 0
   buf[10] = (opts?.temperatureFallback ?? true) ? 1 : 0
-  buf[11] = 0
+  buf[11] = (opts?.withoutTimestamps ?? false) ? 1 : 0
   view.setFloat32(12, opts?.temperature ?? 0.0, true)
   view.setUint32(16, opts?.threads ?? 4, true)
 
@@ -233,6 +238,8 @@ function packOptions(opts?: TranscribeOptions): { buf: Uint8Array, refs: Uint8Ar
   if (opts?.draftModel) {
     view.setBigUint64(56, opts.draftModel.rawHandle, true)
   }
+  view.setUint32(64, opts?.speakers ?? 0, true)
+  view.setUint32(68, opts?.bestOf ?? 1, true)
   return { buf, refs }
 }
 

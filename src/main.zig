@@ -16,6 +16,7 @@ const server_mod = @import("server.zig");
 const AppContext = struct {
     allocator: std.mem.Allocator,
     io: std.Io,
+    environ_map: *const std.process.Environ.Map,
     stdout: *std.Io.Writer,
     stderr: *std.Io.Writer,
 };
@@ -51,15 +52,15 @@ fn parseHotwordList(a: std.mem.Allocator, values: []const []const u8) ![][]const
 }
 
 fn loadModelWithOptionalLora(
-    a: std.mem.Allocator,
-    io: std.Io,
-    model_path: []const u8,
+    app: *const AppContext,
+    model_spec: []const u8,
     lora_path: ?[]const u8,
 ) !speech.WhisperModel {
-    var model = try speech.model.hub.loadFromFile(a, io, model_path);
+    const a = app.allocator;
+    var model = try speech.model.hub.loadModelSpec(a, app.io, model_spec, app.environ_map, app.stderr);
     errdefer model.deinit(a);
     if (lora_path) |lp| {
-        const bytes = try std.Io.Dir.cwd().readFileAlloc(io, lp, a, .limited(256 * 1024 * 1024));
+        const bytes = try std.Io.Dir.cwd().readFileAlloc(app.io, lp, a, .limited(256 * 1024 * 1024));
         defer a.free(bytes);
         _ = try speech.model.safetensors.loadLoraAdapter(a, &model, bytes);
     }
@@ -70,28 +71,30 @@ fn runTranscribeOrTranslate(ctx: *cli.BaseCommand.ParseContext, task: speech.dec
     const app = getApp(ctx);
     const a = app.allocator;
 
-    const audio_path = ctx.getArgument(0) orelse {
+    const arg_count = ctx.getArgumentCount();
+    if (arg_count == 0) {
         ctx.setDiagnostic("missing required <audio> file path");
         return error.MissingArgument;
-    };
+    }
+
     const model_path = ctx.getOption("model") orelse {
-        ctx.setDiagnostic("missing required --model / -m <path>");
+        ctx.setDiagnostic("missing required --model / -m <path or preset alias>");
         return error.MissingOption;
     };
 
     const fmt_str = ctx.getOption("format") orelse if (ctx.wantsJson()) "verbose_json" else "txt";
     const out_fmt = speech.OutputFormat.fromName(fmt_str) orelse {
-        ctx.setDiagnostic("unsupported --format (use txt, json, verbose_json, srt, vtt, tsv, lrc, or ass)");
+        ctx.setDiagnostic("unsupported --format (use txt, json, verbose_json, jsonl, md, srt, vtt, tsv, lrc, or ass)");
         return error.InvalidFormat;
     };
 
-    var model = try loadModelWithOptionalLora(a, app.io, model_path, ctx.getOption("lora"));
+    var model = try loadModelWithOptionalLora(app, model_path, ctx.getOption("lora"));
     defer model.deinit(a);
 
     var draft_opt: ?speech.WhisperModel = null;
     defer if (draft_opt) |*dm| dm.deinit(a);
     if (ctx.getOption("draft-model")) |dp| {
-        draft_opt = try speech.model.hub.loadFromFile(a, app.io, dp);
+        draft_opt = try speech.model.hub.loadModelSpec(a, app.io, dp, app.environ_map, app.stderr);
     }
 
     var silero_opt: ?speech.audio.silero_vad.SileroVad = null;
@@ -101,9 +104,6 @@ fn runTranscribeOrTranslate(ctx: *cli.BaseCommand.ParseContext, task: speech.dec
         defer a.free(bytes);
         silero_opt = try speech.audio.silero_vad.SileroVad.loadFromSafetensors(a, bytes);
     }
-
-    const mono = try speech.audio.ingest.loadMono16kFromFile(a, app.io, audio_path, .{});
-    defer mono.deinit(a);
 
     const hotwords = try parseHotwordList(a, ctx.getOptionValues("hotword"));
     defer a.free(hotwords);
@@ -118,16 +118,33 @@ fn runTranscribeOrTranslate(ctx: *cli.BaseCommand.ParseContext, task: speech.dec
         std.fmt.parseInt(usize, bs, 10) catch 1
     else
         1;
+    const best_of: usize = if (ctx.getOption("best-of")) |bo|
+        std.fmt.parseInt(usize, bo, 10) catch 1
+    else
+        1;
     const temperature: f32 = if (ctx.getOption("temperature")) |ts|
         std.fmt.parseFloat(f32, ts) catch 0.0
     else
         0.0;
+    const no_speech_th: f32 = if (ctx.getOption("no-speech-threshold")) |ns|
+        std.fmt.parseFloat(f32, ns) catch 0.6
+    else
+        0.6;
+    const comp_th: f32 = if (ctx.getOption("compression-ratio-threshold")) |ct|
+        std.fmt.parseFloat(f32, ct) catch 2.4
+    else
+        2.4;
+    const lp_th: f32 = if (ctx.getOption("logprob-threshold")) |lt|
+        std.fmt.parseFloat(f32, lt) catch -1.0
+    else
+        -1.0;
     const num_speakers: usize = if (ctx.getOption("speakers")) |sp_s|
         std.fmt.parseInt(usize, sp_s, 10) catch 0
     else
         0;
 
-    const live_out = ctx.hasOption("live") and ctx.getOption("output") == null;
+    const out_dir = ctx.getOption("output-dir");
+    const live_out = ctx.hasOption("live") and ctx.getOption("output") == null and out_dir == null;
     const LivePrintCtx = struct { w: *std.Io.Writer };
     var live_ctx = LivePrintCtx{ .w = app.stdout };
     const seg_cb: ?speech.decode.Transcriber.SegmentCallback = if (live_out) .{
@@ -151,7 +168,11 @@ fn runTranscribeOrTranslate(ctx: *cli.BaseCommand.ParseContext, task: speech.dec
         .prompt = ctx.getOption("prompt"),
         .hotwords = hotwords,
         .beam_size = beam_size,
+        .best_of = best_of,
         .temperature = temperature,
+        .compression_ratio_threshold = comp_th,
+        .logprob_threshold = lp_th,
+        .no_speech_threshold = no_speech_th,
         .without_timestamps = ctx.hasOption("without-timestamps"),
         .use_vad = !ctx.hasOption("no-vad"),
         .dynamic_audio_ctx = !ctx.hasOption("no-dynamic-ctx"),
@@ -165,35 +186,54 @@ fn runTranscribeOrTranslate(ctx: *cli.BaseCommand.ParseContext, task: speech.dec
         .n_threads = threads,
     };
 
-    const transcript = try speech.decode.Transcriber.transcribePcm16k(a, &model, mono.samples, opts);
-    defer transcript.deinit(a);
+    for (0..arg_count) |ai| {
+        const audio_path = ctx.getArgument(ai) orelse continue;
+        const mono = try speech.audio.ingest.loadMono16kFromFile(a, app.io, audio_path, .{});
+        defer mono.deinit(a);
 
-    if (!live_out) {
-        const rendered = try speech.formats.render(a, transcript, out_fmt);
-        defer a.free(rendered);
+        const transcript = try speech.decode.Transcriber.transcribePcm16k(a, &model, mono.samples, opts);
+        defer transcript.deinit(a);
 
-        if (ctx.getOption("output")) |out_path| {
-            if (std.fs.path.dirname(out_path)) |dir| {
-                if (dir.len > 0) try std.Io.Dir.cwd().createDirPath(app.io, dir);
+        if (!live_out) {
+            const rendered = try speech.formats.render(a, transcript, out_fmt);
+            defer a.free(rendered);
+
+            if (out_dir) |odir| {
+                try std.Io.Dir.cwd().createDirPath(app.io, odir);
+                const base = std.fs.path.basename(audio_path);
+                const stem = std.fs.path.stem(base);
+                const fname = try std.fmt.allocPrint(a, "{s}.{s}", .{ stem, out_fmt.fileExtension() });
+                defer a.free(fname);
+                const dest = try std.fs.path.join(a, &.{ odir, fname });
+                defer a.free(dest);
+                try std.Io.Dir.cwd().writeFile(app.io, .{ .sub_path = dest, .data = rendered });
+            } else if (ctx.getOption("output")) |out_path| {
+                if (std.fs.path.dirname(out_path)) |dir| {
+                    if (dir.len > 0) try std.Io.Dir.cwd().createDirPath(app.io, dir);
+                }
+                try std.Io.Dir.cwd().writeFile(app.io, .{ .sub_path = out_path, .data = rendered });
+            } else {
+                if (arg_count > 1 and out_fmt == .txt) {
+                    try app.stdout.print("=== {s} ===\n", .{audio_path});
+                }
+                try app.stdout.writeAll(rendered);
             }
-            try std.Io.Dir.cwd().writeFile(app.io, .{ .sub_path = out_path, .data = rendered });
-        } else {
-            try app.stdout.writeAll(rendered);
         }
-    }
 
-    if (ctx.hasOption("stats")) {
-        try app.stderr.print(
-            "[asr] lang={s} ({d:.1}%) dur={d}ms proc={d}ms rtf={d:.3} segments={d}\n",
-            .{
-                transcript.language,
-                transcript.language_prob * 100.0,
-                transcript.duration_ms,
-                transcript.processing_ms,
-                transcript.rtf,
-                transcript.segments.len,
-            },
-        );
+        if (ctx.hasOption("stats")) {
+            try app.stderr.print(
+                "[asr] {s} lang={s} ({d:.1}%) dur={d}ms proc={d}ms rtf={d:.3} segments={d}\n",
+                .{
+                    audio_path,
+                    transcript.language,
+                    transcript.language_prob * 100.0,
+                    transcript.duration_ms,
+                    transcript.processing_ms,
+                    transcript.rtf,
+                    transcript.segments.len,
+                },
+            );
+        }
     }
 }
 
@@ -218,7 +258,7 @@ fn actionDetect(ctx: *cli.BaseCommand.ParseContext) !void {
     };
     const threads: usize = if (ctx.getOption("threads")) |ts| std.fmt.parseInt(usize, ts, 10) catch 4 else 4;
 
-    var model = try speech.model.hub.loadFromFile(a, app.io, model_path);
+    var model = try speech.model.hub.loadModelSpec(a, app.io, model_path, app.environ_map, app.stderr);
     defer model.deinit(a);
     const mono = try speech.audio.ingest.loadMono16kFromFile(a, app.io, audio_path, .{});
     defer mono.deinit(a);
@@ -260,7 +300,7 @@ fn actionStream(ctx: *cli.BaseCommand.ParseContext) !void {
     const step_ms: u32 = if (ctx.getOption("step-ms")) |ss| std.fmt.parseInt(u32, ss, 10) catch 1000 else 1000;
     const threads: usize = if (ctx.getOption("threads")) |ts| std.fmt.parseInt(usize, ts, 10) catch 4 else 4;
 
-    var model = try loadModelWithOptionalLora(a, app.io, model_path, ctx.getOption("lora"));
+    var model = try loadModelWithOptionalLora(app, model_path, ctx.getOption("lora"));
     defer model.deinit(a);
 
     var session = speech.StreamSession.init(a, &model, .{
@@ -348,13 +388,13 @@ fn actionServe(ctx: *cli.BaseCommand.ParseContext) !void {
         return error.InvalidArgument;
     };
 
-    var model = try loadModelWithOptionalLora(a, app.io, model_path, ctx.getOption("lora"));
+    var model = try loadModelWithOptionalLora(app, model_path, ctx.getOption("lora"));
     defer model.deinit(a);
 
     var draft_opt: ?speech.WhisperModel = null;
     defer if (draft_opt) |*dm| dm.deinit(a);
     if (ctx.getOption("draft-model")) |dp| {
-        draft_opt = try speech.model.hub.loadFromFile(a, app.io, dp);
+        draft_opt = try speech.model.hub.loadModelSpec(a, app.io, dp, app.environ_map, app.stderr);
     }
 
     var silero_opt: ?speech.audio.silero_vad.SileroVad = null;
@@ -386,8 +426,9 @@ fn actionServe(ctx: *cli.BaseCommand.ParseContext) !void {
         "zig-speech-recognition server listening on http://{d}.{d}.{d}.{d}:{d} (model={s})\n" ++
             "  POST /v1/audio/transcriptions  (multipart/form-data, supports stream=true live SSE)\n" ++
             "  POST /v1/audio/translations\n" ++
+            "  POST /v1/audio/detect          (top-5 language probabilities)\n" ++
             "  GET  /v1/models\n" ++
-            "  GET  /metrics\n" ++
+            "  GET  /metrics                  (JSON or ?format=prometheus)\n" ++
             "  GET  /health\n",
         .{ host_ip[0], host_ip[1], host_ip[2], host_ip[3], srv.port(), model_name },
     );
@@ -421,7 +462,7 @@ fn actionTrain(ctx: *cli.BaseCommand.ParseContext) !void {
     const lr: f32 = if (ctx.getOption("lr")) |l| std.fmt.parseFloat(f32, l) catch 1e-3 else 1e-3;
     const threads: usize = if (ctx.getOption("threads")) |t| std.fmt.parseInt(usize, t, 10) catch 2 else 2;
 
-    var model = try speech.model.hub.loadFromFile(a, app.io, model_path);
+    var model = try speech.model.hub.loadModelSpec(a, app.io, model_path, app.environ_map, app.stderr);
     defer model.deinit(a);
 
     const manifest_bytes = try std.Io.Dir.cwd().readFileAlloc(app.io, manifest_path, a, .limited(16 * 1024 * 1024));
@@ -515,7 +556,7 @@ fn actionEval(ctx: *cli.BaseCommand.ParseContext) !void {
             return error.MissingOption;
         };
         const threads: usize = if (ctx.getOption("threads")) |ts| std.fmt.parseInt(usize, ts, 10) catch 4 else 4;
-        var model = try loadModelWithOptionalLora(a, app.io, model_path, ctx.getOption("lora"));
+        var model = try loadModelWithOptionalLora(app, model_path, ctx.getOption("lora"));
         defer model.deinit(a);
 
         const manifest_bytes = try std.Io.Dir.cwd().readFileAlloc(app.io, manifest_path, a, .limited(16 * 1024 * 1024));
@@ -525,6 +566,8 @@ fn actionEval(ctx: *cli.BaseCommand.ParseContext) !void {
         var total_ins: usize = 0;
         var total_del: usize = 0;
         var total_words: usize = 0;
+        var total_cer_weighted: f64 = 0.0;
+        var total_chars: usize = 0;
         var total_dur_ms: u64 = 0;
         var total_proc_ms: u64 = 0;
         var count: usize = 0;
@@ -551,33 +594,37 @@ fn actionEval(ctx: *cli.BaseCommand.ParseContext) !void {
             total_ins += sc.insertions;
             total_del += sc.deletions;
             total_words += sc.ref_words;
+            total_cer_weighted += sc.cer * @as(f64, @floatFromInt(sc.ref_chars));
+            total_chars += sc.ref_chars;
             total_dur_ms += tr.duration_ms;
             total_proc_ms += tr.processing_ms;
             count += 1;
 
             if (!ctx.wantsJson()) {
-                try app.stderr.print("  [{d}] {s}: WER={d:.2}% RTF={d:.3}\n", .{ count, apath, sc.wer * 100.0, tr.rtf });
+                try app.stderr.print("  [{d}] {s}: WER={d:.2}% CER={d:.2}% RTF={d:.3}\n", .{ count, apath, sc.wer * 100.0, sc.cer * 100.0, tr.rtf });
             }
         }
         const agg_wer: f64 = if (total_words > 0)
             @as(f64, @floatFromInt(total_sub + total_ins + total_del)) / @as(f64, @floatFromInt(total_words))
         else
             0.0;
+        const agg_cer: f64 = if (total_chars > 0) total_cer_weighted / @as(f64, @floatFromInt(total_chars)) else 0.0;
         const agg_rtf: f64 = if (total_dur_ms > 0)
             @as(f64, @floatFromInt(total_proc_ms)) / @as(f64, @floatFromInt(total_dur_ms))
         else
             0.0;
         if (ctx.wantsJson()) {
             try app.stdout.print(
-                "{{\"files\":{d},\"wer\":{d:.6},\"substitutions\":{d},\"insertions\":{d},\"deletions\":{d},\"ref_words\":{d},\"duration_ms\":{d},\"processing_ms\":{d},\"rtf\":{d:.4}}}\n",
-                .{ count, agg_wer, total_sub, total_ins, total_del, total_words, total_dur_ms, total_proc_ms, agg_rtf },
+                "{{\"files\":{d},\"wer\":{d:.6},\"cer\":{d:.6},\"substitutions\":{d},\"insertions\":{d},\"deletions\":{d},\"ref_words\":{d},\"duration_ms\":{d},\"processing_ms\":{d},\"rtf\":{d:.4}}}\n",
+                .{ count, agg_wer, agg_cer, total_sub, total_ins, total_del, total_words, total_dur_ms, total_proc_ms, agg_rtf },
             );
         } else {
             try app.stdout.print(
-                "Corpus ({d} files): WER={d:.2}% (S={d} I={d} D={d} / N={d})  audio={d:.2}s  proc={d:.2}s  RTF={d:.3}\n",
+                "Corpus ({d} files): WER={d:.2}%  CER={d:.2}% (S={d} I={d} D={d} / N={d})  audio={d:.2}s  proc={d:.2}s  RTF={d:.3}\n",
                 .{
                     count,
                     agg_wer * 100.0,
+                    agg_cer * 100.0,
                     total_sub,
                     total_ins,
                     total_del,
@@ -756,19 +803,24 @@ fn actionVersion(ctx: *cli.BaseCommand.ParseContext) !void {
 }
 
 fn addCommonTranscribeOptions(cmd: *cli.BaseCommand) !void {
-    _ = try cmd.addArgument(cli.Argument.init("audio", "Audio file (WAV/FLAC/MP3/OGG/Opus/M4A/AAC/WebM/AIFF)", .string));
-    _ = try cmd.addOption(cli.Option.init("model", "model", "Whisper model path (.bin, .gguf, .safetensors)", .string).withShort('m'));
+    _ = try cmd.addArgument(cli.Argument.init("audio", "Audio file(s) (WAV/FLAC/MP3/OGG/Opus/M4A/AAC/WebM/AIFF)", .string).withVariadic(true));
+    _ = try cmd.addOption(cli.Option.init("model", "model", "Whisper model path (.bin, .gguf, .safetensors) or preset alias (auto-cached!)", .string).withShort('m'));
     _ = try cmd.addOption(cli.Option.init("lora", "lora", "Optional LoRA adapter .safetensors path", .string));
     _ = try cmd.addOption(cli.Option.init("draft-model", "draft-model", "Optional draft model for lossless speculative decoding", .string));
     _ = try cmd.addOption(cli.Option.init("silero-vad", "silero-vad", "Optional Silero VAD v5 .safetensors weights", .string));
     _ = try cmd.addOption(cli.Option.init("language", "language", "ISO-639-1 language code (e.g. en, es, ja) or omit for auto", .string).withShort('l'));
-    _ = try cmd.addOption(cli.Option.init("format", "format", "Output format: txt, json, verbose_json, srt, vtt, tsv, lrc, ass", .string).withShort('f'));
+    _ = try cmd.addOption(cli.Option.init("format", "format", "Output format: txt, json, verbose_json, jsonl, md, srt, vtt, tsv, lrc, ass", .string).withShort('f'));
     _ = try cmd.addOption(cli.Option.init("output", "output", "Write output to file instead of stdout", .string).withShort('o'));
+    _ = try cmd.addOption(cli.Option.init("output-dir", "output-dir", "Write per-file outputs into this directory (ideal for batch multi-file runs)", .string));
     _ = try cmd.addOption(cli.Option.init("prompt", "prompt", "Initial context prompt", .string));
     _ = try cmd.addOption(cli.Option.init("hotword", "hotword", "Domain hotwords to boost (repeatable or comma-separated)", .string).withRepeatable(true));
     _ = try cmd.addOption(cli.Option.init("redact", "redact", "PII categories to redact: email,phone,ssn,card,ip", .string));
     _ = try cmd.addOption(cli.Option.init("beam-size", "beam-size", "Beam search width (1 = greedy)", .int));
+    _ = try cmd.addOption(cli.Option.init("best-of", "best-of", "Number of candidates when temperature > 0 (default 1)", .int));
     _ = try cmd.addOption(cli.Option.init("temperature", "temperature", "Initial decoding temperature (default 0.0)", .float));
+    _ = try cmd.addOption(cli.Option.init("no-speech-threshold", "no-speech-threshold", "Silence probability cutoff (default 0.6)", .float));
+    _ = try cmd.addOption(cli.Option.init("compression-ratio-threshold", "compression-ratio-threshold", "Loop compression ratio threshold (default 2.4)", .float));
+    _ = try cmd.addOption(cli.Option.init("logprob-threshold", "logprob-threshold", "Avg logprob fallback cutoff (default -1.0)", .float));
     _ = try cmd.addOption(cli.Option.init("threads", "threads", "Inference worker threads (default 4)", .int).withShort('t'));
     _ = try cmd.addOption(cli.Option.init("word-timestamps", "word-timestamps", "Enable cross-attention DTW word-level timestamps", .bool));
     _ = try cmd.addOption(cli.Option.init("without-timestamps", "without-timestamps", "Disable timestamp tokens for slightly faster plain text", .bool));
@@ -893,6 +945,7 @@ pub fn main(init: std.process.Init) !u8 {
     var app = AppContext{
         .allocator = gpa,
         .io = init.io,
+        .environ_map = init.environ_map,
         .stdout = &stdout_w.interface,
         .stderr = &stderr_w.interface,
     };

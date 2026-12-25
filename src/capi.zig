@@ -23,7 +23,7 @@ pub const TranscribeOptionsC = extern struct {
     word_timestamps: u8,
     diarize: u8,
     temperature_fallback: u8,
-    _pad0: u8 = 0,
+    without_timestamps: u8 = 0,
     temperature: f32,
     threads: u32,
     language: ?[*:0]const u8 = null,
@@ -31,7 +31,9 @@ pub const TranscribeOptionsC = extern struct {
     hotwords: ?[*:0]const u8 = null,
     redact: ?[*:0]const u8 = null,
     draft_model: ?*const ModelHandle = null,
-    _reserved: [4]u64 = @splat(0),
+    speakers: u32 = 0,
+    best_of: u32 = 1,
+    _reserved: [3]u64 = @splat(0),
 };
 
 pub const WordC = extern struct {
@@ -263,9 +265,11 @@ export fn zsr_model_info_v1(model: ?*const ModelHandle, out_json: ?*[*]u8, out_l
     defer buf.deinit(a);
     buf.print(
         a,
-        "{{\"preset\":\"{s}\",\"n_vocab\":{d},\"n_mels\":{d},\"n_audio_ctx\":{d},\"n_audio_state\":{d},\"n_audio_head\":{d},\"n_audio_layer\":{d},\"n_text_ctx\":{d},\"n_text_state\":{d},\"n_text_head\":{d},\"n_text_layer\":{d}}}",
+        "{{\"preset\":\"{s}\",\"params\":{d},\"weight_bytes\":{d},\"n_vocab\":{d},\"n_mels\":{d},\"n_audio_ctx\":{d},\"n_audio_state\":{d},\"n_audio_head\":{d},\"n_audio_layer\":{d},\"n_text_ctx\":{d},\"n_text_state\":{d},\"n_text_head\":{d},\"n_text_layer\":{d}}}",
         .{
             h.model.modelPresetName(),
+            h.model.paramCount(),
+            h.model.weightBytes(),
             hp.n_vocab,
             hp.n_mels,
             hp.n_audio_ctx,
@@ -301,10 +305,13 @@ fn parseCOpts(
     const c = opts_ptr orelse return out;
     out.task = if (c.task == 1) .translate else .transcribe;
     out.beam_size = if (c.beam_size == 0) 1 else c.beam_size;
+    out.best_of = if (c.best_of == 0) 1 else c.best_of;
     out.use_vad = c.use_vad != 0;
     out.dynamic_audio_ctx = c.dynamic_audio_ctx != 0;
     out.word_timestamps = c.word_timestamps != 0;
-    out.diarize = c.diarize != 0;
+    out.without_timestamps = c.without_timestamps != 0;
+    out.diarize = (c.diarize != 0) or (c.speakers > 0);
+    out.diarize_opts = .{ .num_speakers = c.speakers };
     out.temperature_fallback = c.temperature_fallback != 0;
     out.temperature = c.temperature;
     out.n_threads = if (c.threads == 0) 4 else c.threads;

@@ -17,6 +17,8 @@ pub const OutputFormat = enum {
     txt,
     json,
     verbose_json,
+    jsonl,
+    md,
     srt,
     vtt,
     tsv,
@@ -27,6 +29,8 @@ pub const OutputFormat = enum {
         if (std.ascii.eqlIgnoreCase(name, "txt") or std.ascii.eqlIgnoreCase(name, "text")) return .txt;
         if (std.ascii.eqlIgnoreCase(name, "json")) return .json;
         if (std.ascii.eqlIgnoreCase(name, "verbose_json")) return .verbose_json;
+        if (std.ascii.eqlIgnoreCase(name, "jsonl") or std.ascii.eqlIgnoreCase(name, "ndjson")) return .jsonl;
+        if (std.ascii.eqlIgnoreCase(name, "md") or std.ascii.eqlIgnoreCase(name, "markdown")) return .md;
         if (std.ascii.eqlIgnoreCase(name, "srt")) return .srt;
         if (std.ascii.eqlIgnoreCase(name, "vtt") or std.ascii.eqlIgnoreCase(name, "webvtt")) return .vtt;
         if (std.ascii.eqlIgnoreCase(name, "tsv")) return .tsv;
@@ -35,9 +39,25 @@ pub const OutputFormat = enum {
         return null;
     }
 
+    pub fn fileExtension(self: OutputFormat) []const u8 {
+        return switch (self) {
+            .txt => "txt",
+            .json, .verbose_json => "json",
+            .jsonl => "jsonl",
+            .md => "md",
+            .srt => "srt",
+            .vtt => "vtt",
+            .tsv => "tsv",
+            .lrc => "lrc",
+            .ass => "ass",
+        };
+    }
+
     pub fn contentType(self: OutputFormat) []const u8 {
         return switch (self) {
             .json, .verbose_json => "application/json; charset=utf-8",
+            .jsonl => "application/x-ndjson; charset=utf-8",
+            .md => "text/markdown; charset=utf-8",
             .vtt => "text/vtt; charset=utf-8",
             else => "text/plain; charset=utf-8",
         };
@@ -65,12 +85,56 @@ pub fn render(allocator: std.mem.Allocator, t: Transcript, fmt: OutputFormat) ![
         .txt => renderTxt(allocator, t),
         .json => renderJson(allocator, t),
         .verbose_json => renderVerboseJson(allocator, t),
+        .jsonl => renderJsonl(allocator, t),
+        .md => renderMarkdown(allocator, t),
         .srt => renderSrt(allocator, t),
         .vtt => renderVtt(allocator, t),
         .tsv => renderTsv(allocator, t),
         .lrc => renderLrc(allocator, t),
         .ass => renderAss(allocator, t),
     };
+}
+
+pub fn renderJsonl(allocator: std.mem.Allocator, t: Transcript) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(allocator);
+    for (t.segments) |seg| {
+        try out.print(allocator, "{{\"id\":{d},\"start\":{d:.3},\"end\":{d:.3},\"text\":", .{
+            seg.id,
+            @as(f64, @floatFromInt(seg.start_ms)) / 1000.0,
+            @as(f64, @floatFromInt(seg.end_ms)) / 1000.0,
+        });
+        try appendJsonStr(allocator, &out, seg.text);
+        if (seg.speaker) |spk| {
+            try out.print(allocator, ",\"speaker\":\"SPEAKER_{d:0>2}\"", .{spk});
+        }
+        try out.print(allocator, ",\"avg_logprob\":{d:.4}}}\n", .{seg.avg_logprob});
+    }
+    return out.toOwnedSlice(allocator);
+}
+
+pub fn renderMarkdown(allocator: std.mem.Allocator, t: Transcript) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(allocator);
+    try out.print(allocator, "# Transcript\n\n- **Language**: `{s}` ({d:.1}%)\n- **Duration**: {d:.2}s\n- **RTF**: {d:.3}\n\n", .{
+        t.language,
+        t.language_prob * 100.0,
+        @as(f64, @floatFromInt(t.duration_ms)) / 1000.0,
+        t.rtf,
+    });
+    var last_spk: ?u32 = null;
+    for (t.segments) |seg| {
+        const m = seg.start_ms / 60_000;
+        const s = (seg.start_ms % 60_000) / 1000;
+        if (seg.speaker) |spk| {
+            if (last_spk == null or last_spk.? != spk) {
+                try out.print(allocator, "### SPEAKER_{d:0>2}\n\n", .{spk});
+                last_spk = spk;
+            }
+        }
+        try out.print(allocator, "- **`[{d:0>2}:{d:0>2}]`** {s}\n", .{ m, s, seg.text });
+    }
+    return out.toOwnedSlice(allocator);
 }
 
 pub fn renderTxt(allocator: std.mem.Allocator, t: Transcript) ![]u8 {
@@ -309,4 +373,36 @@ pub fn renderAss(allocator: std.mem.Allocator, t: Transcript) ![]u8 {
         try out.append(allocator, '\n');
     }
     return out.toOwnedSlice(allocator);
+}
+
+test "jsonl and markdown exporters format segments and speakers cleanly" {
+    const a = std.testing.allocator;
+    var segs = [_]transcriber.Segment{.{
+        .id = 0,
+        .start_ms = 1200,
+        .end_ms = 3400,
+        .text = try a.dupe(u8, "Hello world."),
+        .speaker = 1,
+        .avg_logprob = -0.15,
+    }};
+    defer segs[0].deinit(a);
+    const tr = Transcript{
+        .text = @constCast("Hello world."),
+        .language = @constCast("en"),
+        .language_prob = 0.99,
+        .duration_ms = 4000,
+        .processing_ms = 100,
+        .rtf = 0.025,
+        .segments = &segs,
+    };
+
+    const jl = try render(a, tr, .jsonl);
+    defer a.free(jl);
+    try std.testing.expect(std.mem.indexOf(u8, jl, "\"speaker\":\"SPEAKER_01\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, jl, "\"text\":\"Hello world.\"") != null);
+
+    const md = try render(a, tr, .md);
+    defer a.free(md);
+    try std.testing.expect(std.mem.indexOf(u8, md, "### SPEAKER_01") != null);
+    try std.testing.expect(std.mem.indexOf(u8, md, "[00:01]") != null);
 }

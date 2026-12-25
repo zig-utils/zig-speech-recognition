@@ -30,7 +30,7 @@ typedef struct zsr_transcribe_options_v1 {
     uint8_t word_timestamps;      /* 1 = cross-attention DTW word timestamps */
     uint8_t diarize;              /* 1 = acoustic speaker diarization */
     uint8_t temperature_fallback; /* 1 = Whisper temperature fallback */
-    uint8_t _pad0;
+    uint8_t without_timestamps;   /* 1 = omit timestamp tokens */
     float temperature;
     uint32_t threads;
     const char *language;         /* NULL for auto-detect, or ISO code ("en", "es", ...) */
@@ -38,7 +38,9 @@ typedef struct zsr_transcribe_options_v1 {
     const char *hotwords;         /* Comma-separated hotwords to boost */
     const char *redact;           /* Comma-separated PII categories: email,phone,ssn,card,ip */
     const zsr_model_t *draft_model; /* Optional draft model for lossless speculative decoding */
-    uint64_t _reserved[4];
+    uint32_t speakers;            /* Optional fixed speaker count (0 = auto; >0 implies diarize) */
+    uint32_t best_of;             /* Candidate samples when temperature > 0 (0 or 1 = single) */
+    uint64_t _reserved[3];
 } zsr_transcribe_options_v1;
 
 typedef struct zsr_word_v1 {
