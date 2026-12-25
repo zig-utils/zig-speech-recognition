@@ -116,7 +116,7 @@ fn handleRequest(context: *anyopaque, ctx: *http.Ctx, req: *const http.Request, 
         return;
     }
 
-    if (req.method == .GET and (std.mem.eql(u8, req.path, "/metrics") or std.mem.startsWith(u8, req.path, "/metrics?"))) {
+    if (req.method == .GET and std.mem.eql(u8, req.path, "/metrics")) {
         const reqs = state.requests_total.load(.monotonic);
         const inflight = state.in_flight.load(.monotonic);
         const ok_cnt = state.transcriptions_ok.load(.monotonic);
@@ -124,8 +124,15 @@ fn handleRequest(context: *anyopaque, ctx: *http.Ctx, req: *const http.Request, 
         const proc_ms = state.processing_ms_total.load(.monotonic);
         const mean_rtf: f64 = if (audio_ms > 0) @as(f64, @floatFromInt(proc_ms)) / @as(f64, @floatFromInt(audio_ms)) else 0.0;
 
-        const want_prom = std.mem.indexOf(u8, req.path, "prometheus") != null or
-            (if (req.header("accept")) |acc| std.mem.indexOf(u8, acc, "text/plain") != null else false);
+        var want_prom = if (req.header("accept")) |acc| std.mem.indexOf(u8, acc, "text/plain") != null else false;
+        for (req.query) |qp| {
+            if (std.ascii.eqlIgnoreCase(qp.key, "format") and
+                (std.ascii.eqlIgnoreCase(qp.value, "prometheus") or std.ascii.eqlIgnoreCase(qp.value, "prom") or std.ascii.eqlIgnoreCase(qp.value, "text")))
+            {
+                want_prom = true;
+                break;
+            }
+        }
 
         var out: std.ArrayList(u8) = .empty;
         defer out.deinit(res.gpa);
@@ -187,6 +194,19 @@ fn handleRequest(context: *anyopaque, ctx: *http.Ctx, req: *const http.Request, 
         out.appendSlice(res.gpa, "{\"object\":\"list\",\"data\":[{\"id\":") catch return;
         speech.formats.appendJsonStr(res.gpa, &out, state.opts.model_name) catch return;
         out.appendSlice(res.gpa, ",\"object\":\"model\",\"owned_by\":\"zig-speech-recognition\"}]}\n") catch return;
+        res.writeBody(out.items) catch {};
+        return;
+    }
+
+    if (req.method == .GET and std.mem.startsWith(u8, req.path, "/v1/models/")) {
+        const requested = req.path["/v1/models/".len..];
+        res.status = 200;
+        res.content_type = "application/json; charset=utf-8";
+        var out: std.ArrayList(u8) = .empty;
+        defer out.deinit(res.gpa);
+        out.appendSlice(res.gpa, "{\"id\":") catch return;
+        speech.formats.appendJsonStr(res.gpa, &out, if (requested.len > 0) requested else state.opts.model_name) catch return;
+        out.appendSlice(res.gpa, ",\"object\":\"model\",\"owned_by\":\"zig-speech-recognition\"}\n") catch return;
         res.writeBody(out.items) catch {};
         return;
     }
@@ -432,10 +452,13 @@ fn executeTranscription(
         std.ascii.eqlIgnoreCase(s, "true") or std.mem.eql(u8, s, "1")
     else
         false;
-    const no_vad = if (form.getText("no_vad")) |s|
+    const no_vad = (if (form.getText("no_vad")) |s|
         std.ascii.eqlIgnoreCase(s, "true") or std.mem.eql(u8, s, "1")
     else
-        false;
+        false) or (if (form.getText("vad_filter")) |s|
+        std.ascii.eqlIgnoreCase(s, "false") or std.mem.eql(u8, s, "0")
+    else
+        false);
 
     const mono = speech.audio.ingest.loadMono16kFromBytes(a, file_field.data, .{}) catch {
         writeJsonError(res, 400, "Failed to decode audio file (supported: wav, flac, mp3, ogg, opus, m4a, aac, webm, aiff)");

@@ -17,6 +17,8 @@ var g_c: [64 * 384]f32 = undefined;
 var g_q_vec: [384]f32 = undefined;
 var g_q8_row: [12 * 34]u8 = undefined;
 var g_q4_row: [12 * 18]u8 = undefined;
+var g_q5_row: [12 * 22]u8 = undefined;
+var g_gelu_buf: [64 * 1536]f32 = undefined;
 
 var g_attn_q: [64 * 384]f32 = undefined;
 var g_attn_k: [150 * 384]f32 = undefined;
@@ -36,6 +38,8 @@ fn initFixtures() !void {
     for (&g_q_vec) |*v| v.* = rng.float(f32) - 0.5;
     speech.tensor.quant.quantizeRowQ8_0(&g_q_vec, &g_q8_row);
     speech.tensor.quant.quantizeRowQ4_0(&g_q_vec, &g_q4_row);
+    speech.tensor.quant.quantizeRowQ5_0(&g_q_vec, &g_q5_row);
+    for (&g_gelu_buf) |*v| v.* = rng.float(f32) * 2.0 - 1.0;
     for (&g_attn_q) |*v| v.* = rng.float(f32) - 0.5;
     for (&g_attn_k) |*v| v.* = rng.float(f32) - 0.5;
     for (&g_attn_v) |*v| v.* = rng.float(f32) - 0.5;
@@ -74,6 +78,29 @@ fn benchMatvecQ4_0() void {
     g_sink += acc;
 }
 
+fn benchMatmul4x4Q8_0() void {
+    var acc: f32 = 0.0;
+    for (0..96) |_| {
+        const blk = speech.tensor.quant.matMul4x4(.q8_0, &g_q8_row, &g_q8_row, &g_q8_row, &g_q8_row, &g_q_vec, &g_q_vec, &g_q_vec, &g_q_vec, &g_q8_row, &g_q8_row, &g_q8_row, &g_q8_row);
+        acc += blk[0][0];
+    }
+    g_sink += acc;
+}
+
+fn benchMatmul4x4Q5_0() void {
+    var acc: f32 = 0.0;
+    for (0..96) |_| {
+        const blk = speech.tensor.quant.matMul4x4(.q5_0, &g_q5_row, &g_q5_row, &g_q5_row, &g_q5_row, &g_q_vec, &g_q_vec, &g_q_vec, &g_q_vec, &g_q8_row, &g_q8_row, &g_q8_row, &g_q8_row);
+        acc += blk[0][0];
+    }
+    g_sink += acc;
+}
+
+fn benchGeluSimd() void {
+    speech.tensor.ops.geluInplaceMT(&g_gelu_buf, 4);
+    g_sink += g_gelu_buf[0];
+}
+
 fn benchFlashAttention() void {
     speech.tensor.ops.flashAttentionMT(&g_attn_q, &g_attn_k, &g_attn_v, &g_attn_o, 64, 150, 6, 64, false, 0, null, 4);
     g_sink += g_attn_o[0];
@@ -95,6 +122,9 @@ pub fn main(init: std.process.Init) !void {
     try suite.add("sgemm 64x384x384", benchSgemm64x384x384);
     try suite.add("matvec q8_0 384x384", benchMatvecQ8_0);
     try suite.add("matvec q4_0 384x384", benchMatvecQ4_0);
+    try suite.add("matmul4x4 q8_0 sdot", benchMatmul4x4Q8_0);
+    try suite.add("matmul4x4 q5_0 sdot", benchMatmul4x4Q5_0);
+    try suite.add("gelu simd 98k mt", benchGeluSimd);
     try suite.add("flash-attn 64x150 h6 d64", benchFlashAttention);
     suite.setBaseline(out_path);
     try suite.run();
