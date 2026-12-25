@@ -143,6 +143,11 @@ pub fn fromPcmF32(
     const mono = try allocator.alloc(f32, n_frames);
     if (channels == 1) {
         @memcpy(mono, pcm[0..n_frames]);
+    } else if (channels == 2) {
+        var i: usize = 0;
+        while (i < n_frames) : (i += 1) {
+            mono[i] = 0.5 * (pcm[i * 2] + pcm[i * 2 + 1]);
+        }
     } else {
         const inv: f32 = 1.0 / @as(f32, @floatFromInt(channels));
         for (0..n_frames) |i| {
@@ -165,13 +170,23 @@ pub fn fromPcmF32(
 
 pub fn applyPreprocess(samples: []f32, opts: PreprocessOptions) void {
     if (samples.len == 0) return;
+    const V8 = @Vector(8, f32);
 
     if (opts.remove_dc) {
-        var mean: f64 = 0.0;
-        for (samples) |s| mean += s;
-        mean /= @as(f64, @floatFromInt(samples.len));
-        const m_f32: f32 = @floatCast(mean);
-        for (samples) |*s| s.* -= m_f32;
+        var sum_v: V8 = @splat(0.0);
+        var i: usize = 0;
+        while (i + 8 <= samples.len) : (i += 8) {
+            sum_v += @as(V8, samples[i..][0..8].*);
+        }
+        var mean: f64 = @reduce(.Add, sum_v);
+        while (i < samples.len) : (i += 1) mean += samples[i];
+        const m_f32: f32 = @floatCast(mean / @as(f64, @floatFromInt(samples.len)));
+        const mv: V8 = @splat(m_f32);
+        i = 0;
+        while (i + 8 <= samples.len) : (i += 8) {
+            samples[i..][0..8].* = @as(V8, samples[i..][0..8].*) - mv;
+        }
+        while (i < samples.len) : (i += 1) samples[i] -= m_f32;
     }
 
     if (opts.highpass_80hz) {
@@ -189,20 +204,44 @@ pub fn applyPreprocess(samples: []f32, opts: PreprocessOptions) void {
     }
 
     if (opts.normalize_rms) {
-        var sq: f64 = 0.0;
-        for (samples) |s| sq += @as(f64, s) * @as(f64, s);
+        var sq_v: V8 = @splat(0.0);
+        var i: usize = 0;
+        while (i + 8 <= samples.len) : (i += 8) {
+            const sv: V8 = samples[i..][0..8].*;
+            sq_v = @mulAdd(V8, sv, sv, sq_v);
+        }
+        var sq: f64 = @reduce(.Add, sq_v);
+        while (i < samples.len) : (i += 1) sq += @as(f64, samples[i]) * @as(f64, samples[i]);
         const rms: f32 = @floatCast(@sqrt(sq / @as(f64, @floatFromInt(samples.len))));
         if (rms > 1e-4) {
-            // Target -20 dBFS (0.10 RMS), capped at 10x (+20 dB) gain with soft-clipping guard
+            // Target -20 dBFS (0.10 RMS), capped at 10x (+20 dB) gain with SIMD soft-clipping guard
             const gain = @min(@as(f32, 10.0), 0.10 / rms);
-            for (samples) |*s| s.* = std.math.clamp(s.* * gain, -0.98, 0.98);
+            const gv: V8 = @splat(gain);
+            const lo_v: V8 = @splat(-0.98);
+            const hi_v: V8 = @splat(0.98);
+            i = 0;
+            while (i + 8 <= samples.len) : (i += 8) {
+                const scaled = @as(V8, samples[i..][0..8].*) * gv;
+                samples[i..][0..8].* = @min(hi_v, @max(lo_v, scaled));
+            }
+            while (i < samples.len) : (i += 1) samples[i] = std.math.clamp(samples[i] * gain, -0.98, 0.98);
         }
     } else if (opts.normalize_peak) {
-        var peak: f32 = 0.0;
-        for (samples) |s| peak = @max(peak, @abs(s));
+        var pk_v: V8 = @splat(0.0);
+        var i: usize = 0;
+        while (i + 8 <= samples.len) : (i += 8) {
+            pk_v = @max(pk_v, @abs(@as(V8, samples[i..][0..8].*)));
+        }
+        var peak: f32 = @reduce(.Max, pk_v);
+        while (i < samples.len) : (i += 1) peak = @max(peak, @abs(samples[i]));
         if (peak > 1e-4) {
             const gain = 0.95 / peak;
-            for (samples) |*s| s.* *= gain;
+            const gv: V8 = @splat(gain);
+            i = 0;
+            while (i + 8 <= samples.len) : (i += 8) {
+                samples[i..][0..8].* = @as(V8, samples[i..][0..8].*) * gv;
+            }
+            while (i < samples.len) : (i += 1) samples[i] *= gain;
         }
     }
 }

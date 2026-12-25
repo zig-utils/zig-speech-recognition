@@ -26,6 +26,8 @@ pub const SileroVad = struct {
     // Final 1x1 Conv / Linear head (128 -> 1)
     head_w: []f32,
     head_b: f32,
+    // Precomputed 256-pt periodic Hann window (eliminates 1,024 @cos() calls per 32ms chunk!)
+    hann256: [256]f32,
 
     pub const State = struct {
         h: [128]f32 = @splat(0.0),
@@ -96,6 +98,9 @@ pub const SileroVad = struct {
         const hb = try loadF32(allocator, &parsed, bytes, "decoder.decoder.2.bias");
         defer allocator.free(hb);
         self.head_b = if (hb.len > 0) hb[0] else 0.0;
+        for (0..256) |i| {
+            self.hann256[i] = @floatCast(0.5 * (1.0 - @cos(2.0 * math.pi * @as(f64, @floatFromInt(i)) / 256.0)));
+        }
         return self;
     }
 
@@ -113,14 +118,19 @@ pub const SileroVad = struct {
 
     /// Evaluate speech probability `p in [0, 1]` on one 512-sample (32 ms at 16 kHz) chunk.
     pub fn step512(self: *const SileroVad, allocator: std.mem.Allocator, chunk512: *const [512]f32, state: *State) !f32 {
+        var fft256 = try audio.FFT.init(allocator, 256);
+        defer fft256.deinit();
+        return self.step512WithFft(chunk512, state, &fft256);
+    }
+
+    /// Zero-allocation SIMD Silero VAD v5 inference step using a caller-owned reusable 256-pt FFT.
+    pub fn step512WithFft(self: *const SileroVad, chunk512: *const [512]f32, state: *State, fft256: *audio.FFT) f32 {
+        const V4 = @Vector(4, f32);
         // 1. Prepend 64-sample context -> 576 samples, compute 4 STFT frames (256-pt FFT, hop 128)
         var win_in: [576]f32 = undefined;
         @memcpy(win_in[0..64], &state.context);
         @memcpy(win_in[64..576], chunk512);
         @memcpy(&state.context, chunk512[512 - 64 .. 512]);
-
-        var fft256 = try audio.FFT.init(allocator, 256);
-        defer fft256.deinit();
 
         // Magnitude spectrum [129, 4]
         var stft_mag: [129 * 4]f32 = undefined;
@@ -128,10 +138,19 @@ pub const SileroVad = struct {
         var im: [256]f32 = undefined;
         for (0..4) |t| {
             const off = t * 128;
-            for (0..256) |i| {
-                const w: f32 = @floatCast(0.5 * (1.0 - @cos(2.0 * math.pi * @as(f64, @floatFromInt(i)) / 256.0)));
-                re[i] = (if (off + i < 576) win_in[off + i] else 0.0) * w;
-                im[i] = 0.0;
+            if (off + 256 <= 576) {
+                var i: usize = 0;
+                while (i < 256) : (i += 4) {
+                    const sv: V4 = win_in[off + i ..][0..4].*;
+                    const hv: V4 = self.hann256[i..][0..4].*;
+                    re[i..][0..4].* = sv * hv;
+                    im[i..][0..4].* = @splat(0.0);
+                }
+            } else {
+                for (0..256) |i| {
+                    re[i] = (if (off + i < 576) win_in[off + i] else 0.0) * self.hann256[i];
+                    im[i] = 0.0;
+                }
             }
             fft256.forward(&re, &im);
             for (0..129) |k| {
@@ -152,18 +171,22 @@ pub const SileroVad = struct {
             const next_t = (cur_t + 2 * pad - ksz) / stride + 1;
             const src = if (l % 2 == 0) &buf_a else &buf_b;
             const dst = if (l % 2 == 0) &buf_b else &buf_a;
+            const w_l = self.conv_w[l];
+            const b_l = self.conv_b[l];
 
             for (0..out_c) |oc| {
+                const w_oc = w_l[oc * in_c * ksz ..];
                 for (0..next_t) |t| {
-                    var acc: f32 = self.conv_b[l][oc];
+                    var acc: f32 = b_l[oc];
                     const base_t: isize = @as(isize, @intCast(t * stride)) - @as(isize, @intCast(pad));
+                    const k_start: usize = if (base_t < 0) @intCast(-base_t) else 0;
+                    const k_end: usize = @min(ksz, @as(usize, @intCast(@max(@as(isize, 0), @as(isize, @intCast(cur_t)) - base_t))));
                     for (0..in_c) |ic| {
-                        for (0..ksz) |ki| {
-                            const pos = base_t + @as(isize, @intCast(ki));
-                            if (pos >= 0 and pos < @as(isize, @intCast(cur_t))) {
-                                const w_idx = (oc * in_c + ic) * ksz + ki;
-                                acc += self.conv_w[l][w_idx] * src[ic * cur_t + @as(usize, @intCast(pos))];
-                            }
+                        const w_ic = w_oc[ic * ksz ..];
+                        const s_ic = src[ic * cur_t ..];
+                        for (k_start..k_end) |ki| {
+                            const pos: usize = @intCast(base_t + @as(isize, @intCast(ki)));
+                            acc += w_ic[ki] * s_ic[pos];
                         }
                     }
                     dst[oc * next_t + t] = @max(0.0, acc);
@@ -173,16 +196,20 @@ pub const SileroVad = struct {
         }
         const feat = &buf_a; // after 4 layers (0->b, 1->a, 2->b, 3->a), feat[0..128] is in buf_a!
 
-        // 3. LSTMCell (128 -> 128)
+        // 3. SIMD LSTMCell (128 -> 128)
         var gates: [512]f32 = undefined;
         for (0..512) |g| {
-            var acc = self.lstm_b_ih[g] + self.lstm_b_hh[g];
             const ih_row = self.lstm_w_ih[g * 128 .. (g + 1) * 128];
             const hh_row = self.lstm_w_hh[g * 128 .. (g + 1) * 128];
-            for (0..128) |j| {
-                acc += ih_row[j] * feat[j] + hh_row[j] * state.h[j];
+            var acc_v: V4 = @splat(0.0);
+            var j: usize = 0;
+            while (j < 128) : (j += 4) {
+                const fv: V4 = feat[j..][0..4].*;
+                const hv: V4 = state.h[j..][0..4].*;
+                acc_v = @mulAdd(V4, ih_row[j..][0..4].*, fv, acc_v);
+                acc_v = @mulAdd(V4, hh_row[j..][0..4].*, hv, acc_v);
             }
-            gates[g] = acc;
+            gates[g] = self.lstm_b_ih[g] + self.lstm_b_hh[g] + @reduce(.Add, acc_v);
         }
         for (0..128) |j| {
             const ig = 1.0 / (1.0 + @exp(-gates[j]));
@@ -193,13 +220,20 @@ pub const SileroVad = struct {
             state.h[j] = og * math.tanh(state.c[j]);
         }
 
-        // 4. ReLU + Linear head + sigmoid
-        var logit = self.head_b;
-        for (0..128) |j| logit += self.head_w[j] * @max(0.0, state.h[j]);
+        // 4. SIMD ReLU + Linear head + sigmoid
+        const zero_v: V4 = @splat(0.0);
+        var l_v: V4 = @splat(0.0);
+        var j: usize = 0;
+        while (j < 128) : (j += 4) {
+            const hv = @max(zero_v, @as(V4, state.h[j..][0..4].*));
+            l_v = @mulAdd(V4, self.head_w[j..][0..4].*, hv, l_v);
+        }
+        const logit = self.head_b + @reduce(.Add, l_v);
         return 1.0 / (1.0 + @exp(-logit));
     }
 
-    /// Detect speech spans across a 16 kHz mono buffer using Silero VAD v5.
+    /// Detect speech spans across a 16 kHz mono buffer using Silero VAD v5 with reusable FFT,
+    /// adjacent-span merging (`merge_gap_ms`), and lowest-probability splitting (> `max_chunk_ms`)!
     pub fn detectSpeechSpans(
         self: *const SileroVad,
         allocator: std.mem.Allocator,
@@ -207,11 +241,19 @@ pub const SileroVad = struct {
         threshold: f32,
         opts: vad.VadOptions,
     ) ![]vad.SpeechSpan {
-        var state = State{};
-        var spans: std.ArrayList(vad.SpeechSpan) = .empty;
-        errdefer spans.deinit(allocator);
-
         const n_chunks = pcm_16k.len / 512;
+        if (n_chunks == 0) return allocator.alloc(vad.SpeechSpan, 0);
+
+        var fft256 = try audio.FFT.init(allocator, 256);
+        defer fft256.deinit();
+
+        const probs = try allocator.alloc(f32, n_chunks);
+        defer allocator.free(probs);
+
+        var state = State{};
+        var raw_spans: std.ArrayList(vad.SpeechSpan) = .empty;
+        defer raw_spans.deinit(allocator);
+
         const pad_samples: usize = (@as(usize, opts.speech_pad_ms) * 16_000) / 1000;
         const min_silence_chunks: usize = @max(1, (@as(usize, opts.min_silence_ms) * 16) / 512);
         const min_speech_chunks: usize = @max(1, (@as(usize, opts.min_speech_ms) * 16) / 512);
@@ -221,7 +263,8 @@ pub const SileroVad = struct {
         var silence_c: usize = 0;
 
         for (0..n_chunks) |ci| {
-            const prob = try self.step512(allocator, pcm_16k[ci * 512 ..][0..512], &state);
+            const prob = self.step512WithFft(pcm_16k[ci * 512 ..][0..512], &state, &fft256);
+            probs[ci] = prob;
             if (prob >= threshold) {
                 if (!in_speech) {
                     in_speech = true;
@@ -235,7 +278,7 @@ pub const SileroVad = struct {
                     if (end_c - start_c >= min_speech_chunks) {
                         const s = if (start_c * 512 > pad_samples) start_c * 512 - pad_samples else 0;
                         const e = @min(pcm_16k.len, end_c * 512 + pad_samples);
-                        try spans.append(allocator, .{ .start_sample = s, .end_sample = e });
+                        try raw_spans.append(allocator, .{ .start_sample = s, .end_sample = e });
                     }
                     in_speech = false;
                     silence_c = 0;
@@ -247,9 +290,48 @@ pub const SileroVad = struct {
             if (end_c > start_c and end_c - start_c >= min_speech_chunks) {
                 const s = if (start_c * 512 > pad_samples) start_c * 512 - pad_samples else 0;
                 const e = @min(pcm_16k.len, end_c * 512 + pad_samples);
-                try spans.append(allocator, .{ .start_sample = s, .end_sample = e });
+                try raw_spans.append(allocator, .{ .start_sample = s, .end_sample = e });
             }
         }
-        return spans.toOwnedSlice(allocator);
+
+        // Merge nearby spans and split any span > max_chunk_ms at its lowest speech probability!
+        var final_spans: std.ArrayList(vad.SpeechSpan) = .empty;
+        errdefer final_spans.deinit(allocator);
+        const merge_gap_samples: usize = (@as(usize, opts.merge_gap_ms) * 16_000) / 1000;
+        const max_chunk_samples: usize = (@as(usize, opts.max_chunk_ms) * 16_000) / 1000;
+
+        for (raw_spans.items) |span| {
+            if (final_spans.items.len > 0) {
+                const prev = &final_spans.items[final_spans.items.len - 1];
+                const gap = if (span.start_sample > prev.end_sample) span.start_sample - prev.end_sample else 0;
+                if (gap <= merge_gap_samples and (span.end_sample - prev.start_sample) <= max_chunk_samples) {
+                    prev.end_sample = @max(prev.end_sample, span.end_sample);
+                    continue;
+                }
+            }
+            var cur_start = span.start_sample;
+            while (span.end_sample - cur_start > max_chunk_samples) {
+                const search_lo = cur_start + (max_chunk_samples * 60) / 100;
+                const search_hi = cur_start + (max_chunk_samples * 95) / 100;
+                const c_lo = @min(n_chunks - 1, search_lo / 512);
+                const c_hi = @min(n_chunks - 1, search_hi / 512);
+                var best_c = c_hi;
+                var best_p: f32 = math.inf(f32);
+                for (c_lo..c_hi + 1) |ci| {
+                    if (probs[ci] < best_p) {
+                        best_p = probs[ci];
+                        best_c = ci;
+                    }
+                }
+                const split_at = @min(span.end_sample, best_c * 512);
+                if (split_at <= cur_start) break;
+                try final_spans.append(allocator, .{ .start_sample = cur_start, .end_sample = split_at });
+                cur_start = split_at;
+            }
+            if (span.end_sample > cur_start) {
+                try final_spans.append(allocator, .{ .start_sample = cur_start, .end_sample = span.end_sample });
+            }
+        }
+        return final_spans.toOwnedSlice(allocator);
     }
 };
