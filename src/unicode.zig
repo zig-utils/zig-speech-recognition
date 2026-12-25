@@ -33,26 +33,34 @@ pub fn isWhitespace(cp: u21) bool {
     return cp == ' ' or cp == '\t' or cp == '\n' or cp == '\r' or cp == 0x00A0 or cp == 0x3000;
 }
 
-/// Lowercase Latin-1 & ASCII codepoint for case-insensitive WER/text normalization.
+/// Lowercase ASCII, Latin-1, and Cyrillic codepoints for case-insensitive WER/text normalization.
 pub fn toLowerBasic(cp: u21) u21 {
     if (cp >= 'A' and cp <= 'Z') return cp + 32;
     if (cp >= 0x00C0 and cp <= 0x00D6) return cp + 32;
     if (cp >= 0x00D8 and cp <= 0x00DE) return cp + 32;
+    if (cp >= 0x0410 and cp <= 0x042F) return cp + 32; // Cyrillic А..Я -> а..я
+    if (cp == 0x0401) return 0x0451; // Cyrillic Ё -> ё
     return cp;
 }
 
-/// Strip common combining diacritical marks (U+0300..U+036F) and fold common accented Latin chars.
+/// Strip common combining diacritical marks (U+0300..U+036F) and fold accented Latin-1 / Extended-A chars.
 pub fn stripDiacritic(cp: u21) ?u21 {
     if (cp >= 0x0300 and cp <= 0x036F) return null;
     return switch (cp) {
-        0x00E0...0x00E5 => 'a',
-        0x00E7 => 'c',
-        0x00E8...0x00EB => 'e',
-        0x00EC...0x00EF => 'i',
-        0x00F1 => 'n',
-        0x00F2...0x00F6, 0x00F8 => 'o',
-        0x00F9...0x00FC => 'u',
-        0x00FD, 0x00FF => 'y',
+        0x00E0...0x00E5, 0x0101, 0x0103, 0x0105 => 'a',
+        0x00E7, 0x0107, 0x0109, 0x010B, 0x010D => 'c',
+        0x010F, 0x0111 => 'd',
+        0x00E8...0x00EB, 0x0113, 0x0115, 0x0117, 0x0119, 0x011B => 'e',
+        0x00EC...0x00EF, 0x0129, 0x012B, 0x012D, 0x012F => 'i',
+        0x013A, 0x013C, 0x013E, 0x0142 => 'l',
+        0x00F1, 0x0144, 0x0146, 0x0148 => 'n',
+        0x00F2...0x00F6, 0x00F8, 0x014D, 0x014F, 0x0151 => 'o',
+        0x0155, 0x0157, 0x0159 => 'r',
+        0x015B, 0x015D, 0x015F, 0x0161 => 's',
+        0x0163, 0x0165 => 't',
+        0x00F9...0x00FC, 0x0169, 0x016B, 0x016D, 0x016F, 0x0171, 0x0173 => 'u',
+        0x00FD, 0x00FF, 0x0177 => 'y',
+        0x017A, 0x017C, 0x017E => 'z',
         else => cp,
     };
 }
@@ -105,4 +113,9 @@ test "unicode classification and normalization" {
     const norm = try normalizeLowerSpace(a, "  Hello,   WORLD!  ");
     defer a.free(norm);
     try std.testing.expectEqualStrings("hello, world!", norm);
+
+    // Cyrillic case folding & Latin Extended-A diacritic folding
+    try std.testing.expectEqual(@as(u21, 0x043F), toLowerBasic(0x041F)); // П -> п
+    try std.testing.expectEqual(@as(u21, 'l'), stripDiacritic(0x0142).?); // ł -> l
+    try std.testing.expectEqual(@as(u21, 's'), stripDiacritic(0x0161).?); // š -> s
 }

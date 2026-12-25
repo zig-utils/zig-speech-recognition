@@ -427,15 +427,28 @@ fn isKnownSilenceHallucination(raw: []const u8) bool {
         "Subtitles by the Amara.org community",
         "Bye.",
         "...",
-        "MBC 뉴스",
+        "Gracias por ver el video.",
+        "Muchas gracias por ver el video.",
+        "Merci d'avoir regardé cette vidéo.",
+        "Vielen Dank fürs Zuschauen.",
+        "Grazie per la visione.",
+        "Obrigado por assistir.",
+        "谢谢观看",
+        "感谢观看",
         "ご視聴ありがとうございました",
+        "ありがとうございました。",
+        "MBC 뉴스",
+        "시청해주셔서 감사합니다",
+        "시청해 주셔서 감사합니다.",
     };
     for (phrases) |p| {
         if (std.ascii.eqlIgnoreCase(t, p)) return true;
     }
     if (std.mem.startsWith(u8, t, "Subtitles by ") or
         std.mem.startsWith(u8, t, "Untertitel ") or
-        std.mem.startsWith(u8, t, "Sous-titres "))
+        std.mem.startsWith(u8, t, "Sous-titres ") or
+        std.mem.startsWith(u8, t, "Subtítulos ") or
+        std.mem.startsWith(u8, t, "Sottotitoli "))
     {
         return true;
     }

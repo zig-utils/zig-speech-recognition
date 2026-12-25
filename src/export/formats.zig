@@ -91,6 +91,8 @@ pub fn appendJsonStr(a: std.mem.Allocator, out: *std.ArrayList(u8), s: []const u
 pub const RenderOptions = struct {
     /// Maximum characters per wrapped caption line in SRT/VTT (0 = no wrap; default 42 broadcast).
     max_line_width: usize = 42,
+    /// Optional max words per timed SRT/VTT cue when word timestamps are available (0 = segment-level cues).
+    max_words_per_cue: usize = 0,
 };
 
 pub fn render(allocator: std.mem.Allocator, t: Transcript, fmt: OutputFormat) ![]u8 {
@@ -105,8 +107,8 @@ pub fn renderWithOptions(allocator: std.mem.Allocator, t: Transcript, fmt: Outpu
         .jsonl => renderJsonl(allocator, t),
         .md => renderMarkdown(allocator, t),
         .html => renderHtml(allocator, t),
-        .srt => renderSrtWithWidth(allocator, t, opts.max_line_width),
-        .vtt => renderVttWithWidth(allocator, t, opts.max_line_width),
+        .srt => renderSrtWithOptions(allocator, t, opts),
+        .vtt => renderVttWithOptions(allocator, t, opts),
         .tsv => renderTsv(allocator, t),
         .csv => renderCsv(allocator, t),
         .lrc => renderLrc(allocator, t),
@@ -251,7 +253,22 @@ pub fn renderJsonl(allocator: std.mem.Allocator, t: Transcript) ![]u8 {
         if (seg.speaker) |spk| {
             try out.print(allocator, ",\"speaker\":\"SPEAKER_{d:0>2}\"", .{spk});
         }
-        try out.print(allocator, ",\"avg_logprob\":{d:.4}}}\n", .{seg.avg_logprob});
+        try out.print(allocator, ",\"avg_logprob\":{d:.4}", .{seg.avg_logprob});
+        if (seg.words.len > 0) {
+            try out.appendSlice(allocator, ",\"words\":[");
+            for (seg.words, 0..) |w, wi| {
+                if (wi > 0) try out.append(allocator, ',');
+                try out.appendSlice(allocator, "{\"word\":");
+                try appendJsonStr(allocator, &out, w.text);
+                try out.print(allocator, ",\"start\":{d:.3},\"end\":{d:.3},\"probability\":{d:.4}}}", .{
+                    @as(f64, @floatFromInt(w.start_ms)) / 1000.0,
+                    @as(f64, @floatFromInt(w.end_ms)) / 1000.0,
+                    w.probability,
+                });
+            }
+            try out.append(allocator, ']');
+        }
+        try out.appendSlice(allocator, "}\n");
     }
     return out.toOwnedSlice(allocator);
 }
@@ -411,52 +428,113 @@ fn appendWrappedCaption(a: std.mem.Allocator, out: *std.ArrayList(u8), text: []c
 }
 
 pub fn renderSrt(allocator: std.mem.Allocator, t: Transcript) ![]u8 {
-    return renderSrtWithWidth(allocator, t, 42);
+    return renderSrtWithOptions(allocator, t, .{});
 }
 
 pub fn renderSrtWithWidth(allocator: std.mem.Allocator, t: Transcript, max_line_width: usize) ![]u8 {
+    return renderSrtWithOptions(allocator, t, .{ .max_line_width = max_line_width });
+}
+
+pub fn renderSrtWithOptions(allocator: std.mem.Allocator, t: Transcript, opts: RenderOptions) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(allocator);
     var sbuf: [24]u8 = undefined;
     var ebuf: [24]u8 = undefined;
+    var cue_idx: usize = 1;
+    var joined: std.ArrayList(u8) = .empty;
+    defer joined.deinit(allocator);
 
-    for (t.segments, 0..) |seg, i| {
+    for (t.segments) |seg| {
+        if (opts.max_words_per_cue > 0 and seg.words.len > opts.max_words_per_cue) {
+            var wi: usize = 0;
+            while (wi < seg.words.len) : (wi += opts.max_words_per_cue) {
+                const w_end = @min(seg.words.len, wi + opts.max_words_per_cue);
+                const slice = seg.words[wi..w_end];
+                joined.clearRetainingCapacity();
+                for (slice, 0..) |w, k| {
+                    if (k > 0) try joined.append(allocator, ' ');
+                    try joined.appendSlice(allocator, w.text);
+                }
+                try out.print(allocator, "{d}\n{s} --> {s}\n", .{
+                    cue_idx,
+                    formatTimestamp(&sbuf, slice[0].start_ms, ','),
+                    formatTimestamp(&ebuf, slice[slice.len - 1].end_ms, ','),
+                });
+                cue_idx += 1;
+                if (seg.speaker) |spk| try out.print(allocator, "[SPEAKER_{d:0>2}] ", .{spk});
+                try appendWrappedCaption(allocator, &out, joined.items, opts.max_line_width);
+                try out.appendSlice(allocator, "\n\n");
+            }
+            continue;
+        }
         try out.print(allocator, "{d}\n{s} --> {s}\n", .{
-            i + 1,
+            cue_idx,
             formatTimestamp(&sbuf, seg.start_ms, ','),
             formatTimestamp(&ebuf, seg.end_ms, ','),
         });
+        cue_idx += 1;
         if (seg.speaker) |spk| {
             try out.print(allocator, "[SPEAKER_{d:0>2}] ", .{spk});
         }
-        try appendWrappedCaption(allocator, &out, seg.text, max_line_width);
+        try appendWrappedCaption(allocator, &out, seg.text, opts.max_line_width);
         try out.appendSlice(allocator, "\n\n");
     }
     return out.toOwnedSlice(allocator);
 }
 
 pub fn renderVtt(allocator: std.mem.Allocator, t: Transcript) ![]u8 {
-    return renderVttWithWidth(allocator, t, 42);
+    return renderVttWithOptions(allocator, t, .{});
 }
 
 pub fn renderVttWithWidth(allocator: std.mem.Allocator, t: Transcript, max_line_width: usize) ![]u8 {
+    return renderVttWithOptions(allocator, t, .{ .max_line_width = max_line_width });
+}
+
+pub fn renderVttWithOptions(allocator: std.mem.Allocator, t: Transcript, opts: RenderOptions) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(allocator);
     var sbuf: [24]u8 = undefined;
     var ebuf: [24]u8 = undefined;
+    var joined: std.ArrayList(u8) = .empty;
+    defer joined.deinit(allocator);
 
     try out.appendSlice(allocator, "WEBVTT\n\n");
     for (t.segments) |seg| {
+        if (opts.max_words_per_cue > 0 and seg.words.len > opts.max_words_per_cue) {
+            var wi: usize = 0;
+            while (wi < seg.words.len) : (wi += opts.max_words_per_cue) {
+                const w_end = @min(seg.words.len, wi + opts.max_words_per_cue);
+                const slice = seg.words[wi..w_end];
+                joined.clearRetainingCapacity();
+                for (slice, 0..) |w, k| {
+                    if (k > 0) try joined.append(allocator, ' ');
+                    try joined.appendSlice(allocator, w.text);
+                }
+                try out.print(allocator, "{s} --> {s}\n", .{
+                    formatTimestamp(&sbuf, slice[0].start_ms, '.'),
+                    formatTimestamp(&ebuf, slice[slice.len - 1].end_ms, '.'),
+                });
+                if (seg.speaker) |spk| {
+                    try out.print(allocator, "<v SPEAKER_{d:0>2}>", .{spk});
+                    try appendWrappedCaption(allocator, &out, joined.items, opts.max_line_width);
+                    try out.appendSlice(allocator, "</v>\n\n");
+                } else {
+                    try appendWrappedCaption(allocator, &out, joined.items, opts.max_line_width);
+                    try out.appendSlice(allocator, "\n\n");
+                }
+            }
+            continue;
+        }
         try out.print(allocator, "{s} --> {s}\n", .{
             formatTimestamp(&sbuf, seg.start_ms, '.'),
             formatTimestamp(&ebuf, seg.end_ms, '.'),
         });
         if (seg.speaker) |spk| {
             try out.print(allocator, "<v SPEAKER_{d:0>2}>", .{spk});
-            try appendWrappedCaption(allocator, &out, seg.text, max_line_width);
+            try appendWrappedCaption(allocator, &out, seg.text, opts.max_line_width);
             try out.appendSlice(allocator, "</v>\n\n");
         } else {
-            try appendWrappedCaption(allocator, &out, seg.text, max_line_width);
+            try appendWrappedCaption(allocator, &out, seg.text, opts.max_line_width);
             try out.appendSlice(allocator, "\n\n");
         }
     }
