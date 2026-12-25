@@ -113,38 +113,49 @@ fn loadFromBytesInternal(allocator: std.mem.Allocator, bytes: []const u8, borrow
         mel_filters[i] = @bitCast(bits);
     }
 
-    // Embedded BPE vocabulary
+    // Embedded BPE vocabulary: single-slab contiguous allocation (1 malloc/free instead of 51,865!)
     const n_tok_i = try r.readI32();
     if (n_tok_i < 0 or n_tok_i > 200_000) return error.InvalidModel;
     const n_tok_file: usize = @intCast(n_tok_i);
     const total_vocab: usize = @max(n_tok_file, @as(usize, hparams.n_vocab));
-    const raw_tokens = try allocator.alloc([]u8, total_vocab);
-    var filled_toks: usize = 0;
-    errdefer {
-        for (raw_tokens[0..filled_toks]) |t| allocator.free(t);
-        allocator.free(raw_tokens);
+
+    // Pre-scan exact total string byte length in one linear pass
+    var scan_r = r;
+    var slab_bytes: usize = (total_vocab - n_tok_file) * 24;
+    for (0..n_tok_file) |_| {
+        const tlen = try scan_r.readU32();
+        if (tlen > 4096) return error.InvalidModel;
+        _ = try scan_r.readSlice(tlen);
+        slab_bytes += tlen;
     }
+
+    const token_slab = try allocator.alloc(u8, @max(slab_bytes, 1));
+    errdefer allocator.free(token_slab);
+    const raw_tokens = try allocator.alloc([]u8, total_vocab);
+    errdefer allocator.free(raw_tokens);
+
+    var slab_pos: usize = 0;
     for (0..n_tok_file) |i| {
         const tlen = try r.readU32();
-        if (tlen > 4096) return error.InvalidModel;
         const tslice = try r.readSlice(tlen);
-        raw_tokens[i] = try allocator.dupe(u8, tslice);
-        filled_toks += 1;
+        const dst = token_slab[slab_pos .. slab_pos + tlen];
+        @memcpy(dst, tslice);
+        raw_tokens[i] = dst;
+        slab_pos += tlen;
     }
-    // Synthesize labels for trailing special/timestamp tokens if omitted in file table
+    // Synthesize labels for trailing special/timestamp tokens directly into the slab
     const sp = tok_mod.SpecialTokens.fromVocabSize(hparams.n_vocab);
     for (n_tok_file..total_vocab) |i| {
         const id: u32 = @intCast(i);
-        if (id >= sp.timestamp_begin) {
+        const formatted = if (id >= sp.timestamp_begin) blk: {
             const ms = sp.timestampMs(id);
-            raw_tokens[i] = try std.fmt.allocPrint(allocator, "<|{d}.{d:0>2}|>", .{ ms / 1000, (ms % 1000) / 10 });
-        } else {
-            raw_tokens[i] = try std.fmt.allocPrint(allocator, "<|special_{d}|>", .{id});
-        }
-        filled_toks += 1;
+            break :blk std.fmt.bufPrint(token_slab[slab_pos..], "<|{d}.{d:0>2}|>", .{ ms / 1000, (ms % 1000) / 10 }) catch "";
+        } else std.fmt.bufPrint(token_slab[slab_pos..], "<|special_{d}|>", .{id}) catch "";
+        raw_tokens[i] = token_slab[slab_pos .. slab_pos + formatted.len];
+        slab_pos += formatted.len;
     }
 
-    const tokenizer = try tok_mod.Tokenizer.initFromTokens(allocator, raw_tokens, hparams.n_vocab);
+    const tokenizer = try tok_mod.Tokenizer.initFromSlab(allocator, raw_tokens, token_slab, hparams.n_vocab);
     errdefer {
         var tk = tokenizer;
         tk.deinit(allocator);

@@ -479,7 +479,22 @@ fn decodeOnce(
         if (hasRepetitionLoop(tokens.items)) break;
         if (self_kv.len + 1 >= h.n_text_ctx) break;
 
-        try engine.decodeTokensWithWorkspace(allocator, &ws, model, &.{picked.id}, cross_kv, &self_kv, logits, false, null, opts.n_threads);
+        // Prune suppressed rows of the 51,865-row vocab head before computing `d_te`:
+        // - `without_timestamps` or double-timestamp -> skip 1,501 timestamp rows
+        // - closing timestamp after text -> skip ALL 50,256 text rows (32x faster segment boundary!)
+        var v_start: usize = 0;
+        var v_end: usize = h.n_vocab;
+        if (opts.without_timestamps) {
+            v_end = @min(@as(usize, sp.timestamp_begin), h.n_vocab);
+        } else if (tokens.items.len >= 1 and sp.isTimestamp(tokens.items[tokens.items.len - 1])) {
+            const penult_ts = tokens.items.len < 2 or sp.isTimestamp(tokens.items[tokens.items.len - 2]);
+            if (penult_ts) {
+                v_end = @min(@as(usize, sp.timestamp_begin), h.n_vocab);
+            } else {
+                v_start = @min(@as(usize, sp.eot), h.n_vocab);
+            }
+        }
+        try engine.decodeTokensRangeWithWorkspace(allocator, &ws, model, &.{picked.id}, cross_kv, &self_kv, logits, false, v_start, v_end, null, opts.n_threads);
     }
 
     const text = try model.tokenizer.decode(allocator, tokens.items);

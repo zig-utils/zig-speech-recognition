@@ -125,27 +125,20 @@ pub const MoonshineModel = struct {
         try ops.conv1d(allocator, pcm_16k, 1, pcm_16k.len, &self.conv1_w, null, 127, 64, 0, c1, n_threads);
         for (c1) |*v| v.* = std.math.tanh(v.*);
 
-        // Stage 2: Conv1d(d -> 2*d or d, k=7, s=3) + GELU
+        // Stage 2: Conv1d(d -> 2*d or d, k=7, s=3) + multi-threaded GELU
         const c2_ch = self.conv2_w.rows;
         const t2 = (t1 - 7) / 3 + 1;
         const c2 = try allocator.alloc(f32, c2_ch * t2);
         defer allocator.free(c2);
         try ops.conv1d(allocator, c1, d, t1, &self.conv2_w, null, 7, 3, 0, c2, n_threads);
-        ops.geluInplace(c2);
+        ops.geluInplaceMT(c2, n_threads);
 
-        // Stage 3: Conv1d(c2_ch -> d, k=3, s=2) + GELU
+        // Stage 3: Conv1d directly in sequence-first `[t_enc, d]` layout + multi-threaded GELU (zero transpose!)
         const t_enc = (t2 - 3) / 2 + 1;
-        const c3 = try allocator.alloc(f32, d * t_enc);
-        defer allocator.free(c3);
-        try ops.conv1d(allocator, c2, c2_ch, t2, &self.conv3_w, null, 3, 2, 0, c3, n_threads);
-        ops.geluInplace(c3);
-
-        // Transpose [d, t_enc] -> [t_enc, d]
         const x = try allocator.alloc(f32, t_enc * d);
         errdefer allocator.free(x);
-        for (0..t_enc) |t| {
-            for (0..d) |c| x[t * d + c] = c3[c * t_enc + t];
-        }
+        try ops.conv1dSeqFirst(allocator, c2, c2_ch, t2, &self.conv3_w, null, 3, 2, 0, x, n_threads);
+        ops.geluInplaceMT(x, n_threads);
 
         const norm = try allocator.alloc(f32, t_enc * d);
         defer allocator.free(norm);
@@ -163,23 +156,32 @@ pub const MoonshineModel = struct {
         defer allocator.free(gate);
         const up = try allocator.alloc(f32, t_enc * self.cfg.ff_dim);
         defer allocator.free(up);
+        const max_q_k = @max(d, self.cfg.ff_dim);
+        const q8_scratch = try allocator.alloc(u8, t_enc * ((max_q_k + 31) / 32) * 34);
+        defer allocator.free(q8_scratch);
 
         for (self.enc_blocks) |*blk| {
             ops.rmsNorm(x, blk.norm1_w, norm, t_enc, d, 1e-5);
-            gemm.linearForward(t_enc, &blk.q_w, norm, null, q, n_threads);
-            gemm.linearForward(t_enc, &blk.k_w, norm, null, k, n_threads);
-            gemm.linearForward(t_enc, &blk.v_w, norm, null, v, n_threads);
+            const qkv = [_]gemm.LinearTarget{
+                .{ .w = &blk.q_w, .bias = null, .y = q },
+                .{ .w = &blk.k_w, .bias = null, .y = k },
+                .{ .w = &blk.v_w, .bias = null, .y = v },
+            };
+            gemm.linearForwardMultiEx(t_enc, norm, &qkv, q8_scratch, n_threads);
             ops.applyRoPE(q, t_enc, self.cfg.n_heads, h_dim, self.cfg.rotary_dim, 0, self.cfg.rope_theta);
             ops.applyRoPE(k, t_enc, self.cfg.n_heads, h_dim, self.cfg.rotary_dim, 0, self.cfg.rope_theta);
             ops.flashAttentionMT(q, k, v, attn_out, t_enc, t_enc, self.cfg.n_heads, h_dim, false, 0, null, n_threads);
-            gemm.linearForward(t_enc, &blk.o_w, attn_out, null, proj, n_threads);
+            gemm.linearForwardEx(t_enc, &blk.o_w, attn_out, null, proj, 0, blk.o_w.rows, q8_scratch, n_threads);
             ops.addInplace(x, proj);
 
             ops.rmsNorm(x, blk.norm2_w, norm, t_enc, d, 1e-5);
-            gemm.linearForward(t_enc, &blk.gate_w, norm, null, gate, n_threads);
-            gemm.linearForward(t_enc, &blk.up_w, norm, null, up, n_threads);
+            const gu = [_]gemm.LinearTarget{
+                .{ .w = &blk.gate_w, .bias = null, .y = gate },
+                .{ .w = &blk.up_w, .bias = null, .y = up },
+            };
+            gemm.linearForwardMultiEx(t_enc, norm, &gu, q8_scratch, n_threads);
             ops.swiglu(gate, up, gate);
-            gemm.linearForward(t_enc, &blk.down_w, gate, null, proj, n_threads);
+            gemm.linearForwardEx(t_enc, &blk.down_w, gate, null, proj, 0, blk.down_w.rows, q8_scratch, n_threads);
             ops.addInplace(x, proj);
         }
 
@@ -187,7 +189,7 @@ pub const MoonshineModel = struct {
         return .{ .data = x, .t_enc = t_enc };
     }
 
-    /// Precompute Moonshine decoder cross-attention K/V projections once per utterance.
+    /// Precompute ALL Moonshine decoder layers' cross-attention K/V projections in ONE fused barrier!
     pub fn precomputeCrossKV(
         self: *const MoonshineModel,
         enc_hidden: []const f32,
@@ -196,16 +198,81 @@ pub const MoonshineModel = struct {
         n_threads: usize,
     ) void {
         cross_kv.enc_len = t_enc;
+        var targets_buf: [64]gemm.LinearTarget = undefined;
+        var n_t: usize = 0;
         for (self.dec_blocks, 0..) |*blk, li| {
-            gemm.linearForward(t_enc, &blk.cross_k_w, enc_hidden, null, cross_kv.layerK(li), n_threads);
-            gemm.linearForward(t_enc, &blk.cross_v_w, enc_hidden, null, cross_kv.layerV(li), n_threads);
+            if (n_t + 2 <= targets_buf.len) {
+                targets_buf[n_t] = .{ .w = &blk.cross_k_w, .bias = null, .y = cross_kv.layerK(li) };
+                targets_buf[n_t + 1] = .{ .w = &blk.cross_v_w, .bias = null, .y = cross_kv.layerV(li) };
+                n_t += 2;
+            } else {
+                gemm.linearForward(t_enc, &blk.cross_k_w, enc_hidden, null, cross_kv.layerK(li), n_threads);
+                gemm.linearForward(t_enc, &blk.cross_v_w, enc_hidden, null, cross_kv.layerV(li), n_threads);
+            }
+        }
+        if (n_t > 0) {
+            gemm.linearForwardMulti(t_enc, enc_hidden, targets_buf[0..n_t], n_threads);
         }
     }
+
+    /// Reusable scratch workspace for zero-allocation autoregressive Moonshine decoding.
+    pub const DecodeWorkspace = struct {
+        x: []f32 = &.{},
+        norm: []f32 = &.{},
+        q: []f32 = &.{},
+        attn_out: []f32 = &.{},
+        proj: []f32 = &.{},
+        gate: []f32 = &.{},
+        up: []f32 = &.{},
+
+        pub fn init(allocator: std.mem.Allocator, d: usize, ff_dim: usize) !DecodeWorkspace {
+            const x = try allocator.alloc(f32, d);
+            errdefer allocator.free(x);
+            const norm = try allocator.alloc(f32, d);
+            errdefer allocator.free(norm);
+            const q = try allocator.alloc(f32, d);
+            errdefer allocator.free(q);
+            const attn_out = try allocator.alloc(f32, d);
+            errdefer allocator.free(attn_out);
+            const proj = try allocator.alloc(f32, d);
+            errdefer allocator.free(proj);
+            const gate = try allocator.alloc(f32, ff_dim);
+            errdefer allocator.free(gate);
+            const up = try allocator.alloc(f32, ff_dim);
+            return .{ .x = x, .norm = norm, .q = q, .attn_out = attn_out, .proj = proj, .gate = gate, .up = up };
+        }
+
+        pub fn deinit(self: *DecodeWorkspace, allocator: std.mem.Allocator) void {
+            if (self.x.len > 0) allocator.free(self.x);
+            if (self.norm.len > 0) allocator.free(self.norm);
+            if (self.q.len > 0) allocator.free(self.q);
+            if (self.attn_out.len > 0) allocator.free(self.attn_out);
+            if (self.proj.len > 0) allocator.free(self.proj);
+            if (self.gate.len > 0) allocator.free(self.gate);
+            if (self.up.len > 0) allocator.free(self.up);
+            self.* = .{};
+        }
+    };
 
     /// Single autoregressive KV-cached Moonshine decoder step (`token_id` -> `logits_out[vocab_size]`).
     pub fn decodeStep(
         self: *const MoonshineModel,
         allocator: std.mem.Allocator,
+        token_id: u32,
+        cross_kv: *const kv.CrossKVCache,
+        self_kv: *kv.SelfKVCache,
+        logits_out: []f32,
+        n_threads: usize,
+    ) !void {
+        var ws = try DecodeWorkspace.init(allocator, self.cfg.d_model, self.cfg.ff_dim);
+        defer ws.deinit(allocator);
+        return self.decodeStepWithWorkspace(&ws, token_id, cross_kv, self_kv, logits_out, n_threads);
+    }
+
+    /// Zero-allocation autoregressive Moonshine decoder step writing K/V directly into `self_kv`!
+    pub fn decodeStepWithWorkspace(
+        self: *const MoonshineModel,
+        ws: *DecodeWorkspace,
         token_id: u32,
         cross_kv: *const kv.CrossKVCache,
         self_kv: *kv.SelfKVCache,
@@ -218,62 +285,49 @@ pub const MoonshineModel = struct {
         if (pos >= self_kv.max_ctx) return error.ContextExceeded;
 
         const quant = @import("../tensor/quant.zig");
-        const x = try allocator.alloc(f32, d);
-        defer allocator.free(x);
-        const norm = try allocator.alloc(f32, d);
-        defer allocator.free(norm);
-        const q = try allocator.alloc(f32, d);
-        defer allocator.free(q);
-        const k_new = try allocator.alloc(f32, d);
-        defer allocator.free(k_new);
-        const v_new = try allocator.alloc(f32, d);
-        defer allocator.free(v_new);
-        const attn_out = try allocator.alloc(f32, d);
-        defer allocator.free(attn_out);
-        const proj = try allocator.alloc(f32, d);
-        defer allocator.free(proj);
-        const gate = try allocator.alloc(f32, self.cfg.ff_dim);
-        defer allocator.free(gate);
-        const up = try allocator.alloc(f32, self.cfg.ff_dim);
-        defer allocator.free(up);
-
         const safe_id = @min(@as(usize, token_id), self.embed_tokens.rows - 1);
-        quant.dequantizeRow(self.embed_tokens.qtype, self.embed_tokens.rowSlice(safe_id), x);
+        quant.dequantizeRow(self.embed_tokens.qtype, self.embed_tokens.rowSlice(safe_id), ws.x);
 
         const new_len = pos + 1;
         for (self.dec_blocks, 0..) |*blk, li| {
-            // 1. Causal Self-Attention with RoPE + KV cache
-            ops.rmsNorm(x, blk.norm1_w, norm, 1, d, 1e-5);
-            gemm.linearForward(1, &blk.q_w, norm, null, q, n_threads);
-            gemm.linearForward(1, &blk.k_w, norm, null, k_new, n_threads);
-            gemm.linearForward(1, &blk.v_w, norm, null, v_new, n_threads);
-            ops.applyRoPE(q, 1, self.cfg.n_heads, h_dim, self.cfg.rotary_dim, pos, self.cfg.rope_theta);
-            ops.applyRoPE(k_new, 1, self.cfg.n_heads, h_dim, self.cfg.rotary_dim, pos, self.cfg.rope_theta);
-            @memcpy(self_kv.slotK(li, pos), k_new);
-            @memcpy(self_kv.slotV(li, pos), v_new);
-            ops.flashAttentionMT(q, self_kv.layerKPrefix(li, new_len), self_kv.layerVPrefix(li, new_len), attn_out, 1, new_len, self.cfg.n_heads, h_dim, true, pos, null, n_threads);
-            gemm.linearForward(1, &blk.o_w, attn_out, null, proj, n_threads);
-            ops.addInplace(x, proj);
+            // 1. Causal Self-Attention with fused QKV writing directly into self_kv + RoPE
+            ops.rmsNorm(ws.x, blk.norm1_w, ws.norm, 1, d, 1e-5);
+            const k_slot = self_kv.slotK(li, pos);
+            const v_slot = self_kv.slotV(li, pos);
+            const qkv = [_]gemm.LinearTarget{
+                .{ .w = &blk.q_w, .bias = null, .y = ws.q },
+                .{ .w = &blk.k_w, .bias = null, .y = k_slot },
+                .{ .w = &blk.v_w, .bias = null, .y = v_slot },
+            };
+            gemm.linearForwardMulti(1, ws.norm, &qkv, n_threads);
+            ops.applyRoPE(ws.q, 1, self.cfg.n_heads, h_dim, self.cfg.rotary_dim, pos, self.cfg.rope_theta);
+            ops.applyRoPE(k_slot, 1, self.cfg.n_heads, h_dim, self.cfg.rotary_dim, pos, self.cfg.rope_theta);
+            ops.flashAttentionMT(ws.q, self_kv.layerKPrefix(li, new_len), self_kv.layerVPrefix(li, new_len), ws.attn_out, 1, new_len, self.cfg.n_heads, h_dim, true, pos, null, n_threads);
+            gemm.linearForward(1, &blk.o_w, ws.attn_out, null, ws.proj, n_threads);
+            ops.addInplace(ws.x, ws.proj);
 
             // 2. Cross-Attention
-            ops.rmsNorm(x, blk.norm2_w, norm, 1, d, 1e-5);
-            gemm.linearForward(1, &blk.cross_q_w, norm, null, q, n_threads);
-            ops.flashAttentionMT(q, cross_kv.layerK(li), cross_kv.layerV(li), attn_out, 1, cross_kv.enc_len, self.cfg.n_heads, h_dim, false, 0, null, n_threads);
-            gemm.linearForward(1, &blk.cross_o_w, attn_out, null, proj, n_threads);
-            ops.addInplace(x, proj);
+            ops.rmsNorm(ws.x, blk.norm2_w, ws.norm, 1, d, 1e-5);
+            gemm.linearForward(1, &blk.cross_q_w, ws.norm, null, ws.q, n_threads);
+            ops.flashAttentionMT(ws.q, cross_kv.layerK(li), cross_kv.layerV(li), ws.attn_out, 1, cross_kv.enc_len, self.cfg.n_heads, h_dim, false, 0, null, n_threads);
+            gemm.linearForward(1, &blk.cross_o_w, ws.attn_out, null, ws.proj, n_threads);
+            ops.addInplace(ws.x, ws.proj);
 
-            // 3. SwiGLU MLP
-            ops.rmsNorm(x, blk.norm3_w, norm, 1, d, 1e-5);
-            gemm.linearForward(1, &blk.gate_w, norm, null, gate, n_threads);
-            gemm.linearForward(1, &blk.up_w, norm, null, up, n_threads);
-            ops.swiglu(gate, up, gate);
-            gemm.linearForward(1, &blk.down_w, gate, null, proj, n_threads);
-            ops.addInplace(x, proj);
+            // 3. Fused Gate/Up SwiGLU MLP
+            ops.rmsNorm(ws.x, blk.norm3_w, ws.norm, 1, d, 1e-5);
+            const gu = [_]gemm.LinearTarget{
+                .{ .w = &blk.gate_w, .bias = null, .y = ws.gate },
+                .{ .w = &blk.up_w, .bias = null, .y = ws.up },
+            };
+            gemm.linearForwardMulti(1, ws.norm, &gu, n_threads);
+            ops.swiglu(ws.gate, ws.up, ws.gate);
+            gemm.linearForward(1, &blk.down_w, ws.gate, null, ws.proj, n_threads);
+            ops.addInplace(ws.x, ws.proj);
         }
         self_kv.len = new_len;
 
-        ops.rmsNorm(x, self.dec_norm_w, norm, 1, d, 1e-5);
-        gemm.linearForward(1, &self.embed_tokens, norm, null, logits_out[0..self.cfg.vocab_size], n_threads);
+        ops.rmsNorm(ws.x, self.dec_norm_w, ws.norm, 1, d, 1e-5);
+        gemm.linearForward(1, &self.embed_tokens, ws.norm, null, logits_out[0..self.cfg.vocab_size], n_threads);
     }
 
     /// End-to-end greedy Moonshine transcription for variable-length 16 kHz mono PCM.
@@ -303,9 +357,12 @@ pub const MoonshineModel = struct {
         var generated: std.ArrayList(u32) = .empty;
         defer generated.deinit(allocator);
 
+        var ws = try DecodeWorkspace.init(allocator, self.cfg.d_model, self.cfg.ff_dim);
+        defer ws.deinit(allocator);
+
         var cur_tok = bos_token;
         for (0..max_tokens) |_| {
-            try self.decodeStep(allocator, cur_tok, &cross_kv, &self_kv, logits, n_threads);
+            try self.decodeStepWithWorkspace(&ws, cur_tok, &cross_kv, &self_kv, logits, n_threads);
             var best_id: u32 = 0;
             var best_val: f32 = -std.math.inf(f32);
             for (logits, 0..) |v, idx| {

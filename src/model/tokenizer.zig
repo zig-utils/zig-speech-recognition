@@ -230,6 +230,8 @@ pub const SpecialTokens = struct {
 pub const Tokenizer = struct {
     /// Raw UTF-8 byte piece for each token id `0..tokens.len`.
     tokens: [][]u8,
+    /// Optional single contiguous backing slab owning all token byte slices (eliminates 51k mallocs!).
+    token_slab: ?[]u8 = null,
     /// Reverse lookup map `piece -> token_id` for greedy longest-match BPE encoding (`--prompt` / `--hotword`).
     piece_to_id: std.StringHashMap(u32),
     special: SpecialTokens,
@@ -239,6 +241,11 @@ pub const Tokenizer = struct {
     max_piece_len: usize = 0,
 
     pub fn initFromTokens(allocator: std.mem.Allocator, raw_tokens: [][]u8, n_vocab: u32) !Tokenizer {
+        return initFromSlab(allocator, raw_tokens, null, n_vocab);
+    }
+
+    /// Initialize from a single contiguous `token_slab` backing all `raw_tokens` slices (1 malloc/free!).
+    pub fn initFromSlab(allocator: std.mem.Allocator, raw_tokens: [][]u8, token_slab: ?[]u8, n_vocab: u32) !Tokenizer {
         const special = SpecialTokens.fromVocabSize(n_vocab);
         var map = std.StringHashMap(u32).init(allocator);
         errdefer map.deinit();
@@ -262,6 +269,7 @@ pub const Tokenizer = struct {
 
         return .{
             .tokens = raw_tokens,
+            .token_slab = token_slab,
             .piece_to_id = map,
             .special = special,
             .non_speech_tokens = non_speech,
@@ -292,7 +300,11 @@ pub const Tokenizer = struct {
     }
 
     pub fn deinit(self: *Tokenizer, allocator: std.mem.Allocator) void {
-        for (self.tokens) |t| allocator.free(t);
+        if (self.token_slab) |slab| {
+            allocator.free(slab);
+        } else {
+            for (self.tokens) |t| allocator.free(t);
+        }
         allocator.free(self.tokens);
         self.piece_to_id.deinit();
         allocator.free(self.non_speech_tokens);
