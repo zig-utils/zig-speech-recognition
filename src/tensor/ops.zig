@@ -443,7 +443,8 @@ pub fn flashAttention(
 }
 
 /// Multi-threaded, SIMD-vectorized Flash-Style Online-Softmax Tiled Multi-Head Attention.
-/// Parallelizes cleanly across attention heads via the persistent worker pool with zero allocations.
+/// Parallelizes across 2D `(head, q_tile)` blocks via the persistent spin-park worker pool so
+/// ALL cores stay 100% balanced even when `n_heads < n_threads` (e.g. `tiny.en` 6 heads on 8 cores)!
 pub fn flashAttentionMT(
     q: []const f32,
     k: []const f32,
@@ -458,6 +459,9 @@ pub fn flashAttentionMT(
     align_capture: ?AlignmentCapture,
     n_threads: usize,
 ) void {
+    const q_tile: usize = if (q_len >= 64) 32 else q_len;
+    const n_q_tiles: usize = (q_len + q_tile - 1) / @max(q_tile, 1);
+
     const Ctx = struct {
         q: []const f32,
         k: []const f32,
@@ -467,14 +471,21 @@ pub fn flashAttentionMT(
         k_len: usize,
         n_heads: usize,
         head_dim: usize,
+        q_tile: usize,
+        n_q_tiles: usize,
         causal: bool,
         q_offset: usize,
         align_capture: ?AlignmentCapture,
     };
 
-    const runHead = struct {
-        fn exec(raw: *anyopaque, h: usize) void {
+    const runTile = struct {
+        fn exec(raw: *anyopaque, task_idx: usize) void {
             const c: *const Ctx = @ptrCast(@alignCast(raw));
+            const h = task_idx / c.n_q_tiles;
+            const qt = task_idx % c.n_q_tiles;
+            const qi_start = qt * c.q_tile;
+            const qi_end = @min(c.q_len, qi_start + c.q_tile);
+
             const d_model = c.n_heads * c.head_dim;
             const scale: f32 = 1.0 / @sqrt(@as(f32, @floatFromInt(c.head_dim)));
             const BC: usize = 64;
@@ -491,7 +502,7 @@ pub fn flashAttentionMT(
                 break :blk @popCount(c.align_capture.?.head_mask & lower_mask);
             } else 0;
 
-            for (0..c.q_len) |qi| {
+            for (qi_start..qi_end) |qi| {
                 const q_vec = c.q[qi * d_model + h_off ..][0..c.head_dim];
                 const out_vec = c.out[qi * d_model + h_off ..][0..c.head_dim];
                 @memset(out_vec, 0.0);
@@ -567,6 +578,7 @@ pub fn flashAttentionMT(
         }
     }.exec;
 
+    const total_tasks = n_heads * n_q_tiles;
     var ctx = Ctx{
         .q = q,
         .k = k,
@@ -576,15 +588,17 @@ pub fn flashAttentionMT(
         .k_len = k_len,
         .n_heads = n_heads,
         .head_dim = head_dim,
+        .q_tile = q_tile,
+        .n_q_tiles = n_q_tiles,
         .causal = causal,
         .q_offset = q_offset,
         .align_capture = align_capture,
     };
 
-    if (n_threads > 1 and n_heads > 1 and q_len * k_len * head_dim >= 32_768) {
-        thread_pool.parallelFor(n_heads, 1, n_threads, @ptrCast(&ctx), runHead);
+    if (n_threads > 1 and total_tasks > 1 and q_len * k_len * head_dim >= 32_768) {
+        thread_pool.parallelFor(total_tasks, 1, n_threads, @ptrCast(&ctx), runTile);
     } else {
-        for (0..n_heads) |h| runHead(@ptrCast(&ctx), h);
+        for (0..total_tasks) |ti| runTile(@ptrCast(&ctx), ti);
     }
 }
 

@@ -969,6 +969,93 @@ pub fn vecDot4(
     }
 }
 
+/// 8-row unrolled SIMD GEMV dot product (`[8]f32`): shares ONE activation vector across 8 weight
+/// rows in registers simultaneously (ideal for `M=1` autoregressive decoding & the 51,865-row vocab head!).
+pub fn vecDot8(
+    qtype: QuantType,
+    ws: [8][]const u8,
+    x: []const f32,
+    x_q8: ?[]const u8,
+) [8]f32 {
+    const k = x.len;
+    switch (qtype) {
+        .q8_0 => {
+            if (x_q8) |xq| {
+                const nb = k / 32;
+                var t: [8]f32 = @splat(0.0);
+                for (0..nb) |b| {
+                    const off = b * 34;
+                    const xb = xq[off..][0..34];
+                    const dx = readF16(xb[0..2]);
+                    const xp: *const [32]i8 = @ptrCast(xb[2..34]);
+                    const x0 = loadI8x16(xp[0..16]);
+                    const x1 = loadI8x16(xp[16..32]);
+                    inline for (0..8) |wi| {
+                        const wb = ws[wi][off..][0..34];
+                        const dw = readF16(wb[0..2]);
+                        const wp: *const [32]i8 = @ptrCast(wb[2..34]);
+                        const isum = dot32I8(loadI8x16(wp[0..16]), loadI8x16(wp[16..32]), x0, x1);
+                        t[wi] += @as(f32, @floatFromInt(isum)) * (dw * dx);
+                    }
+                }
+                return t;
+            }
+        },
+        .q5_1 => {
+            if (x_q8) |xq| {
+                const nb = k / 32;
+                const mask: @Vector(16, u8) = @splat(0x0F);
+                var t: [8]f32 = @splat(0.0);
+                for (0..nb) |b| {
+                    const xb = xq[b * 34 ..][0..34];
+                    const dx = readF16(xb[0..2]);
+                    const xp: *const [32]i8 = @ptrCast(xb[2..34]);
+                    const x0 = loadI8x16(xp[0..16]);
+                    const x1 = loadI8x16(xp[16..32]);
+                    const xsum: f32 = @floatFromInt(sum32I8(x0, x1));
+                    const woff = b * 24;
+                    inline for (0..8) |wi| {
+                        const wb = ws[wi][woff..][0..24];
+                        const dw = readF16(wb[0..2]);
+                        const mw = readF16(wb[2..4]);
+                        const qh = std.mem.readInt(u32, wb[4..8], .little);
+                        const raw: @Vector(16, u8) = wb[8..24].*;
+                        const hi = unpackQ5HiBits(qh);
+                        const lw0 = @as(@Vector(16, i8), @bitCast(raw & mask)) | hi.h0;
+                        const lw1 = @as(@Vector(16, i8), @bitCast(raw >> @splat(4))) | hi.h1;
+                        const isum: f32 = @floatFromInt(dot32I8(lw0, lw1, x0, x1));
+                        t[wi] += (isum * dw + xsum * mw) * dx;
+                    }
+                }
+                return t;
+            }
+        },
+        .f16 => {
+            var hs: [8][]align(1) const f16 = undefined;
+            inline for (0..8) |wi| hs[wi] = std.mem.bytesAsSlice(f16, ws[wi][0 .. k * 2]);
+            var vs: [8]Vec = @splat(@as(Vec, @splat(0.0)));
+            var i: usize = 0;
+            while (i + VecLen <= k) : (i += VecLen) {
+                const xv: Vec = x[i..][0..VecLen].*;
+                inline for (0..8) |wi| {
+                    vs[wi] = @mulAdd(Vec, @as(Vec, @floatCast(@as(@Vector(VecLen, f16), hs[wi][i..][0..VecLen].*))), xv, vs[wi]);
+                }
+            }
+            var out: [8]f32 = undefined;
+            inline for (0..8) |wi| out[wi] = @reduce(.Add, vs[wi]);
+            while (i < k) : (i += 1) {
+                const xv = x[i];
+                inline for (0..8) |wi| out[wi] += @as(f32, @floatCast(hs[wi][i])) * xv;
+            }
+            return out;
+        },
+        else => {},
+    }
+    const lo = vecDot4(qtype, ws[0], ws[1], ws[2], ws[3], x, x_q8);
+    const hi = vecDot4(qtype, ws[4], ws[5], ws[6], ws[7], x, x_q8);
+    return .{ lo[0], lo[1], lo[2], lo[3], hi[0], hi[1], hi[2], hi[3] };
+}
+
 /// Cache-optimal **4×4 Quantized GEMM microkernel** (ARM64 `SDOT` accelerated!): loads 4 weight
 /// rows ONCE into 128-bit NEON registers and multiplies against 4 activation rows simultaneously
 /// (`out[m_idx][n_idx]`), cutting BOTH weight AND activation memory bandwidth by 4x on Whisper's encoder!

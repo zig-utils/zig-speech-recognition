@@ -416,6 +416,135 @@ fn addBiasSimd(m: usize, n: usize, bias: ?[]const f32, y: []f32) void {
     }
 }
 
+/// Target output for `linearForwardMulti` (shares ONE input `x` + ONE Q8_0 activation quantization
+/// + ONE thread-pool barrier across multiple projections such as Q/K/V or multi-layer Cross-K/V!).
+pub const LinearTarget = struct {
+    w: *const WeightMatrix,
+    bias: ?[]const f32,
+    y: []f32,
+};
+
+/// Fused multi-projection linear forward sharing a single input `x[m, k]`:
+/// Quantizes `x` into `Q8_0` ONCE and dispatches all targets in ONE thread-pool barrier!
+/// Cuts activation quantization work by 3x on Q/K/V and up to 64x on `precomputeCrossKV`!
+pub fn linearForwardMulti(
+    m: usize,
+    x: []const f32,
+    targets: []const LinearTarget,
+    n_threads: usize,
+) void {
+    if (m == 0 or targets.len == 0) return;
+    if (targets.len == 1) {
+        linearForward(m, targets[0].w, x, targets[0].bias, targets[0].y, n_threads);
+        return;
+    }
+
+    // Check if every target can share the quantized CPU fused path (no Metal / AMX override)
+    const k = targets[0].w.cols;
+    var all_quant_same = !metal.enabled;
+    var use_q8_act = (k % 32 == 0) and (k <= 8192);
+    for (targets) |t| {
+        if (t.w.cols != k or t.w.qtype == .f32) all_quant_same = false;
+        switch (t.w.qtype) {
+            .q8_0, .q4_0, .q4_1, .q5_0, .q5_1 => {},
+            else => use_q8_act = false,
+        }
+    }
+    if (comptime build_options.use_accelerate and builtin.os.tag == .macos) {
+        if (m >= 32) all_quant_same = false;
+    }
+    if (!all_quant_same) {
+        for (targets) |t| linearForward(m, t.w, x, t.bias, t.y, n_threads);
+        return;
+    }
+
+    const q_row_bytes: usize = if (use_q8_act) (k / 32) * 34 else 0;
+    const total_q_bytes = m * q_row_bytes;
+    var stack_q8: [8 * (8192 / 32) * 34]u8 = undefined;
+    var heap_q8: ?[]u8 = null;
+    defer if (heap_q8) |hb| std.heap.smp_allocator.free(hb);
+
+    const workers = @min(@max(n_threads, 1), thread_pool.MaxWorkers);
+    const x_q8_all: ?[]const u8 = if (use_q8_act) blk: {
+        const dst: []u8 = if (total_q_bytes <= stack_q8.len)
+            stack_q8[0..total_q_bytes]
+        else alloc_blk: {
+            const hb = std.heap.smp_allocator.alloc(u8, total_q_bytes) catch break :blk null;
+            heap_q8 = hb;
+            break :alloc_blk hb;
+        };
+        if (workers > 1 and m >= 64) {
+            const QCtx = struct { x: []const f32, dst: []u8, k: usize, q_row_bytes: usize };
+            var qctx = QCtx{ .x = x, .dst = dst, .k = k, .q_row_bytes = q_row_bytes };
+            thread_pool.parallelFor(m, 16, workers, @ptrCast(&qctx), struct {
+                fn run(raw: *anyopaque, i: usize) void {
+                    const c: *const QCtx = @ptrCast(@alignCast(raw));
+                    quant.quantizeRowQ8_0(c.x[i * c.k .. (i + 1) * c.k], c.dst[i * c.q_row_bytes .. (i + 1) * c.q_row_bytes]);
+                }
+            }.run);
+        } else {
+            for (0..m) |i| {
+                quant.quantizeRowQ8_0(x[i * k .. (i + 1) * k], dst[i * q_row_bytes .. (i + 1) * q_row_bytes]);
+            }
+        }
+        break :blk dst;
+    } else null;
+
+    // Flatten tiles across ALL targets into ONE single parallelFor dispatch!
+    const tile_rows: usize = 16;
+    var prefix_tiles: [65]usize = undefined;
+    const n_targs = @min(targets.len, 64);
+    prefix_tiles[0] = 0;
+    for (0..n_targs) |ti| {
+        const nt = (targets[ti].w.rows + tile_rows - 1) / tile_rows;
+        prefix_tiles[ti + 1] = prefix_tiles[ti] + nt;
+    }
+    const total_tiles = prefix_tiles[n_targs];
+
+    if (workers <= 1 or m * total_tiles * tile_rows * k < 32_768) {
+        for (targets[0..n_targs]) |t| {
+            linearQuantSlice(0, t.w.rows, m, t.w, x, x_q8_all, q_row_bytes, t.bias, t.y);
+        }
+    } else {
+        const steal_chunk = @max(@as(usize, 1), total_tiles / (workers * 8));
+        const Ctx = struct {
+            m: usize,
+            x: []const f32,
+            x_q8_all: ?[]const u8,
+            q_row_bytes: usize,
+            targets: []const LinearTarget,
+            prefix_tiles: *const [65]usize,
+            n_targs: usize,
+        };
+        var ctx = Ctx{
+            .m = m,
+            .x = x,
+            .x_q8_all = x_q8_all,
+            .q_row_bytes = q_row_bytes,
+            .targets = targets[0..n_targs],
+            .prefix_tiles = &prefix_tiles,
+            .n_targs = n_targs,
+        };
+        thread_pool.parallelFor(total_tiles, steal_chunk, workers, @ptrCast(&ctx), struct {
+            fn run(raw: *anyopaque, global_tile: usize) void {
+                const c: *const Ctx = @ptrCast(@alignCast(raw));
+                var ti: usize = 0;
+                while (ti + 1 < c.n_targs and global_tile >= c.prefix_tiles[ti + 1]) : (ti += 1) {}
+                const local_tile = global_tile - c.prefix_tiles[ti];
+                const t = c.targets[ti];
+                const start = local_tile * tile_rows;
+                const end = @min(t.w.rows, start + tile_rows);
+                linearQuantSlice(start, end, c.m, t.w, c.x, c.x_q8_all, c.q_row_bytes, t.bias, t.y);
+            }
+        }.run);
+    }
+
+    for (targets[0..n_targs]) |t| applyLoraResidual(m, t.w, x, t.y);
+    if (targets.len > 64) {
+        for (targets[64..]) |t| linearForward(m, t.w, x, t.bias, t.y, n_threads);
+    }
+}
+
 fn linearQuantSlice(
     n_start: usize,
     n_end: usize,
@@ -429,6 +558,35 @@ fn linearQuantSlice(
 ) void {
     const n = w.rows;
     const k = w.cols;
+
+    // Fast 8-row GEMV specialization for M=1 autoregressive decoding & 51,865-row vocab head!
+    if (m == 1) {
+        var j = n_start;
+        while (j + 8 <= n_end) : (j += 8) {
+            const ws = [8][]const u8{
+                w.rowSlice(j + 0), w.rowSlice(j + 1), w.rowSlice(j + 2), w.rowSlice(j + 3),
+                w.rowSlice(j + 4), w.rowSlice(j + 5), w.rowSlice(j + 6), w.rowSlice(j + 7),
+            };
+            const dots = quant.vecDot8(w.qtype, ws, x, x_q8_all);
+            if (bias) |b| {
+                inline for (0..8) |o| y[j + o] = dots[o] + b[j + o];
+            } else {
+                inline for (0..8) |o| y[j + o] = dots[o];
+            }
+        }
+        while (j + 4 <= n_end) : (j += 4) {
+            const dots = quant.vecDot4(w.qtype, w.rowSlice(j), w.rowSlice(j + 1), w.rowSlice(j + 2), w.rowSlice(j + 3), x, x_q8_all);
+            if (bias) |b| {
+                inline for (0..4) |o| y[j + o] = dots[o] + b[j + o];
+            } else {
+                inline for (0..4) |o| y[j + o] = dots[o];
+            }
+        }
+        while (j < n_end) : (j += 1) {
+            y[j] = quant.vecDot(w.qtype, w.rowSlice(j), x, x_q8_all) + (if (bias) |b| b[j] else 0.0);
+        }
+        return;
+    }
 
     // Outer loop over 4 weight rows so W[j..j+4] stays hot in L1 across all M activation rows!
     var j = n_start;
