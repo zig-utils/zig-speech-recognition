@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.1.16 - 2026-12-25
+
+- fix(decode): only accept top-B EOT candidates into beam search finished pool (d0956aa)
+
 ## v0.1.15 - 2026-12-25
 
 - fix(model): call ggml.assignTensorEx in zero-copy safetensors loader (07337ac)
