@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.1.19 - 2026-12-25
+
+- feat(hub,cli): retry with exponential backoff + live progress and auto Moonshine safetensors CLI dispatch (dc7d430)
+- perf(audio,diarize): SIMD PCM s16le/f32 stereo downmix and parallel SIMD speaker diarization (598bb62)
+- perf(quant): SIMD quantizeRowQ4_0/Q5_0, SIMD dequantizeQ6K, and 4-row SDOT/AVX2 vecDot4 for Q4_K/Q5_K (e58c38c)
+- perf(engine,ops): zero-transpose seq-first Whisper Conv1->Conv2 stem with shared Q8 scratch (975c0b3)
+
 ## v0.1.18 - 2026-12-25
 
 - feat(app,server): parallel multi-file batch CLI (--jobs), --max-words-per-cue captions & X-Request-Id tracing (77a501e)
