@@ -113,9 +113,11 @@ fn checkAuth(state: *const AppState, req: *const http.Request) bool {
 
 fn handleRequest(context: *anyopaque, ctx: *http.Ctx, req: *const http.Request, res: *http.Response) void {
     const state: *AppState = @ptrCast(@alignCast(context));
-    _ = state.requests_total.fetchAdd(1, .monotonic);
+    const req_id = state.requests_total.fetchAdd(1, .monotonic) + 1;
 
-    // CORS preflight & cross-origin headers
+    // Monotonic request ID & CORS headers
+    var rid_buf: [64]u8 = undefined;
+    if (std.fmt.bufPrint(&rid_buf, "X-Request-Id: zsr-{d}", .{req_id})) |h| res.addHeader(h) catch {} else |_| {}
     res.addHeader("Access-Control-Allow-Origin: *") catch {};
     if (req.method == .OPTIONS) {
         res.status = 204;
@@ -530,6 +532,11 @@ fn executeTranscription(
         std.fmt.parseInt(usize, mlw, 10) catch 42
     else
         42;
+    const max_words_per_cue: usize = if (form.getText("max_words_per_cue")) |mwc|
+        std.fmt.parseInt(usize, mwc, 10) catch 0
+    else
+        0;
+    if (max_words_per_cue > 0) want_words = true;
     const without_ts = if (form.getText("without_timestamps")) |s|
         std.ascii.eqlIgnoreCase(s, "true") or std.mem.eql(u8, s, "1")
     else
@@ -648,7 +655,10 @@ fn executeTranscription(
         }
     }
 
-    const rendered = speech.formats.renderWithOptions(a, transcript, out_fmt, .{ .max_line_width = max_line_width }) catch {
+    const rendered = speech.formats.renderWithOptions(a, transcript, out_fmt, .{
+        .max_line_width = max_line_width,
+        .max_words_per_cue = max_words_per_cue,
+    }) catch {
         writeJsonError(res, 500, "Failed to serialize transcript");
         return false;
     };

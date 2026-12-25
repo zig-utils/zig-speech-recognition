@@ -195,6 +195,19 @@ fn runTranscribeOrTranslate(ctx: *cli.BaseCommand.ParseContext, task: speech.dec
         }.onSeg,
     } else null;
 
+    const max_line_width: usize = if (ctx.getOption("max-line-width")) |mlw|
+        std.fmt.parseInt(usize, mlw, 10) catch 42
+    else
+        42;
+    const max_words_per_cue: usize = if (ctx.getOption("max-words-per-cue")) |mwc|
+        std.fmt.parseInt(usize, mwc, 10) catch 0
+    else
+        0;
+    const jobs: usize = if (ctx.getOption("jobs")) |js|
+        @max(@as(usize, 1), std.fmt.parseInt(usize, js, 10) catch 1)
+    else
+        1;
+
     const opts = speech.TranscribeOptions{
         .task = task,
         .language = ctx.getOption("language"),
@@ -214,7 +227,7 @@ fn runTranscribeOrTranslate(ctx: *cli.BaseCommand.ParseContext, task: speech.dec
         .vad = vad_opts,
         .dynamic_audio_ctx = !ctx.hasOption("no-dynamic-ctx"),
         .condition_on_previous_text = !ctx.hasOption("no-condition-on-prev"),
-        .word_timestamps = ctx.hasOption("word-timestamps") or out_fmt == .ass,
+        .word_timestamps = ctx.hasOption("word-timestamps") or out_fmt == .ass or max_words_per_cue > 0,
         .diarize = ctx.hasOption("diarize") or num_speakers > 0,
         .diarize_opts = .{ .num_speakers = num_speakers },
         .redact = redact_cats,
@@ -230,10 +243,101 @@ fn runTranscribeOrTranslate(ctx: *cli.BaseCommand.ParseContext, task: speech.dec
         .normalize_rms = ctx.hasOption("normalize"),
     };
 
-    const max_line_width: usize = if (ctx.getOption("max-line-width")) |mlw|
-        std.fmt.parseInt(usize, mlw, 10) catch 42
-    else
-        42;
+    const render_opts = speech.formats.RenderOptions{
+        .max_line_width = max_line_width,
+        .max_words_per_cue = max_words_per_cue,
+    };
+
+    // Parallel multi-file batch mode (`--jobs N --output-dir <dir>`): shares ONE immutable mmap'd
+    // model across worker threads with zero extra model RAM!
+    if (jobs > 1 and arg_count > 1 and out_dir != null and !live_out) {
+        const odir = out_dir.?;
+        try std.Io.Dir.cwd().createDirPath(app.io, odir);
+        const paths = try a.alloc([]const u8, arg_count);
+        defer a.free(paths);
+        for (0..arg_count) |ai| paths[ai] = ctx.getArgument(ai) orelse "";
+
+        const n_workers = @min(jobs, @min(arg_count, @as(usize, 16)));
+        var worker_opts = opts;
+        worker_opts.n_threads = @max(@as(usize, 1), threads / n_workers);
+        worker_opts.segment_cb = null;
+
+        const BatchCtx = struct {
+            a: std.mem.Allocator,
+            io: std.Io,
+            model: *const speech.WhisperModel,
+            paths: []const []const u8,
+            odir: []const u8,
+            out_fmt: speech.OutputFormat,
+            opts: speech.TranscribeOptions,
+            pre_opts: speech.audio.ingest.PreprocessOptions,
+            render_opts: speech.formats.RenderOptions,
+            next_idx: std.atomic.Value(usize) = .init(0),
+            failed: std.atomic.Value(bool) = .init(false),
+        };
+        var bctx = BatchCtx{
+            .a = std.heap.smp_allocator,
+            .io = app.io,
+            .model = &model,
+            .paths = paths,
+            .odir = odir,
+            .out_fmt = out_fmt,
+            .opts = worker_opts,
+            .pre_opts = pre_opts,
+            .render_opts = render_opts,
+        };
+        const runWorker = struct {
+            fn exec(bc: *BatchCtx) void {
+                while (true) {
+                    const idx = bc.next_idx.fetchAdd(1, .monotonic);
+                    if (idx >= bc.paths.len) break;
+                    const ap = bc.paths[idx];
+                    if (ap.len == 0 or std.mem.eql(u8, ap, "-")) continue;
+                    const mono = speech.audio.ingest.loadMono16kFromFile(bc.a, bc.io, ap, bc.pre_opts) catch {
+                        bc.failed.store(true, .release);
+                        continue;
+                    };
+                    defer mono.deinit(bc.a);
+                    const tr = speech.decode.Transcriber.transcribePcm16k(bc.a, bc.model, mono.samples, bc.opts) catch {
+                        bc.failed.store(true, .release);
+                        continue;
+                    };
+                    defer tr.deinit(bc.a);
+                    const rendered = speech.formats.renderWithOptions(bc.a, tr, bc.out_fmt, bc.render_opts) catch {
+                        bc.failed.store(true, .release);
+                        continue;
+                    };
+                    defer bc.a.free(rendered);
+                    const base = std.fs.path.basename(ap);
+                    const stem = std.fs.path.stem(base);
+                    const fname = std.fmt.allocPrint(bc.a, "{s}.{s}", .{ stem, bc.out_fmt.fileExtension() }) catch {
+                        bc.failed.store(true, .release);
+                        continue;
+                    };
+                    defer bc.a.free(fname);
+                    const dest = std.fs.path.join(bc.a, &.{ bc.odir, fname }) catch {
+                        bc.failed.store(true, .release);
+                        continue;
+                    };
+                    defer bc.a.free(dest);
+                    std.Io.Dir.cwd().writeFile(bc.io, .{ .sub_path = dest, .data = rendered }) catch {
+                        bc.failed.store(true, .release);
+                    };
+                }
+            }
+        }.exec;
+
+        var handles: [16]?std.Thread = @splat(null);
+        for (0..n_workers - 1) |wi| {
+            handles[wi] = std.Thread.spawn(.{}, runWorker, .{&bctx}) catch null;
+        }
+        runWorker(&bctx);
+        for (handles[0 .. n_workers - 1]) |h_opt| {
+            if (h_opt) |th| th.join();
+        }
+        if (bctx.failed.load(.acquire)) return error.BatchFailed;
+        return;
+    }
 
     for (0..arg_count) |ai| {
         const audio_path = ctx.getArgument(ai) orelse continue;
@@ -244,7 +348,7 @@ fn runTranscribeOrTranslate(ctx: *cli.BaseCommand.ParseContext, task: speech.dec
         defer transcript.deinit(a);
 
         if (!live_out) {
-            const rendered = try speech.formats.renderWithOptions(a, transcript, out_fmt, .{ .max_line_width = max_line_width });
+            const rendered = try speech.formats.renderWithOptions(a, transcript, out_fmt, render_opts);
             defer a.free(rendered);
 
             if (out_dir) |odir| {
@@ -1034,8 +1138,10 @@ fn addCommonTranscribeOptions(cmd: *cli.BaseCommand) !void {
     _ = try cmd.addOption(cli.Option.init("language", "language", "ISO-639-1 language code (e.g. en, es, ja) or omit for auto", .string).withShort('l'));
     _ = try cmd.addOption(cli.Option.init("format", "format", "Output format: txt, json, verbose_json, jsonl, md, html, srt, vtt, tsv, csv, lrc, ass", .string).withShort('f'));
     _ = try cmd.addOption(cli.Option.init("max-line-width", "max-line-width", "Max characters per wrapped SRT/VTT caption line (0 = no wrap, default 42)", .int));
+    _ = try cmd.addOption(cli.Option.init("max-words-per-cue", "max-words-per-cue", "Split SRT/VTT captions into word-timed cues of at most N words (implies --word-timestamps)", .int));
     _ = try cmd.addOption(cli.Option.init("output", "output", "Write output to file instead of stdout", .string).withShort('o'));
     _ = try cmd.addOption(cli.Option.init("output-dir", "output-dir", "Write per-file outputs into this directory (ideal for batch multi-file runs)", .string));
+    _ = try cmd.addOption(cli.Option.init("jobs", "jobs", "Parallel file workers when using --output-dir on multiple files (default 1)", .int).withShort('j'));
     _ = try cmd.addOption(cli.Option.init("highpass", "highpass", "Apply 80 Hz DC/wind rumble high-pass filter before ASR", .bool));
     _ = try cmd.addOption(cli.Option.init("normalize", "normalize", "Normalize quiet audio loudness to -20 dBFS RMS before ASR", .bool));
     _ = try cmd.addOption(cli.Option.init("prompt", "prompt", "Initial context prompt", .string));
