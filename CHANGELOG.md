@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.1.9 - 2026-12-25
+
+- perf(tensor): scale worker count by MAC volume and cap spin-park active workers to eliminate M=1 decoder barrier overhead (6ac5377)
+
 ## v0.1.8 - 2026-12-24
 
 - feat(app): add interactive searchable HTML transcript exporter, asr bench subcommand, and --highpass/--normalize CLI flags (ed222f5)
