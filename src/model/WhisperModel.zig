@@ -218,10 +218,12 @@ pub const WhisperModel = struct {
         const h = self.hparams;
         if (h.n_audio_layer == 4 and h.n_text_layer == 4) return if (h.n_vocab == 51_864) "tiny.en" else "tiny";
         if (h.n_audio_layer == 6 and h.n_text_layer == 6) return if (h.n_vocab == 51_864) "base.en" else "base";
+        if (h.n_audio_layer == 12 and h.n_text_layer == 4) return "distil-small.en";
         if (h.n_audio_layer == 12 and h.n_text_layer == 12) return if (h.n_vocab == 51_864) "small.en" else "small";
+        if (h.n_audio_layer == 24 and h.n_text_layer == 2) return "distil-medium.en";
         if (h.n_audio_layer == 24 and h.n_text_layer == 24) return if (h.n_vocab == 51_864) "medium.en" else "medium";
         if (h.n_audio_layer == 32 and h.n_text_layer == 4) return "large-v3-turbo";
-        if (h.n_audio_layer == 32 and h.n_text_layer == 2) return "distil-large-v3";
+        if (h.n_audio_layer == 32 and h.n_text_layer == 2) return if (h.n_mels == 128) "distil-large-v3" else "distil-large-v2";
         if (h.n_audio_layer == 32 and h.n_text_layer == 32) return if (h.n_mels == 128) "large-v3" else "large-v2";
         return "custom";
     }
