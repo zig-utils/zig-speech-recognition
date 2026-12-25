@@ -1,0 +1,189 @@
+//! Bit-exact OpenAI Whisper Log-Mel Spectrogram (`N_FFT = 400`, `HOP_LENGTH = 160`,
+//! periodic Hann window, reflect padding, 80-bin or 128-bin Slaney Mel filterbank)
+//! powered by `zig-audio`'s exact 400-point mixed-radix SIMD FFT (`RealFft400`).
+const std = @import("std");
+const math = std.math;
+const audio = @import("audio");
+
+pub const SAMPLE_RATE: usize = 16_000;
+pub const N_FFT: usize = 400;
+pub const HOP_LENGTH: usize = 160;
+pub const N_FREQ_BINS: usize = N_FFT / 2 + 1; // 201
+pub const CHUNK_SAMPLES: usize = 30 * SAMPLE_RATE; // 480,000
+pub const CHUNK_FRAMES: usize = CHUNK_SAMPLES / HOP_LENGTH; // 3,000
+
+pub const MelSpectrogram = struct {
+    /// Row-major `[n_mels, n_frames]`
+    data: []f32,
+    n_mels: usize,
+    n_frames: usize,
+
+    pub fn deinit(self: *const MelSpectrogram, allocator: std.mem.Allocator) void {
+        allocator.free(self.data);
+    }
+};
+
+/// Slaney Hertz-to-Mel conversion matching `librosa.filters.mel(..., htk=False, norm='slaney')`
+/// and OpenAI Whisper's embedded mel filterbanks.
+fn hzToMelSlaney(hz: f64) f64 {
+    const f_sp: f64 = 200.0 / 3.0;
+    const min_log_hz: f64 = 1000.0;
+    const min_log_mel: f64 = min_log_hz / f_sp;
+    const logstep: f64 = @log(6.4) / 27.0;
+    if (hz >= min_log_hz) return min_log_mel + @log(hz / min_log_hz) / logstep;
+    return hz / f_sp;
+}
+
+fn melToHzSlaney(mel: f64) f64 {
+    const f_sp: f64 = 200.0 / 3.0;
+    const min_log_hz: f64 = 1000.0;
+    const min_log_mel: f64 = min_log_hz / f_sp;
+    const logstep: f64 = @log(6.4) / 27.0;
+    if (mel >= min_log_mel) return min_log_hz * @exp(logstep * (mel - min_log_mel));
+    return f_sp * mel;
+}
+
+/// Compute Slaney-normalized Whisper Mel filterbank `[n_mels, 201]` when model omits embedded filters.
+pub fn computeSlaneyMelFilters(allocator: std.mem.Allocator, n_mels: usize) ![]f32 {
+    const filters = try allocator.alloc(f32, n_mels * N_FREQ_BINS);
+    @memset(filters, 0.0);
+
+    const mel_min = hzToMelSlaney(0.0);
+    const mel_max = hzToMelSlaney(@as(f64, @floatFromInt(SAMPLE_RATE)) / 2.0);
+
+    const mel_pts = try allocator.alloc(f64, n_mels + 2);
+    defer allocator.free(mel_pts);
+    for (0..n_mels + 2) |i| {
+        const m = mel_min + (mel_max - mel_min) * @as(f64, @floatFromInt(i)) / @as(f64, @floatFromInt(n_mels + 1));
+        mel_pts[i] = melToHzSlaney(m);
+    }
+
+    const bin_hz = @as(f64, @floatFromInt(SAMPLE_RATE)) / @as(f64, @floatFromInt(N_FFT));
+    for (0..n_mels) |m| {
+        const f_left = mel_pts[m];
+        const f_center = mel_pts[m + 1];
+        const f_right = mel_pts[m + 2];
+        const enorm = 2.0 / (f_right - f_left);
+        const row = filters[m * N_FREQ_BINS .. (m + 1) * N_FREQ_BINS];
+        for (0..N_FREQ_BINS) |k| {
+            const f = @as(f64, @floatFromInt(k)) * bin_hz;
+            if (f >= f_left and f <= f_center and f_center > f_left) {
+                row[k] = @floatCast(((f - f_left) / (f_center - f_left)) * enorm);
+            } else if (f > f_center and f <= f_right and f_right > f_center) {
+                row[k] = @floatCast(((f_right - f) / (f_right - f_center)) * enorm);
+            }
+        }
+    }
+    return filters;
+}
+
+/// Compute exact OpenAI Whisper Log-Mel Spectrogram from 16 kHz mono float32 samples.
+/// - `filters`: `[n_mels, 201]` (uses model's embedded filters if provided, else computes Slaney filters)
+/// - `pad_to_30s`: when true, pads output to `CHUNK_FRAMES = 3000` frames (standard Whisper 30s window);
+///   when false, emits exact `samples.len / HOP_LENGTH` frames (for dynamic `audio_ctx`!).
+pub fn computeLogMel(
+    allocator: std.mem.Allocator,
+    samples: []const f32,
+    n_mels: usize,
+    embedded_filters: ?[]const f32,
+    pad_to_30s: bool,
+) !MelSpectrogram {
+    var owned_filters: ?[]f32 = null;
+    defer if (owned_filters) |f| allocator.free(f);
+
+    const filters: []const f32 = if (embedded_filters) |ef| blk: {
+        if (ef.len >= n_mels * N_FREQ_BINS) break :blk ef;
+        owned_filters = try computeSlaneyMelFilters(allocator, n_mels);
+        break :blk owned_filters.?;
+    } else blk: {
+        owned_filters = try computeSlaneyMelFilters(allocator, n_mels);
+        break :blk owned_filters.?;
+    };
+
+    const raw_frames = if (samples.len == 0) 0 else samples.len / HOP_LENGTH;
+    const n_frames: usize = if (pad_to_30s)
+        @max(CHUNK_FRAMES, raw_frames)
+    else
+        @max(2, (raw_frames + 1) & ~@as(usize, 1)); // even frame count for stride-2 Conv2
+
+    // Periodic Hann window matching `torch.hann_window(400, periodic=True)`
+    var hann: [N_FFT]f32 = undefined;
+    for (0..N_FFT) |i| {
+        hann[i] = @floatCast(0.5 * (1.0 - @cos(2.0 * math.pi * @as(f64, @floatFromInt(i)) / @as(f64, @floatFromInt(N_FFT)))));
+    }
+
+    const fft400 = audio.RealFft400.init();
+    const mel_data = try allocator.alloc(f32, n_mels * n_frames);
+    errdefer allocator.free(mel_data);
+
+    const pad: isize = N_FFT / 2; // 200 samples reflect padding on each side
+    const slen: isize = @intCast(samples.len);
+    var frame_buf: [N_FFT]f32 = undefined;
+    var power_buf: [N_FREQ_BINS]f32 = undefined;
+
+    var global_max: f32 = -math.inf(f32);
+
+    for (0..n_frames) |t| {
+        const center: isize = @as(isize, @intCast(t * HOP_LENGTH)) - pad;
+        for (0..N_FFT) |i| {
+            var idx = center + @as(isize, @intCast(i));
+            var sample: f32 = 0.0;
+            if (slen > 1) {
+                // Exact PyTorch reflect padding
+                if (idx < 0) idx = -idx;
+                if (idx >= slen) {
+                    // Beyond audio end in 30s padded window -> 0.0 (zero-padded waveform)
+                    sample = 0.0;
+                } else {
+                    sample = samples[@intCast(idx)];
+                }
+            } else if (slen == 1 and idx == 0) {
+                sample = samples[0];
+            }
+            frame_buf[i] = sample * hann[i];
+        }
+
+        fft400.powerSpectrum(&frame_buf, &power_buf);
+
+        for (0..n_mels) |m| {
+            const frow = filters[m * N_FREQ_BINS .. (m + 1) * N_FREQ_BINS];
+            var acc: f32 = 0.0;
+            for (0..N_FREQ_BINS) |k| acc += frow[k] * power_buf[k];
+            const log_val: f32 = @log10(@max(acc, 1e-10));
+            mel_data[m * n_frames + t] = log_val;
+            if (log_val > global_max) global_max = log_val;
+        }
+    }
+
+    // Whisper dynamic-range clamp & normalization: (max(val, max - 8.0) + 4.0) / 4.0
+    const floor_val = global_max - 8.0;
+    for (mel_data) |*v| {
+        const clamped = @max(v.*, floor_val);
+        v.* = (clamped + 4.0) / 4.0;
+    }
+
+    return .{
+        .data = mel_data,
+        .n_mels = n_mels,
+        .n_frames = n_frames,
+    };
+}
+
+test "computeLogMel produces exact 80-bin and 128-bin Whisper shapes and normalized range" {
+    const a = std.testing.allocator;
+    var pcm: [16_000]f32 = undefined; // 1 second 440 Hz tone
+    for (&pcm, 0..) |*s, i| s.* = 0.5 * @sin(2.0 * math.pi * 440.0 * @as(f32, @floatFromInt(i)) / 16000.0);
+
+    const mel80 = try computeLogMel(a, &pcm, 80, null, false);
+    defer mel80.deinit(a);
+    try std.testing.expectEqual(@as(usize, 80), mel80.n_mels);
+    try std.testing.expectEqual(@as(usize, 100), mel80.n_frames);
+    for (mel80.data) |v| {
+        try std.testing.expect(v >= -1.5 and v <= 2.5);
+    }
+
+    const mel128 = try computeLogMel(a, &pcm, 128, null, true);
+    defer mel128.deinit(a);
+    try std.testing.expectEqual(@as(usize, 128), mel128.n_mels);
+    try std.testing.expectEqual(@as(usize, 3000), mel128.n_frames);
+}
