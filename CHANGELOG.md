@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.1.20 - 2026-12-25
+
+- feat(capi,ts,server): native 12-format CAPI/Bun exporter, raw s16le PCM FFI/HTTP ingest, and preset/lang headers (2639b9d)
+- perf(vad,mel,train): SIMD Silero Conv1d/LSTM gates, FMA Mel filterbank, and reusable LoRA scratch buffers (5f38c3f)
+- perf(decoder): duration-capped vocab pruning, pruned-exp topKLogProbs, and zero-copy KV swap in beam search (2b8f68c)
+- perf(quant,gemm,ops): stride-direct prefetched Q4_0/Q5_0/Q5_1 GEMV, MT 4x4 FP32 SGEMM, and SIMD RoPE (0b6fa97)
+
 ## v0.1.19 - 2026-12-25
 
 - feat(hub,cli): retry with exponential backoff + live progress and auto Moonshine safetensors CLI dispatch (dc7d430)
