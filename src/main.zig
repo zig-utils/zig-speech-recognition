@@ -1146,7 +1146,7 @@ fn actionModelsQuantize(ctx: *cli.BaseCommand.ParseContext) !void {
         return error.MissingArgument;
     };
     const out_path = ctx.getArgument(1) orelse {
-        ctx.setDiagnostic("missing output GGML path");
+        ctx.setDiagnostic("missing output model path (.bin/.ggml or .gguf)");
         return error.MissingArgument;
     };
     const q_name = ctx.getOption("type") orelse "q8_0";
@@ -1156,19 +1156,24 @@ fn actionModelsQuantize(ctx: *cli.BaseCommand.ParseContext) !void {
         .f16
     else if (std.ascii.eqlIgnoreCase(q_name, "q8_0"))
         .q8_0
+    else if (std.ascii.eqlIgnoreCase(q_name, "q5_1"))
+        .q5_1
     else if (std.ascii.eqlIgnoreCase(q_name, "q5_0"))
         .q5_0
+    else if (std.ascii.eqlIgnoreCase(q_name, "q4_1"))
+        .q4_1
     else if (std.ascii.eqlIgnoreCase(q_name, "q4_0"))
         .q4_0
     else {
-        ctx.setDiagnostic("unsupported --type (use f32, f16, q8_0, q5_0, or q4_0)");
+        ctx.setDiagnostic("unsupported --type (use f32, f16, q8_0, q5_1, q5_0, q4_1, or q4_0)");
         return error.InvalidArgument;
     };
 
     var model = try speech.model.hub.loadFromFile(a, app.io, in_path);
     defer model.deinit(a);
-    try speech.model.hub.saveGgmlToFile(a, app.io, out_path, &model, qtype);
-    try app.stdout.print("Quantized {s} -> {s} ({s})\n", .{ in_path, out_path, q_name });
+    try speech.model.hub.saveModelToFile(a, app.io, out_path, &model, qtype);
+    const fmt_label: []const u8 = if (out_path.len >= 5 and std.ascii.eqlIgnoreCase(out_path[out_path.len - 5 ..], ".gguf")) "GGUF v3" else "GGML";
+    try app.stdout.print("Quantized {s} -> {s} ({s}, {s})\n", .{ in_path, out_path, fmt_label, q_name });
 }
 
 fn actionBench(ctx: *cli.BaseCommand.ParseContext) !void {
@@ -1431,10 +1436,10 @@ fn buildRootCommand(allocator: std.mem.Allocator) !*cli.BaseCommand {
     models_info.action = actionModelsInfo;
     _ = try models_cmd.addCommand(models_info);
 
-    const models_quant = try cli.BaseCommand.init(allocator, "quantize", "Convert/quantize a model to GGML f32, f16, q8_0, q5_0, or q4_0");
+    const models_quant = try cli.BaseCommand.init(allocator, "quantize", "Convert/quantize a model to GGML or GGUF v3 (f32, f16, q8_0, q5_1, q5_0, q4_1, q4_0)");
     _ = try models_quant.addArgument(cli.Argument.init("input", "Input model path", .string));
-    _ = try models_quant.addArgument(cli.Argument.init("output", "Output GGML path", .string));
-    _ = try models_quant.addOption(cli.Option.init("type", "type", "Target quantization: f32, f16, q8_0, q5_0, q4_0", .string));
+    _ = try models_quant.addArgument(cli.Argument.init("output", "Output model path (.bin/.ggml or .gguf)", .string));
+    _ = try models_quant.addOption(cli.Option.init("type", "type", "Target quantization: f32, f16, q8_0, q5_1, q5_0, q4_1, q4_0", .string));
     models_quant.action = actionModelsQuantize;
     _ = try models_cmd.addCommand(models_quant);
 

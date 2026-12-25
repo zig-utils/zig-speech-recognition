@@ -93,7 +93,8 @@ pub const Redactor = struct {
         }
         for (categories, 0..) |cat, i| {
             entries[i] = .{
-                .re = try regex.Regex.compile(allocator, cat.pattern()),
+                // Non-capturing compilation keeps every pattern on zig-regex's linear-time Thompson engine!
+                .re = try regex.Regex.compileWithoutCaptures(allocator, cat.pattern(), .{}),
                 .placeholder = cat.placeholder(),
             };
             filled += 1;
@@ -108,14 +109,18 @@ pub const Redactor = struct {
     }
 
     pub fn redact(self: *const Redactor, allocator: std.mem.Allocator, input: []const u8) ![]u8 {
-        var current = try allocator.dupe(u8, input);
-        errdefer allocator.free(current);
+        var owned: ?[]u8 = null;
+        errdefer if (owned) |buf| allocator.free(buf);
+        var current: []const u8 = input;
         for (self.compiled) |*entry| {
+            // Fast-path zero-allocation skip for clean speech segments (no PII present)
+            if (!(try entry.re.isMatch(current))) continue;
             const next = try entry.re.replaceAll(allocator, current, entry.placeholder);
-            allocator.free(current);
+            if (owned) |prev| allocator.free(prev);
+            owned = next;
             current = next;
         }
-        return current;
+        return owned orelse try allocator.dupe(u8, input);
     }
 };
 
@@ -144,4 +149,12 @@ test "redactText and Redactor redact emails, phones, SSNs, URLs, and DOBs via zi
     try std.testing.expect(std.mem.indexOf(u8, out, "[REDACTED:SSN]") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "[REDACTED:DOB]") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "[REDACTED:URL]") != null);
+
+    // Clean segment fast-path (zero matches across all 7 categories)
+    var r = try Redactor.init(a, cats);
+    defer r.deinit();
+    const clean = "The quick brown fox jumps over the lazy dog.";
+    const unchanged = try r.redact(a, clean);
+    defer a.free(unchanged);
+    try std.testing.expectEqualStrings(clean, unchanged);
 }

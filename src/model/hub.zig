@@ -362,6 +362,21 @@ pub fn defaultCacheDir(allocator: std.mem.Allocator, environ_map: ?*const std.pr
     return allocator.dupe(u8, ".zsr-cache/models");
 }
 
+/// Save a loaded `WhisperModel` to disk, automatically selecting **GGUF v3** (32-byte aligned)
+/// when `path` ends with `.gguf` and **GGML** (`.bin`/`.ggml`) otherwise!
+pub fn saveModelToFile(allocator: std.mem.Allocator, io: std.Io, path: []const u8, model: *const WhisperModel, target_q: quant.QuantType) !void {
+    if (std.fs.path.dirname(path)) |dir| {
+        if (dir.len > 0) try std.Io.Dir.cwd().createDirPath(io, dir);
+    }
+    const is_gguf = path.len >= 5 and std.ascii.eqlIgnoreCase(path[path.len - 5 ..], ".gguf");
+    const blob = if (is_gguf)
+        try gguf.saveToBytes(allocator, model, target_q)
+    else
+        try ggml.saveToBytes(allocator, model, target_q);
+    defer allocator.free(blob);
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = blob });
+}
+
 pub fn saveGgmlToFile(allocator: std.mem.Allocator, io: std.Io, path: []const u8, model: *const WhisperModel, target_q: quant.QuantType) !void {
     if (std.fs.path.dirname(path)) |dir| {
         if (dir.len > 0) try std.Io.Dir.cwd().createDirPath(io, dir);
