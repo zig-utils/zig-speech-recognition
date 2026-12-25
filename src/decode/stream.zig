@@ -17,6 +17,8 @@ pub const StreamOptions = struct {
     agreement_n: usize = 2,
     /// Minimum RMS speech energy required to trigger decoding (skips pure silence chunks!).
     silence_rms_threshold: f32 = 0.004,
+    /// Trailing silence duration (ms) that automatically commits pending tentative words & resets window.
+    silence_commit_ms: u32 = 1200,
     decode: decoder.DecodeOptions = .{
         .without_timestamps = true,
         .temperature_fallback = false,
@@ -44,6 +46,7 @@ pub const StreamSession = struct {
     pcm_buf: std.ArrayList(f32) = .empty,
     prompt_tokens: std.ArrayList(u32) = .empty,
     samples_since_decode: usize = 0,
+    trailing_silence_samples: usize = 0,
     total_samples_seen: u64 = 0,
     prev_hypothesis: []u8 = &.{},
     confirmed_prefix_len: usize = 0,
@@ -66,6 +69,7 @@ pub const StreamSession = struct {
         self.pcm_buf.clearRetainingCapacity();
         self.prompt_tokens.clearRetainingCapacity();
         self.samples_since_decode = 0;
+        self.trailing_silence_samples = 0;
         self.total_samples_seen = 0;
         if (self.prev_hypothesis.len > 0) {
             self.allocator.free(self.prev_hypothesis);
@@ -76,8 +80,14 @@ pub const StreamSession = struct {
 
     fn bufferRms(samples: []const f32) f32 {
         if (samples.len == 0) return 0.0;
-        var sq: f64 = 0.0;
-        for (samples) |s| sq += @as(f64, s) * @as(f64, s);
+        var sq_v: @Vector(4, f32) = @splat(0.0);
+        var i: usize = 0;
+        while (i + 4 <= samples.len) : (i += 4) {
+            const sv: @Vector(4, f32) = samples[i..][0..4].*;
+            sq_v = @mulAdd(@Vector(4, f32), sv, sv, sq_v);
+        }
+        var sq: f64 = @reduce(.Add, sq_v);
+        while (i < samples.len) : (i += 1) sq += @as(f64, samples[i]) * @as(f64, samples[i]);
         return @floatCast(@sqrt(sq / @as(f64, @floatFromInt(samples.len))));
     }
 
@@ -99,21 +109,50 @@ pub const StreamSession = struct {
         }
         self.samples_since_decode = 0;
 
-        // Fast energy VAD gate: skip Whisper inference during pure silence pauses!
-        const check_len = @min(self.pcm_buf.items.len, step_samples * 2);
+        // Fast energy VAD gate + endpoint silence auto-commit!
+        const check_len = @min(self.pcm_buf.items.len, step_samples);
         const tail_rms = bufferRms(self.pcm_buf.items[self.pcm_buf.items.len - check_len ..]);
-        if (tail_rms < self.opts.silence_rms_threshold and self.prev_hypothesis.len == 0) {
-            // Keep at most 1s of silence lead-in
-            if (self.pcm_buf.items.len > 16_000) {
-                const drop = self.pcm_buf.items.len - 16_000;
-                std.mem.copyForwards(f32, self.pcm_buf.items[0..16_000], self.pcm_buf.items[drop..]);
-                self.pcm_buf.items.len = 16_000;
+        if (tail_rms < self.opts.silence_rms_threshold) {
+            self.trailing_silence_samples += step_samples;
+            const commit_samples: usize = (@as(usize, self.opts.silence_commit_ms) * 16_000) / 1000;
+            if (self.prev_hypothesis.len == 0) {
+                // Keep at most 1s of silence lead-in
+                if (self.pcm_buf.items.len > 16_000) {
+                    const drop = self.pcm_buf.items.len - 16_000;
+                    std.mem.copyForwards(f32, self.pcm_buf.items[0..16_000], self.pcm_buf.items[drop..]);
+                    self.pcm_buf.items.len = 16_000;
+                }
+                return .{
+                    .confirmed_text = try self.allocator.dupe(u8, ""),
+                    .tentative_text = try self.allocator.dupe(u8, ""),
+                    .audio_cursor_ms = cursor_ms,
+                };
+            } else if (self.opts.silence_commit_ms > 0 and self.trailing_silence_samples >= commit_samples) {
+                // Clean utterance pause detected: finalize remaining tentative words and reset window!
+                const rem = std.mem.trim(u8, self.prev_hypothesis[self.confirmed_prefix_len..], " ");
+                const committed = try self.allocator.dupe(u8, rem);
+                if (self.model.tokenizer.encode(self.allocator, self.prev_hypothesis)) |toks| {
+                    defer self.allocator.free(toks);
+                    try self.prompt_tokens.appendSlice(self.allocator, toks);
+                    if (self.prompt_tokens.items.len > 96) {
+                        const drop_t = self.prompt_tokens.items.len - 96;
+                        std.mem.copyForwards(u32, self.prompt_tokens.items[0..96], self.prompt_tokens.items[drop_t..]);
+                        self.prompt_tokens.items.len = 96;
+                    }
+                } else |_| {}
+                self.pcm_buf.clearRetainingCapacity();
+                self.allocator.free(self.prev_hypothesis);
+                self.prev_hypothesis = &.{};
+                self.confirmed_prefix_len = 0;
+                self.trailing_silence_samples = 0;
+                return .{
+                    .confirmed_text = committed,
+                    .tentative_text = try self.allocator.dupe(u8, ""),
+                    .audio_cursor_ms = cursor_ms,
+                };
             }
-            return .{
-                .confirmed_text = try self.allocator.dupe(u8, ""),
-                .tentative_text = try self.allocator.dupe(u8, ""),
-                .audio_cursor_ms = cursor_ms,
-            };
+        } else {
+            self.trailing_silence_samples = 0;
         }
 
         // Decode active rolling window with dynamic audio_ctx for low latency!

@@ -64,18 +64,26 @@ pub fn detectSpeechSpans(
     const speech_flags = try allocator.alloc(bool, n_frames);
     defer allocator.free(speech_flags);
 
-    // 1. SIMD per-frame RMS, log-energy (dB), and zero-crossing rate
+    // 1. SIMD per-frame RMS, log-energy (dB), and vectorized zero-crossing rate
+    const zero_v8: @Vector(8, f32) = @splat(0.0);
     for (0..n_frames) |fi| {
         const seg = pcm_16k[fi * hop .. fi * hop + frame_len];
-        var sq_v: @Vector(4, f32) = @splat(0.0);
+        var sq_v: @Vector(8, f32) = @splat(0.0);
         var i: usize = 0;
-        while (i < frame_len) : (i += 4) {
-            const sv: @Vector(4, f32) = seg[i..][0..4].*;
-            sq_v = @mulAdd(@Vector(4, f32), sv, sv, sq_v);
+        while (i + 8 <= frame_len) : (i += 8) {
+            const sv: @Vector(8, f32) = seg[i..][0..8].*;
+            sq_v = @mulAdd(@Vector(8, f32), sv, sv, sq_v);
         }
         const sq: f64 = @reduce(.Add, sq_v);
         var zc: usize = 0;
-        for (1..frame_len) |zi| {
+        var zi: usize = 1;
+        while (zi + 8 <= frame_len) : (zi += 8) {
+            const cur_pos = @as(@Vector(8, f32), seg[zi..][0..8].*) >= zero_v8;
+            const prev_pos = @as(@Vector(8, f32), seg[zi - 1 ..][0..8].*) >= zero_v8;
+            const diff_bits: u8 = @bitCast(cur_pos != prev_pos);
+            zc += @popCount(diff_bits);
+        }
+        while (zi < frame_len) : (zi += 1) {
             if ((seg[zi] >= 0) != (seg[zi - 1] >= 0)) zc += 1;
         }
         const rms: f32 = @floatCast(@sqrt(sq / @as(f64, @floatFromInt(frame_len))));
