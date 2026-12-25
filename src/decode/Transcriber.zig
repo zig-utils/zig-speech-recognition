@@ -75,6 +75,7 @@ pub const TranscribeOptions = struct {
     hotword_boost: f32 = 2.5,
     beam_size: usize = 1,
     best_of: usize = 1,
+    patience: f32 = 1.0,
     repetition_penalty: f32 = 1.0,
     temperature: f32 = 0.0,
     temperature_fallback: bool = true,
@@ -222,6 +223,7 @@ pub fn transcribePcm16k(
             .language = opts.language,
             .beam_size = opts.beam_size,
             .best_of = opts.best_of,
+            .patience = opts.patience,
             .repetition_penalty = opts.repetition_penalty,
             .temperature = opts.temperature,
             .temperature_fallback = opts.temperature_fallback,
@@ -292,7 +294,9 @@ pub fn transcribePcm16k(
         const sub_ranges = try splitTimestampSubSegments(allocator, model, decoded.tokens, span.startMs(), span.endMs());
         defer allocator.free(sub_ranges);
 
-        for (sub_ranges) |sr| {
+        // Partition DTW words monotonically across sub-segments (every word assigned exactly once!)
+        var word_cursor: usize = 0;
+        for (sub_ranges, 0..) |sr, sr_idx| {
             const sub_raw = try model.tokenizer.decode(allocator, decoded.tokens[sr.tok_start..sr.tok_end]);
             defer allocator.free(sub_raw);
             const sub_trim = std.mem.trim(u8, sub_raw, " \t\r\n");
@@ -309,26 +313,39 @@ pub fn transcribePcm16k(
                 try allocator.dupe(u8, sub_trim);
             errdefer allocator.free(seg_text);
 
-            // Slice words belonging to this sub-segment's time window
+            // Partition aligned words strictly once into this sub-segment (zero duplicates, zero drops!)
             var seg_words: []align_mod.WordTiming = &.{};
-            if (chunk_words.len > 0) {
-                var wlist: std.ArrayList(align_mod.WordTiming) = .empty;
-                errdefer {
-                    for (wlist.items) |w| w.deinit(allocator);
-                    wlist.deinit(allocator);
+            if (chunk_words.len > 0 and word_cursor < chunk_words.len) {
+                const is_last = (sr_idx + 1 == sub_ranges.len);
+                const w_start = word_cursor;
+                if (is_last) {
+                    word_cursor = chunk_words.len;
+                } else {
+                    while (word_cursor < chunk_words.len) : (word_cursor += 1) {
+                        const w = chunk_words[word_cursor];
+                        const mid = (w.start_ms + w.end_ms) / 2;
+                        if (mid >= sr.end_ms) break;
+                    }
                 }
-                for (chunk_words) |w| {
-                    const mid = (w.start_ms + w.end_ms) / 2;
-                    if (sub_ranges.len == 1 or (mid >= sr.start_ms and mid <= sr.end_ms + 40)) {
-                        try wlist.append(allocator, .{
+                const count = word_cursor - w_start;
+                if (count > 0) {
+                    var wlist = try allocator.alloc(align_mod.WordTiming, count);
+                    var filled: usize = 0;
+                    errdefer {
+                        for (wlist[0..filled]) |w| w.deinit(allocator);
+                        allocator.free(wlist);
+                    }
+                    for (chunk_words[w_start..word_cursor], 0..) |w, wi| {
+                        wlist[wi] = .{
                             .text = try allocator.dupe(u8, w.text),
                             .start_ms = w.start_ms,
                             .end_ms = w.end_ms,
                             .probability = w.probability,
-                        });
+                        };
+                        filled += 1;
                     }
+                    seg_words = wlist;
                 }
-                seg_words = try wlist.toOwnedSlice(allocator);
             }
 
             try segments.append(allocator, .{
@@ -447,20 +464,10 @@ fn computeChunkWordTimings(
             .enc_len = cross_kv.enc_len,
             .n_tokens = seq.len,
         };
-        // Pass empty logits slice to skip the wasted 51,865-row vocab projection during DTW alignment!
+        // Pass empty logits slice to skip the wasted 51,865-row vocab projection during DTW alignment,
+        // and run zero-copy strided DTW directly on `probs_buf` skipping row 0 (SOT)!
         try engine.decodeTokens(allocator, model, seq, cross_kv, &align_kv, &.{}, false, &align_out, n_threads);
-
-        // Slice probabilities to `[n_align_heads, n_toks, enc_frames]` (skipping initial SOT row)
-        const trimmed_w = try allocator.alloc(f32, n_align_heads * n_toks * enc_frames);
-        defer allocator.free(trimmed_w);
-        for (0..n_align_heads) |hi| {
-            for (0..n_toks) |ti| {
-                const src_off = (hi * seq.len + (ti + 1)) * cross_kv.enc_len;
-                const dst_off = (hi * n_toks + ti) * enc_frames;
-                @memcpy(trimmed_w[dst_off .. dst_off + enc_frames], probs_buf[src_off .. src_off + enc_frames]);
-            }
-        }
-        try align_mod.dtwAlign(allocator, trimmed_w, n_align_heads, n_toks, enc_frames, tok_starts, tok_ends);
+        try align_mod.dtwAlignStrided(allocator, probs_buf, n_align_heads, n_toks, enc_frames, seq.len, 1, cross_kv.enc_len, tok_starts, tok_ends);
     } else {
         try align_mod.dtwAlign(allocator, &.{}, 0, n_toks, enc_frames, tok_starts, tok_ends);
     }

@@ -93,8 +93,29 @@ pub fn compressionRatio(allocator: std.mem.Allocator, text: []const u8) f32 {
     return @as(f32, @floatFromInt(text.len)) / @as(f32, @floatFromInt(comp_len));
 }
 
-/// Detect real-time looping token n-grams (`n = 3..12` repeated >= 3 times consecutively).
+/// Detect real-time looping token n-grams:
+/// - 1-token stutter repeated >= 6x consecutively
+/// - 2-token bigram stutter repeated >= 4x consecutively
+/// - 3..12-token phrase loop repeated >= 3x consecutively
 pub fn hasRepetitionLoop(tokens: []const u32) bool {
+    if (tokens.len >= 6) {
+        const last = tokens[tokens.len - 1];
+        var same = true;
+        for (tokens[tokens.len - 6 .. tokens.len - 1]) |t| {
+            if (t != last) {
+                same = false;
+                break;
+            }
+        }
+        if (same) return true;
+    }
+    if (tokens.len >= 8) {
+        const a = tokens[tokens.len - 2 .. tokens.len];
+        const b = tokens[tokens.len - 4 .. tokens.len - 2];
+        const c = tokens[tokens.len - 6 .. tokens.len - 4];
+        const d = tokens[tokens.len - 8 .. tokens.len - 6];
+        if (std.mem.eql(u32, a, b) and std.mem.eql(u32, b, c) and std.mem.eql(u32, c, d)) return true;
+    }
     if (tokens.len < 9) return false;
     var n: usize = 3;
     while (n <= 12) : (n += 1) {
@@ -105,6 +126,25 @@ pub fn hasRepetitionLoop(tokens: []const u32) bool {
         if (std.mem.eql(u32, a, b) and std.mem.eql(u32, b, c)) return true;
     }
     return false;
+}
+
+/// Exact non-suppressed `[start, end)` output-vocabulary slice for the next decoder step:
+/// - `without_timestamps` or double-timestamp -> skip 1,501 timestamp rows
+/// - closing timestamp after text -> skip ALL 50,256 text rows (32x faster segment boundary!)
+inline fn computeVocabRange(model: *const WhisperModel, generated: []const u32, opts: DecodeOptions) struct { start: usize, end: usize } {
+    const n_vocab: usize = model.hparams.n_vocab;
+    const sp = model.tokenizer.special;
+    if (opts.without_timestamps) {
+        return .{ .start = 0, .end = @min(@as(usize, sp.timestamp_begin), n_vocab) };
+    }
+    if (generated.len >= 1 and sp.isTimestamp(generated[generated.len - 1])) {
+        const penult_ts = generated.len < 2 or sp.isTimestamp(generated[generated.len - 2]);
+        if (penult_ts) {
+            return .{ .start = 0, .end = @min(@as(usize, sp.timestamp_begin), n_vocab) };
+        }
+        return .{ .start = @min(@as(usize, sp.eot), n_vocab), .end = n_vocab };
+    }
+    return .{ .start = 0, .end = n_vocab };
 }
 
 /// Apply exact OpenAI Whisper `ApplyTimestampRules`, `suppress_blank`, `non_speech_tokens`,
@@ -479,22 +519,9 @@ fn decodeOnce(
         if (hasRepetitionLoop(tokens.items)) break;
         if (self_kv.len + 1 >= h.n_text_ctx) break;
 
-        // Prune suppressed rows of the 51,865-row vocab head before computing `d_te`:
-        // - `without_timestamps` or double-timestamp -> skip 1,501 timestamp rows
-        // - closing timestamp after text -> skip ALL 50,256 text rows (32x faster segment boundary!)
-        var v_start: usize = 0;
-        var v_end: usize = h.n_vocab;
-        if (opts.without_timestamps) {
-            v_end = @min(@as(usize, sp.timestamp_begin), h.n_vocab);
-        } else if (tokens.items.len >= 1 and sp.isTimestamp(tokens.items[tokens.items.len - 1])) {
-            const penult_ts = tokens.items.len < 2 or sp.isTimestamp(tokens.items[tokens.items.len - 2]);
-            if (penult_ts) {
-                v_end = @min(@as(usize, sp.timestamp_begin), h.n_vocab);
-            } else {
-                v_start = @min(@as(usize, sp.eot), h.n_vocab);
-            }
-        }
-        try engine.decodeTokensRangeWithWorkspace(allocator, &ws, model, &.{picked.id}, cross_kv, &self_kv, logits, false, v_start, v_end, null, opts.n_threads);
+        // Prune suppressed rows of the 51,865-row vocab head before computing `d_te`
+        const vr = computeVocabRange(model, tokens.items, opts);
+        try engine.decodeTokensRangeWithWorkspace(allocator, &ws, model, &.{picked.id}, cross_kv, &self_kv, logits, false, vr.start, vr.end, null, opts.n_threads);
     }
 
     const text = try model.tokenizer.decode(allocator, tokens.items);
@@ -559,6 +586,20 @@ fn decodeSpeculative(
     try engine.decodeTokensWithWorkspace(allocator, &d_ws, draft, prompt, draft_cross, &d_kv, d_logits, false, null, opts.n_threads);
 
     const no_speech_prob = computeNoSpeechProb(t_logits[0..th.n_vocab], sp.no_speech);
+    if (no_speech_prob > @max(opts.no_speech_threshold, 0.92)) {
+        return .{
+            .tokens = try allocator.alloc(u32, 0),
+            .token_probs = try allocator.alloc(f32, 0),
+            .text = try allocator.dupe(u8, ""),
+            .language = lang_code,
+            .language_prob = lang_prob,
+            .avg_logprob = -1.5,
+            .no_speech_prob = no_speech_prob,
+            .compression_ratio = 1.0,
+            .temperature_used = 0.0,
+            .fallback_triggered = false,
+        };
+    }
 
     var tokens: std.ArrayList(u32) = .empty;
     errdefer tokens.deinit(allocator);
@@ -609,7 +650,8 @@ fn decodeSpeculative(
         var n_drafted: usize = 0;
         var cur_d_tok = last_accepted;
         while (n_drafted < K and d_kv.len + 1 < dh.n_text_ctx) : (n_drafted += 1) {
-            try engine.decodeTokensWithWorkspace(allocator, &d_ws, draft, &.{cur_d_tok}, draft_cross, &d_kv, d_logits, false, null, opts.n_threads);
+            const dvr = computeVocabRange(draft, draft_hist.items, opts);
+            try engine.decodeTokensRangeWithWorkspace(allocator, &d_ws, draft, &.{cur_d_tok}, draft_cross, &d_kv, d_logits, false, dvr.start, dvr.end, null, opts.n_threads);
             applyLogitRules(draft, d_logits, draft_hist.items, opts, audio_duration_ms);
             const dp = pickToken(d_logits, 0.0, prng.random());
             if (dp.id == sp.eot) break;
@@ -668,7 +710,8 @@ fn decodeSpeculative(
     };
 }
 
-/// Beam Search decoder with length penalty and KV-cache prefix branching.
+/// Beam Search decoder with exact `patience`, length penalty, vocab-range pruning,
+/// and zero-alloc per-step KV/token scratch reuse.
 fn decodeBeamSearch(
     allocator: std.mem.Allocator,
     model: *const WhisperModel,
@@ -682,13 +725,19 @@ fn decodeBeamSearch(
     const h = model.hparams;
     const sp = model.tokenizer.special;
     const B = @min(opts.beam_size, 8);
+    const max_finished: usize = @max(B, @as(usize, @intFromFloat(@ceil(@as(f32, @floatFromInt(B)) * @max(opts.patience, 1.0)))));
 
     const Beam = struct {
         kv: SelfKVCache,
         tokens: std.ArrayList(u32) = .empty,
         probs: std.ArrayList(f32) = .empty,
         score: f64 = 0.0,
-        finished: bool = false,
+    };
+    const FinishedBeam = struct {
+        tokens: []u32,
+        probs: []f32,
+        score: f64,
+        norm_score: f64,
     };
 
     var beams = try allocator.alloc(Beam, B);
@@ -714,12 +763,21 @@ fn decodeBeamSearch(
         allocator.free(beams);
     }
 
+    var finished: std.ArrayList(FinishedBeam) = .empty;
+    defer {
+        for (finished.items) |fb| {
+            allocator.free(fb.tokens);
+            allocator.free(fb.probs);
+        }
+        finished.deinit(allocator);
+    }
+
     const logits = try allocator.alloc(f32, h.n_vocab);
     defer allocator.free(logits);
     var ws: engine.DecodeWorkspace = .{};
     defer ws.deinit(allocator);
 
-    // Pre-allocate scratch KV caches ONCE across all beam steps (eliminates per-step KV allocs!)
+    // Pre-allocate scratch KV caches and token/prob buffers ONCE across all beam steps!
     const scratch_kvs = try allocator.alloc(SelfKVCache, B);
     var sk_init: usize = 0;
     errdefer {
@@ -735,9 +793,32 @@ fn decodeBeamSearch(
         allocator.free(scratch_kvs);
     }
 
+    var scratch_toks: [8]std.ArrayList(u32) = @splat(.empty);
+    var scratch_probs: [8]std.ArrayList(f32) = @splat(.empty);
+    defer {
+        for (0..B) |i| {
+            scratch_toks[i].deinit(allocator);
+            scratch_probs[i].deinit(allocator);
+        }
+    }
+
     // Prefill beam 0 with prompt
     try engine.decodeTokensWithWorkspace(allocator, &ws, model, prompt, cross_kv, &beams[0].kv, logits, false, null, opts.n_threads);
     const no_speech_prob = computeNoSpeechProb(logits, sp.no_speech);
+    if (no_speech_prob > @max(opts.no_speech_threshold, 0.92)) {
+        return .{
+            .tokens = try allocator.alloc(u32, 0),
+            .token_probs = try allocator.alloc(f32, 0),
+            .text = try allocator.dupe(u8, ""),
+            .language = lang_code,
+            .language_prob = lang_prob,
+            .avg_logprob = -1.5,
+            .no_speech_prob = no_speech_prob,
+            .compression_ratio = 1.0,
+            .temperature_used = 0.0,
+            .fallback_triggered = false,
+        };
+    }
 
     // Step 0 expansion from beam 0
     applyLogitRules(model, logits, &.{}, opts, audio_duration_ms);
@@ -748,16 +829,20 @@ fn decodeBeamSearch(
 
     var active_beams: usize = 0;
     for (0..k0) |i| {
-        if (i > 0) beams[i].kv.copyPrefixFrom(&beams[0].kv);
         if (top_ids[i] == sp.eot) {
-            beams[i].finished = true;
-            beams[i].score = top_lps[i];
+            try finished.append(allocator, .{
+                .tokens = try allocator.alloc(u32, 0),
+                .probs = try allocator.alloc(f32, 0),
+                .score = top_lps[i],
+                .norm_score = top_lps[i],
+            });
         } else {
-            try beams[i].tokens.append(allocator, top_ids[i]);
-            try beams[i].probs.append(allocator, @exp(top_lps[i]));
-            beams[i].score = top_lps[i];
+            if (active_beams > 0) beams[active_beams].kv.copyPrefixFrom(&beams[0].kv);
+            try beams[active_beams].tokens.append(allocator, top_ids[i]);
+            try beams[active_beams].probs.append(allocator, @exp(top_lps[i]));
+            beams[active_beams].score = top_lps[i];
+            active_beams += 1;
         }
-        active_beams += 1;
     }
 
     const Cand = struct { parent: usize, tok: u32, lp: f32, total_score: f64, rank_score: f64 };
@@ -766,20 +851,24 @@ fn decodeBeamSearch(
 
     const max_steps = @min(opts.max_tokens, h.n_text_ctx -| prompt.len);
     for (1..max_steps) |_| {
-        var all_done = true;
+        if (active_beams == 0 or finished.items.len >= max_finished) break;
         cands.clearRetainingCapacity();
 
         for (0..active_beams) |bi| {
-            if (beams[bi].finished or beams[bi].kv.len + 1 >= h.n_text_ctx or hasRepetitionLoop(beams[bi].tokens.items)) {
-                beams[bi].finished = true;
+            if (beams[bi].kv.len + 1 >= h.n_text_ctx or hasRepetitionLoop(beams[bi].tokens.items)) {
                 const len_f: f64 = @floatFromInt(@max(beams[bi].tokens.items.len, 1));
-                const rscore = beams[bi].score / math.pow(f64, len_f, @as(f64, opts.length_penalty));
-                try cands.append(allocator, .{ .parent = bi, .tok = sp.eot, .lp = 0.0, .total_score = beams[bi].score, .rank_score = rscore });
+                const norm = beams[bi].score / math.pow(f64, len_f, @as(f64, opts.length_penalty));
+                try finished.append(allocator, .{
+                    .tokens = try allocator.dupe(u32, beams[bi].tokens.items),
+                    .probs = try allocator.dupe(f32, beams[bi].probs.items),
+                    .score = beams[bi].score,
+                    .norm_score = norm,
+                });
                 continue;
             }
-            all_done = false;
             const last_t = beams[bi].tokens.items[beams[bi].tokens.items.len - 1];
-            try engine.decodeTokensWithWorkspace(allocator, &ws, model, &.{last_t}, cross_kv, &beams[bi].kv, logits, false, null, opts.n_threads);
+            const bvr = computeVocabRange(model, beams[bi].tokens.items, opts);
+            try engine.decodeTokensRangeWithWorkspace(allocator, &ws, model, &.{last_t}, cross_kv, &beams[bi].kv, logits, false, bvr.start, bvr.end, null, opts.n_threads);
             applyLogitRules(model, logits, beams[bi].tokens.items, opts, audio_duration_ms);
             ops.logSoftmaxInplace(logits);
             const kk = topK(logits, B, &top_ids, &top_lps);
@@ -796,7 +885,7 @@ fn decodeBeamSearch(
                 });
             }
         }
-        if (all_done or cands.items.len == 0) break;
+        if (cands.items.len == 0) break;
 
         // Sort candidates by length-normalized score descending
         std.mem.sort(Cand, cands.items, {}, struct {
@@ -805,68 +894,87 @@ fn decodeBeamSearch(
             }
         }.cmp);
 
-        const next_b = @min(B, cands.items.len);
-        var next_toks: [8][]u32 = undefined;
-        var next_probs: [8][]f32 = undefined;
-        var nk_init: usize = 0;
-        defer {
-            for (0..nk_init) |i| {
-                allocator.free(next_toks[i]);
-                allocator.free(next_probs[i]);
-            }
-        }
-
-        for (0..next_b) |i| {
-            const cand = cands.items[i];
+        var next_b: usize = 0;
+        var sel_cands: [8]Cand = undefined;
+        for (cands.items) |cand| {
             const p = &beams[cand.parent];
-            scratch_kvs[i].copyPrefixFrom(&p.kv);
-            next_toks[i] = try allocator.dupe(u32, p.tokens.items);
-            next_probs[i] = try allocator.dupe(f32, p.probs.items);
-            nk_init += 1;
+            if (cand.tok == sp.eot) {
+                if (finished.items.len < max_finished) {
+                    const len_f: f64 = @floatFromInt(@max(p.tokens.items.len, 1));
+                    const norm = cand.total_score / math.pow(f64, len_f, @as(f64, opts.length_penalty));
+                    try finished.append(allocator, .{
+                        .tokens = try allocator.dupe(u32, p.tokens.items),
+                        .probs = try allocator.dupe(f32, p.probs.items),
+                        .score = cand.total_score,
+                        .norm_score = norm,
+                    });
+                }
+                continue;
+            }
+            if (next_b < B) {
+                scratch_kvs[next_b].copyPrefixFrom(&p.kv);
+                scratch_toks[next_b].clearRetainingCapacity();
+                try scratch_toks[next_b].appendSlice(allocator, p.tokens.items);
+                scratch_probs[next_b].clearRetainingCapacity();
+                try scratch_probs[next_b].appendSlice(allocator, p.probs.items);
+                sel_cands[next_b] = cand;
+                next_b += 1;
+            }
+            if (next_b == B and finished.items.len >= max_finished) break;
         }
 
         for (0..next_b) |i| {
-            const cand = cands.items[i];
+            const cand = sel_cands[i];
             beams[i].kv.copyPrefixFrom(&scratch_kvs[i]);
             beams[i].tokens.clearRetainingCapacity();
-            try beams[i].tokens.appendSlice(allocator, next_toks[i]);
+            try beams[i].tokens.appendSlice(allocator, scratch_toks[i].items);
+            try beams[i].tokens.append(allocator, cand.tok);
             beams[i].probs.clearRetainingCapacity();
-            try beams[i].probs.appendSlice(allocator, next_probs[i]);
+            try beams[i].probs.appendSlice(allocator, scratch_probs[i].items);
+            try beams[i].probs.append(allocator, @exp(cand.lp));
             beams[i].score = cand.total_score;
-            if (cand.tok == sp.eot) {
-                beams[i].finished = true;
-            } else {
-                beams[i].finished = false;
-                try beams[i].tokens.append(allocator, cand.tok);
-                try beams[i].probs.append(allocator, @exp(cand.lp));
-            }
         }
         active_beams = next_b;
     }
 
-    // Pick highest length-penalized beam
-    var best_i: usize = 0;
+    // Pick highest length-penalized hypothesis from `finished` pool (or active beams if none finished)
+    var best_toks: []const u32 = &.{};
+    var best_probs: []const f32 = &.{};
+    var best_score: f64 = 0.0;
     var best_norm: f64 = -math.inf(f64);
-    for (0..active_beams) |i| {
-        const len_f: f64 = @floatFromInt(@max(beams[i].tokens.items.len, 1));
-        const norm = beams[i].score / math.pow(f64, len_f, @as(f64, opts.length_penalty));
-        if (norm > best_norm) {
-            best_norm = norm;
-            best_i = i;
+
+    if (finished.items.len > 0) {
+        for (finished.items) |fb| {
+            if (fb.norm_score > best_norm) {
+                best_norm = fb.norm_score;
+                best_toks = fb.tokens;
+                best_probs = fb.probs;
+                best_score = fb.score;
+            }
+        }
+    } else {
+        for (0..active_beams) |i| {
+            const len_f: f64 = @floatFromInt(@max(beams[i].tokens.items.len, 1));
+            const norm = beams[i].score / math.pow(f64, len_f, @as(f64, opts.length_penalty));
+            if (norm > best_norm) {
+                best_norm = norm;
+                best_toks = beams[i].tokens.items;
+                best_probs = beams[i].probs.items;
+                best_score = beams[i].score;
+            }
         }
     }
 
-    const chosen = &beams[best_i];
-    const text = try model.tokenizer.decode(allocator, chosen.tokens.items);
+    const text = try model.tokenizer.decode(allocator, best_toks);
     errdefer allocator.free(text);
-    const avg_lp: f32 = if (chosen.tokens.items.len > 0)
-        @floatCast(chosen.score / @as(f64, @floatFromInt(chosen.tokens.items.len)))
+    const avg_lp: f32 = if (best_toks.len > 0)
+        @floatCast(best_score / @as(f64, @floatFromInt(best_toks.len)))
     else
         0.0;
 
     return .{
-        .tokens = try allocator.dupe(u32, chosen.tokens.items),
-        .token_probs = try allocator.dupe(f32, chosen.probs.items),
+        .tokens = try allocator.dupe(u32, best_toks),
+        .token_probs = try allocator.dupe(f32, best_probs),
         .text = text,
         .language = lang_code,
         .language_prob = lang_prob,
@@ -874,7 +982,7 @@ fn decodeBeamSearch(
         .no_speech_prob = no_speech_prob,
         .compression_ratio = compressionRatio(allocator, text),
         .temperature_used = 0.0,
-        .fallback_triggered = hasRepetitionLoop(chosen.tokens.items),
+        .fallback_triggered = hasRepetitionLoop(best_toks),
     };
 }
 
@@ -988,6 +1096,10 @@ test "compressionRatio detects repetitive hallucinations and hasRepetitionLoop c
 
     const loop_toks = [_]u32{ 10, 20, 30, 10, 20, 30, 10, 20, 30 };
     try std.testing.expect(hasRepetitionLoop(&loop_toks));
+    const stutter_1 = [_]u32{ 42, 42, 42, 42, 42, 42 };
+    try std.testing.expect(hasRepetitionLoop(&stutter_1));
+    const stutter_2 = [_]u32{ 7, 8, 7, 8, 7, 8, 7, 8 };
+    try std.testing.expect(hasRepetitionLoop(&stutter_2));
     const clean_toks = [_]u32{ 10, 20, 30, 40, 50, 60, 70, 80, 90 };
     try std.testing.expect(!hasRepetitionLoop(&clean_toks));
 }

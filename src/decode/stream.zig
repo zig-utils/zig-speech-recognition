@@ -49,7 +49,12 @@ pub const StreamSession = struct {
     trailing_silence_samples: usize = 0,
     total_samples_seen: u64 = 0,
     prev_hypothesis: []u8 = &.{},
+    /// Additional hypothesis history when `opts.agreement_n > 2` (LocalAgreement-N up to N=8).
+    extra_hyps: [6][]u8 = @splat(&.{}),
+    extra_count: usize = 0,
     confirmed_prefix_len: usize = 0,
+    /// Reusable CrossKVCache across streaming steps (eliminates per-step multi-MB alloc/free!).
+    cross_kv: ?kv_mod.CrossKVCache = null,
 
     pub fn init(allocator: std.mem.Allocator, model: *const wm_mod.WhisperModel, opts: StreamOptions) StreamSession {
         return .{
@@ -63,6 +68,8 @@ pub const StreamSession = struct {
         self.pcm_buf.deinit(self.allocator);
         self.prompt_tokens.deinit(self.allocator);
         if (self.prev_hypothesis.len > 0) self.allocator.free(self.prev_hypothesis);
+        for (self.extra_hyps[0..self.extra_count]) |eh| self.allocator.free(eh);
+        if (self.cross_kv) |*ckv| ckv.deinit(self.allocator);
     }
 
     pub fn reset(self: *StreamSession) void {
@@ -75,6 +82,8 @@ pub const StreamSession = struct {
             self.allocator.free(self.prev_hypothesis);
             self.prev_hypothesis = &.{};
         }
+        for (self.extra_hyps[0..self.extra_count]) |eh| self.allocator.free(eh);
+        self.extra_count = 0;
         self.confirmed_prefix_len = 0;
     }
 
@@ -143,6 +152,8 @@ pub const StreamSession = struct {
                 self.pcm_buf.clearRetainingCapacity();
                 self.allocator.free(self.prev_hypothesis);
                 self.prev_hypothesis = &.{};
+                for (self.extra_hyps[0..self.extra_count]) |eh| self.allocator.free(eh);
+                self.extra_count = 0;
                 self.confirmed_prefix_len = 0;
                 self.trailing_silence_samples = 0;
                 return .{
@@ -159,7 +170,15 @@ pub const StreamSession = struct {
         const hyp = try self.decodeCurrentBuffer();
         defer self.allocator.free(hyp);
 
-        const common_len = longestCommonWordPrefix(self.prev_hypothesis, hyp);
+        // LocalAgreement-N (`opts.agreement_n`, default 2, up to 8 consecutive agreeing passes)
+        const req_extra: usize = @min(self.extra_hyps.len, @max(self.opts.agreement_n, 2) - 2);
+        var common_len: usize = 0;
+        if (self.prev_hypothesis.len > 0 and self.extra_count >= req_extra) {
+            common_len = longestCommonWordPrefix(self.prev_hypothesis, hyp);
+            for (self.extra_hyps[0..req_extra]) |eh| {
+                common_len = @min(common_len, longestCommonWordPrefix(eh, hyp));
+            }
+        }
         var newly_confirmed: []u8 = undefined;
         if (common_len > self.confirmed_prefix_len) {
             newly_confirmed = try self.allocator.dupe(u8, std.mem.trim(u8, hyp[self.confirmed_prefix_len..common_len], " "));
@@ -172,8 +191,20 @@ pub const StreamSession = struct {
         const tentative = try self.allocator.dupe(u8, std.mem.trim(u8, hyp[self.confirmed_prefix_len..], " "));
         errdefer self.allocator.free(tentative);
 
-        if (self.prev_hypothesis.len > 0) self.allocator.free(self.prev_hypothesis);
-        self.prev_hypothesis = try self.allocator.dupe(u8, hyp);
+        if (req_extra > 0 and self.prev_hypothesis.len > 0) {
+            if (self.extra_count == req_extra) {
+                self.allocator.free(self.extra_hyps[0]);
+                for (0..req_extra - 1) |k| self.extra_hyps[k] = self.extra_hyps[k + 1];
+                self.extra_hyps[req_extra - 1] = self.prev_hypothesis;
+            } else {
+                self.extra_hyps[self.extra_count] = self.prev_hypothesis;
+                self.extra_count += 1;
+            }
+            self.prev_hypothesis = try self.allocator.dupe(u8, hyp);
+        } else {
+            if (self.prev_hypothesis.len > 0) self.allocator.free(self.prev_hypothesis);
+            self.prev_hypothesis = try self.allocator.dupe(u8, hyp);
+        }
 
         // Trim rolling window if it exceeds `max_window_ms`, carrying over confirmed context tokens!
         const max_samples: usize = (@as(usize, self.opts.max_window_ms) * 16_000) / 1000;
@@ -198,6 +229,8 @@ pub const StreamSession = struct {
                 self.allocator.free(self.prev_hypothesis);
                 self.prev_hypothesis = &.{};
             }
+            for (self.extra_hyps[0..self.extra_count]) |eh| self.allocator.free(eh);
+            self.extra_count = 0;
         }
 
         return .{
@@ -246,9 +279,12 @@ pub const StreamSession = struct {
         const enc = try engine.encodeMel(self.allocator, self.model, mel.data, mel.n_frames, active_enc_frames, self.opts.decode.n_threads);
         defer enc.deinit(self.allocator);
 
-        var cross_kv = try kv_mod.CrossKVCache.init(self.allocator, h.n_text_layer, enc.enc_len, h.n_text_state);
-        defer cross_kv.deinit(self.allocator);
-        engine.precomputeCrossKV(self.model, &enc, &cross_kv, self.opts.decode.n_threads);
+        if (self.cross_kv == null or self.cross_kv.?.max_enc_len < enc.enc_len) {
+            if (self.cross_kv) |*old_ckv| old_ckv.deinit(self.allocator);
+            self.cross_kv = try kv_mod.CrossKVCache.init(self.allocator, h.n_text_layer, @max(enc.enc_len, @min(@as(usize, h.n_audio_ctx), 512)), h.n_text_state);
+        }
+        const cross_kv = &self.cross_kv.?;
+        engine.precomputeCrossKV(self.model, &enc, cross_kv, self.opts.decode.n_threads);
 
         var dec_opts = self.opts.decode;
         if (dec_opts.prompt_tokens.len == 0 and self.prompt_tokens.items.len > 0) {
@@ -256,7 +292,7 @@ pub const StreamSession = struct {
         }
 
         const dur_ms: u32 = @intCast((self.pcm_buf.items.len * 1000) / 16_000);
-        const res = try decoder.decodeChunk(self.allocator, self.model, &cross_kv, dur_ms, dec_opts);
+        const res = try decoder.decodeChunk(self.allocator, self.model, cross_kv, dur_ms, dec_opts);
         defer res.deinit(self.allocator);
         return self.allocator.dupe(u8, std.mem.trim(u8, res.text, " \t\r\n"));
     }

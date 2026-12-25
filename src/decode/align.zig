@@ -6,9 +6,13 @@
 //! 4. Group BPE tokens into words (space-delimited OR CJK character-delimited) with punctuation merging
 //!    and anomaly capping so silence gaps never stretch word durations.
 const std = @import("std");
+const builtin = @import("builtin");
 const math = std.math;
 const tok_mod = @import("../model/tokenizer.zig");
 const unicode = @import("../unicode.zig");
+
+const VecLen: usize = if (builtin.cpu.arch == .x86_64) 8 else 4;
+const Vec = @Vector(VecLen, f32);
 
 pub const WordTiming = struct {
     text: []u8,
@@ -32,6 +36,25 @@ pub fn dtwAlign(
     tok_start_frame: []usize,
     tok_end_frame: []usize,
 ) !void {
+    return dtwAlignStrided(allocator, weights, n_heads, n_tokens, n_frames, n_tokens, 0, n_frames, tok_start_frame, tok_end_frame);
+}
+
+/// Zero-copy strided DTW alignment operating directly on raw cross-attention capture buffers
+/// `[n_heads, head_stride_toks, row_stride]` starting at token row `tok_offset` (eliminates
+/// trimming allocations and copies in `Transcriber.zig`), with SIMD Z-score normalization,
+/// branchless 13-comparator median-of-7 network, and L1-resident O(n_frames) 2-row DP cost!
+pub fn dtwAlignStrided(
+    allocator: std.mem.Allocator,
+    weights: []const f32,
+    n_heads: usize,
+    n_tokens: usize,
+    n_frames: usize,
+    head_stride_toks: usize,
+    tok_offset: usize,
+    row_stride: usize,
+    tok_start_frame: []usize,
+    tok_end_frame: []usize,
+) !void {
     if (n_tokens == 0 or n_frames == 0) return;
     if (n_heads == 0) {
         // Fallback uniform interpolation if no alignment heads captured
@@ -42,7 +65,7 @@ pub fn dtwAlign(
         return;
     }
 
-    // 1. Z-score normalize per (head, token) row + 1D median filter (width 7) + average across heads
+    // 1. SIMD Z-score normalize per (head, token) row + branchless median-of-7 + SIMD head average
     const avg_mat = try allocator.alloc(f32, n_tokens * n_frames);
     defer allocator.free(avg_mat);
     @memset(avg_mat, 0.0);
@@ -53,46 +76,79 @@ pub fn dtwAlign(
     defer allocator.free(med_row);
 
     const inv_h: f32 = 1.0 / @as(f32, @floatFromInt(n_heads));
+    const inv_h_v: Vec = @splat(inv_h);
+    const inv_f: f64 = 1.0 / @as(f64, @floatFromInt(n_frames));
     for (0..n_heads) |h| {
         for (0..n_tokens) |t| {
-            const src = weights[(h * n_tokens + t) * n_frames ..][0..n_frames];
-            var mean: f64 = 0.0;
-            for (src) |v| mean += v;
-            mean /= @as(f64, @floatFromInt(n_frames));
-            var var_acc: f64 = 0.0;
-            for (src) |v| {
-                const d = @as(f64, v) - mean;
-                var_acc += d * d;
+            const src = weights[(h * head_stride_toks + tok_offset + t) * row_stride ..][0..n_frames];
+            var sum_v: Vec = @splat(0.0);
+            var sq_v: Vec = @splat(0.0);
+            var f: usize = 0;
+            while (f + VecLen <= n_frames) : (f += VecLen) {
+                const sv: Vec = src[f..][0..VecLen].*;
+                sum_v += sv;
+                sq_v = @mulAdd(Vec, sv, sv, sq_v);
             }
-            const inv_std: f64 = 1.0 / @sqrt(var_acc / @as(f64, @floatFromInt(n_frames)) + 1e-6);
-            for (0..n_frames) |f| {
-                tmp_row[f] = @floatCast((@as(f64, src[f]) - mean) * inv_std);
+            var sum: f64 = @reduce(.Add, sum_v);
+            var sq: f64 = @reduce(.Add, sq_v);
+            while (f < n_frames) : (f += 1) {
+                const v: f64 = src[f];
+                sum += v;
+                sq += v * v;
             }
-            // 1D median filter width 7
+            const mean_f64 = sum * inv_f;
+            const var_f64 = @max(0.0, sq * inv_f - mean_f64 * mean_f64);
+            const mean: f32 = @floatCast(mean_f64);
+            const inv_std: f32 = @floatCast(1.0 / @sqrt(var_f64 + 1e-6));
+            const mean_v: Vec = @splat(mean);
+            const istd_v: Vec = @splat(inv_std);
+            f = 0;
+            while (f + VecLen <= n_frames) : (f += VecLen) {
+                const sv: Vec = src[f..][0..VecLen].*;
+                tmp_row[f..][0..VecLen].* = (sv - mean_v) * istd_v;
+            }
+            while (f < n_frames) : (f += 1) {
+                tmp_row[f] = (src[f] - mean) * inv_std;
+            }
+            // Branchless 13-comparator 1D median filter width 7
             medianFilter7(tmp_row, med_row);
-            for (0..n_frames) |f| {
-                avg_mat[t * n_frames + f] += med_row[f] * inv_h;
+            const dst_row = avg_mat[t * n_frames .. (t + 1) * n_frames];
+            f = 0;
+            while (f + VecLen <= n_frames) : (f += VecLen) {
+                const dv: Vec = dst_row[f..][0..VecLen].*;
+                const mv: Vec = med_row[f..][0..VecLen].*;
+                dst_row[f..][0..VecLen].* = @mulAdd(Vec, mv, inv_h_v, dv);
+            }
+            while (f < n_frames) : (f += 1) {
+                dst_row[f] += med_row[f] * inv_h;
             }
         }
     }
 
-    // 2. Exact DTW minimizing cost = -avg_mat[t, f]
+    // 2. Exact DTW minimizing cost = -avg_mat[t, f] using O(n_frames) 2-row rolling cost (4x less RAM!)
     const R = n_tokens + 1;
     const C = n_frames + 1;
-    const cost = try allocator.alloc(f32, R * C);
-    defer allocator.free(cost);
+    const prev_cost = try allocator.alloc(f32, C);
+    defer allocator.free(prev_cost);
+    const cur_cost = try allocator.alloc(f32, C);
+    defer allocator.free(cur_cost);
     const trace = try allocator.alloc(u8, R * C);
     defer allocator.free(trace);
 
-    @memset(cost, math.inf(f32));
+    @memset(prev_cost, math.inf(f32));
     @memset(trace, 0);
-    cost[0] = 0.0;
+    prev_cost[0] = 0.0;
 
+    var p_row = prev_cost;
+    var c_row = cur_cost;
     for (1..R) |i| {
+        c_row[0] = math.inf(f32);
+        const avg_row = avg_mat[(i - 1) * n_frames .. i * n_frames];
+        const tr_row = trace[i * C .. (i + 1) * C];
         for (1..C) |j| {
-            const c0 = cost[(i - 1) * C + (j - 1)]; // diagonal
-            const c1 = cost[(i - 1) * C + j]; // vertical (stay on frame)
-            const c2 = cost[i * C + (j - 1)]; // horizontal (advance frame)
+            const c0 = p_row[j - 1]; // diagonal
+            const c1 = p_row[j]; // vertical (stay on frame)
+            const c2 = c_row[j - 1]; // horizontal (advance frame)
             var best = c0;
             var dir: u8 = 0;
             if (c1 < best) {
@@ -103,9 +159,12 @@ pub fn dtwAlign(
                 best = c2;
                 dir = 2;
             }
-            cost[i * C + j] = -avg_mat[(i - 1) * n_frames + (j - 1)] + best;
-            trace[i * C + j] = dir;
+            c_row[j] = -avg_row[j - 1] + best;
+            tr_row[j] = dir;
         }
+        const swap = p_row;
+        p_row = c_row;
+        c_row = swap;
     }
 
     // Backtrack path from (n_tokens, n_frames) -> (0, 0)
@@ -137,23 +196,67 @@ pub fn dtwAlign(
     }
 }
 
+inline fn sortPair(a: *f32, b: *f32) void {
+    const lo = @min(a.*, b.*);
+    const hi = @max(a.*, b.*);
+    a.* = lo;
+    b.* = hi;
+}
+
+/// Optimal 13-comparator branchless median-of-7 network (compiles to branchless `fmin`/`fmax`).
+inline fn medianOf7(v_in: [7]f32) f32 {
+    var v = v_in;
+    sortPair(&v[0], &v[5]);
+    sortPair(&v[0], &v[3]);
+    sortPair(&v[1], &v[6]);
+    sortPair(&v[2], &v[4]);
+    sortPair(&v[0], &v[1]);
+    sortPair(&v[3], &v[5]);
+    sortPair(&v[2], &v[6]);
+    sortPair(&v[2], &v[3]);
+    sortPair(&v[3], &v[6]);
+    sortPair(&v[4], &v[5]);
+    sortPair(&v[1], &v[4]);
+    sortPair(&v[1], &v[3]);
+    sortPair(&v[3], &v[4]);
+    return v[3];
+}
+
 fn medianFilter7(src: []const f32, dst: []f32) void {
     const n = src.len;
-    var win: [7]f32 = undefined;
-    for (0..n) |i| {
+    if (n == 0) return;
+    if (n < 7) {
+        for (0..n) |i| {
+            var win: [7]f32 = undefined;
+            for (0..7) |k| {
+                const idx_i: isize = @as(isize, @intCast(i)) + @as(isize, @intCast(k)) - 3;
+                win[k] = src[@intCast(std.math.clamp(idx_i, 0, @as(isize, @intCast(n - 1))))];
+            }
+            dst[i] = medianOf7(win);
+        }
+        return;
+    }
+    // Left boundary (0..3)
+    for (0..3) |i| {
+        var win: [7]f32 = undefined;
         for (0..7) |k| {
             const idx_i: isize = @as(isize, @intCast(i)) + @as(isize, @intCast(k)) - 3;
-            const clamped: usize = @intCast(std.math.clamp(idx_i, 0, @as(isize, @intCast(n - 1))));
-            win[k] = src[clamped];
+            win[k] = src[@intCast(@max(idx_i, 0))];
         }
-        // Partial insertion sort for 7 elements
-        for (1..7) |a| {
-            const key = win[a];
-            var b = a;
-            while (b > 0 and win[b - 1] > key) : (b -= 1) win[b] = win[b - 1];
-            win[b] = key;
+        dst[i] = medianOf7(win);
+    }
+    // Interior fast path (zero bounds checks!)
+    for (3..n - 3) |i| {
+        dst[i] = medianOf7(src[i - 3 ..][0..7].*);
+    }
+    // Right boundary (n-3..n)
+    for (n - 3..n) |i| {
+        var win: [7]f32 = undefined;
+        for (0..7) |k| {
+            const idx = @min(i + k - 3, n - 1);
+            win[k] = src[idx];
         }
-        dst[i] = win[3];
+        dst[i] = medianOf7(win);
     }
 }
 
@@ -279,5 +382,23 @@ test "dtwAlign recovers monotonic diagonal peak path" {
     for (1..T) |t| {
         try std.testing.expect(starts[t] >= starts[t - 1]);
         try std.testing.expect(ends[t] >= ends[t - 1]);
+    }
+
+    // Exhaustive verification of 13-comparator medianOf7 across all 7! = 5040 permutations!
+    var perm = [7]u8{ 0, 1, 2, 3, 4, 5, 6 };
+    while (true) {
+        var vf: [7]f32 = undefined;
+        for (0..7) |k| vf[k] = @floatFromInt(perm[k]);
+        try std.testing.expectEqual(@as(f32, 3.0), medianOf7(vf));
+        // Next lexicographical permutation
+        var i: usize = 5;
+        while (perm[i] >= perm[i + 1]) {
+            if (i == 0) return;
+            i -= 1;
+        }
+        var j: usize = 6;
+        while (perm[j] <= perm[i]) j -= 1;
+        std.mem.swap(u8, &perm[i], &perm[j]);
+        std.mem.reverse(u8, perm[i + 1 ..]);
     }
 }
