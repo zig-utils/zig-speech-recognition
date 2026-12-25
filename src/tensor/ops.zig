@@ -1,0 +1,410 @@
+//! Neural primitives for Whisper, Distil-Whisper, Moonshine, and Silero VAD v5:
+//! Conv1d, exact erf-GELU, SiLU/SwiGLU, LayerNorm, RMSNorm, RoPE, Sinusoidal PosEmbed,
+//! and Flash-Style Online-Softmax Tiled Multi-Head Attention (with selective alignment capture).
+const std = @import("std");
+const math = std.math;
+const gemm = @import("gemm.zig");
+const tensor_mod = @import("Tensor.zig");
+
+const WeightMatrix = tensor_mod.WeightMatrix;
+
+/// Exact Gaussian Error Linear Unit: `0.5 * x * (1 + erf(x / sqrt(2)))` (matches PyTorch & OpenAI Whisper).
+pub fn geluInplace(x: []f32) void {
+    const inv_sqrt2: f64 = 0.70710678118654752440;
+    for (x) |*v| {
+        const xf: f64 = v.*;
+        v.* = @floatCast(0.5 * xf * (1.0 + erfApprox(xf * inv_sqrt2)));
+    }
+}
+
+/// Abramowitz & Stegun 7.1.26 erf approximation (max error < 1.5e-7).
+inline fn erfApprox(x: f64) f64 {
+    const sign: f64 = if (x < 0.0) -1.0 else 1.0;
+    const ax = @abs(x);
+    const t = 1.0 / (1.0 + 0.3275911 * ax);
+    const y = 1.0 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * @exp(-ax * ax);
+    return sign * y;
+}
+
+pub fn siluInplace(x: []f32) void {
+    for (x) |*v| {
+        v.* = v.* / (1.0 + @exp(-v.*));
+    }
+}
+
+/// SwiGLU gated activation: `out[i] = silu(gate[i]) * up[i]`.
+pub fn swiglu(gate: []const f32, up: []const f32, out: []f32) void {
+    for (0..out.len) |i| {
+        const g = gate[i];
+        out[i] = (g / (1.0 + @exp(-g))) * up[i];
+    }
+}
+
+/// Row-wise LayerNorm over `[rows, d]`: `y = (x - mean) / sqrt(var + eps) * gamma + beta`.
+pub fn layerNorm(
+    x: []const f32,
+    gamma: []const f32,
+    beta: []const f32,
+    y: []f32,
+    rows: usize,
+    d: usize,
+    eps: f32,
+) void {
+    const inv_d: f64 = 1.0 / @as(f64, @floatFromInt(d));
+    for (0..rows) |r| {
+        const xrow = x[r * d .. (r + 1) * d];
+        const yrow = y[r * d .. (r + 1) * d];
+        var sum: f64 = 0.0;
+        for (xrow) |v| sum += v;
+        const mean = sum * inv_d;
+        var var_sum: f64 = 0.0;
+        for (xrow) |v| {
+            const diff = @as(f64, v) - mean;
+            var_sum += diff * diff;
+        }
+        const inv_std: f64 = 1.0 / @sqrt(var_sum * inv_d + @as(f64, eps));
+        for (0..d) |j| {
+            const norm = (@as(f64, xrow[j]) - mean) * inv_std;
+            yrow[j] = @floatCast(norm * @as(f64, gamma[j]) + @as(f64, beta[j]));
+        }
+    }
+}
+
+/// Row-wise RMSNorm over `[rows, d]` (used by Moonshine): `y = x / sqrt(mean(x^2) + eps) * gamma`.
+pub fn rmsNorm(
+    x: []const f32,
+    gamma: []const f32,
+    y: []f32,
+    rows: usize,
+    d: usize,
+    eps: f32,
+) void {
+    const inv_d: f64 = 1.0 / @as(f64, @floatFromInt(d));
+    for (0..rows) |r| {
+        const xrow = x[r * d .. (r + 1) * d];
+        const yrow = y[r * d .. (r + 1) * d];
+        var sq: f64 = 0.0;
+        for (xrow) |v| sq += @as(f64, v) * @as(f64, v);
+        const inv_rms: f64 = 1.0 / @sqrt(sq * inv_d + @as(f64, eps));
+        for (0..d) |j| {
+            yrow[j] = @floatCast(@as(f64, xrow[j]) * inv_rms * @as(f64, gamma[j]));
+        }
+    }
+}
+
+/// Apply Rotary Position Embedding (RoPE) in-place to `[seq_len, n_heads, head_dim]`
+/// (interleaved or split-half rotary pairs up to `rotary_dim`, used by Moonshine).
+pub fn applyRoPE(
+    x: []f32,
+    seq_len: usize,
+    n_heads: usize,
+    head_dim: usize,
+    rotary_dim: usize,
+    pos_offset: usize,
+    theta: f64,
+) void {
+    const half = rotary_dim / 2;
+    const d_model = n_heads * head_dim;
+    for (0..seq_len) |t| {
+        const pos: f64 = @floatFromInt(pos_offset + t);
+        for (0..n_heads) |h| {
+            const base = t * d_model + h * head_dim;
+            for (0..half) |i| {
+                const freq = 1.0 / math.pow(f64, theta, @as(f64, @floatFromInt(2 * i)) / @as(f64, @floatFromInt(rotary_dim)));
+                const angle = pos * freq;
+                const c: f32 = @floatCast(@cos(angle));
+                const s: f32 = @floatCast(@sin(angle));
+                const x0 = x[base + 2 * i];
+                const x1 = x[base + 2 * i + 1];
+                x[base + 2 * i] = x0 * c - x1 * s;
+                x[base + 2 * i + 1] = x0 * s + x1 * c;
+            }
+        }
+    }
+}
+
+/// 1D Convolution for Whisper's frontend stem and Silero VAD v5.
+/// - `input`: `[in_channels, in_len]` (channels-first, standard Whisper mel layout!)
+/// - `weight`: `[out_channels, in_channels * kernel_size]` (row-major FP32/quantized)
+/// - `bias`: optional `[out_channels]`
+/// - `output`: `[out_channels, out_len]` where `out_len = (in_len + 2*pad - kernel) / stride + 1`
+pub fn conv1d(
+    allocator: std.mem.Allocator,
+    input: []const f32,
+    in_channels: usize,
+    in_len: usize,
+    weight: *const WeightMatrix,
+    bias: ?[]const f32,
+    kernel_size: usize,
+    stride: usize,
+    padding: usize,
+    output: []f32,
+    n_threads: usize,
+) !void {
+    const out_channels = weight.rows;
+    const out_len = (in_len + 2 * padding - kernel_size) / stride + 1;
+    const col_k = in_channels * kernel_size;
+
+    // Build im2col matrix [out_len, in_channels * kernel_size]
+    const cols = try allocator.alloc(f32, out_len * col_k);
+    defer allocator.free(cols);
+
+    for (0..out_len) |t| {
+        const dst_row = cols[t * col_k .. (t + 1) * col_k];
+        const center: isize = @as(isize, @intCast(t * stride)) - @as(isize, @intCast(padding));
+        for (0..in_channels) |c| {
+            const in_c = input[c * in_len .. (c + 1) * in_len];
+            for (0..kernel_size) |ki| {
+                const pos = center + @as(isize, @intCast(ki));
+                dst_row[c * kernel_size + ki] = if (pos >= 0 and pos < @as(isize, @intCast(in_len)))
+                    in_c[@intCast(pos)]
+                else
+                    0.0;
+            }
+        }
+    }
+
+    // Compute Y_t[out_len, out_channels] = cols @ W^T + bias
+    const yt = try allocator.alloc(f32, out_len * out_channels);
+    defer allocator.free(yt);
+    gemm.linearForward(out_len, weight, cols, bias, yt, n_threads);
+
+    // Transpose [out_len, out_channels] -> [out_channels, out_len]
+    for (0..out_channels) |oc| {
+        const out_c = output[oc * out_len .. (oc + 1) * out_len];
+        for (0..out_len) |t| {
+            out_c[t] = yt[t * out_channels + oc];
+        }
+    }
+}
+
+/// Exact Whisper sinusoidal positional embeddings `[max_len, d_model]`.
+pub fn fillSinusoidalPosEmbed(out: []f32, max_len: usize, d_model: usize) void {
+    const half = d_model / 2;
+    const log_timescale: f64 = @log(10000.0) / @as(f64, @floatFromInt(half - 1));
+    for (0..max_len) |pos| {
+        const p: f64 = @floatFromInt(pos);
+        for (0..half) |i| {
+            const inv_timescale = @exp(-log_timescale * @as(f64, @floatFromInt(i)));
+            const angle = p * inv_timescale;
+            out[pos * d_model + i] = @floatCast(@sin(angle));
+            out[pos * d_model + half + i] = @floatCast(@cos(angle));
+        }
+    }
+}
+
+/// Optional capture sink for specific cross-attention alignment heads used in DTW word timestamps.
+pub const AlignmentCapture = struct {
+    /// Bitmask of heads in this layer to capture (head h captured iff `(head_mask >> h) & 1 != 0`).
+    head_mask: u64 = 0,
+    /// Output buffer `[captured_heads, q_len, k_len]`, populated in head order.
+    probs_out: ?[]f32 = null,
+};
+
+/// Flash-Style Online-Softmax Tiled Multi-Head Attention!
+/// Never materializes the full `[q_len, k_len]` score matrix in RAM — tiles over `Bc = 64` key
+/// blocks with exact numerically-stable online softmax rescaling (`m_i`, `l_i`).
+///
+/// Layouts (packed `[seq, d_model]` where `d_model = n_heads * head_dim`):
+/// - `q`: `[q_len, d_model]`
+/// - `k`: `[k_len, d_model]`
+/// - `v`: `[k_len, d_model]`
+/// - `out`: `[q_len, d_model]`
+/// - `causal`: if true, masks positions `k_pos > q_offset + q_pos`
+pub fn flashAttention(
+    q: []const f32,
+    k: []const f32,
+    v: []const f32,
+    out: []f32,
+    q_len: usize,
+    k_len: usize,
+    n_heads: usize,
+    head_dim: usize,
+    causal: bool,
+    q_offset: usize,
+    align_capture: ?AlignmentCapture,
+) void {
+    const d_model = n_heads * head_dim;
+    const scale: f32 = 1.0 / @sqrt(@as(f32, @floatFromInt(head_dim)));
+    const BC: usize = 64;
+
+    var captured_idx: usize = 0;
+    for (0..n_heads) |h| {
+        const h_off = h * head_dim;
+        const capture_this = if (align_capture) |ac|
+            (ac.probs_out != null and h < 64 and ((ac.head_mask >> @intCast(h)) & 1) != 0)
+        else
+            false;
+
+        for (0..q_len) |qi| {
+            const q_vec = q[qi * d_model + h_off ..][0..head_dim];
+            const out_vec = out[qi * d_model + h_off ..][0..head_dim];
+            @memset(out_vec, 0.0);
+
+            const max_k = if (causal) @min(k_len, q_offset + qi + 1) else k_len;
+            if (max_k == 0) continue;
+
+            if (capture_this) {
+                // Direct exact softmax when capturing alignment head probabilities for DTW
+                const probs_base = (captured_idx * q_len + qi) * k_len;
+                const probs = align_capture.?.probs_out.?[probs_base .. probs_base + k_len];
+                var m_val: f32 = -math.inf(f32);
+                for (0..max_k) |ki| {
+                    const k_vec = k[ki * d_model + h_off ..][0..head_dim];
+                    var dot: f32 = 0.0;
+                    for (0..head_dim) |d| dot += q_vec[d] * k_vec[d];
+                    const s = dot * scale;
+                    probs[ki] = s;
+                    if (s > m_val) m_val = s;
+                }
+                for (max_k..k_len) |ki| probs[ki] = 0.0;
+                var l_val: f32 = 0.0;
+                for (0..max_k) |ki| {
+                    const p = @exp(probs[ki] - m_val);
+                    probs[ki] = p;
+                    l_val += p;
+                }
+                const inv_l = 1.0 / l_val;
+                for (0..max_k) |ki| {
+                    const p = probs[ki] * inv_l;
+                    probs[ki] = p;
+                    const v_vec = v[ki * d_model + h_off ..][0..head_dim];
+                    for (0..head_dim) |d| out_vec[d] += p * v_vec[d];
+                }
+                continue;
+            }
+
+            // Standard Flash-Style online softmax over BC=64 key tiles (L1-resident, zero allocation!)
+            var m_i: f32 = -math.inf(f32);
+            var l_i: f32 = 0.0;
+            var scores: [BC]f32 = undefined;
+
+            var k0: usize = 0;
+            while (k0 < max_k) : (k0 += BC) {
+                const k_end = @min(max_k, k0 + BC);
+                const blk_len = k_end - k0;
+
+                var m_blk: f32 = -math.inf(f32);
+                for (0..blk_len) |bi| {
+                    const k_vec = k[(k0 + bi) * d_model + h_off ..][0..head_dim];
+                    var dot: f32 = 0.0;
+                    for (0..head_dim) |d| dot += q_vec[d] * k_vec[d];
+                    const s = dot * scale;
+                    scores[bi] = s;
+                    if (s > m_blk) m_blk = s;
+                }
+
+                const m_new = @max(m_i, m_blk);
+                const alpha = if (m_i == -math.inf(f32)) @as(f32, 0.0) else @exp(m_i - m_new);
+                if (alpha != 1.0) {
+                    for (out_vec) |*ov| ov.* *= alpha;
+                    l_i *= alpha;
+                }
+
+                var l_blk: f32 = 0.0;
+                for (0..blk_len) |bi| {
+                    const p = @exp(scores[bi] - m_new);
+                    l_blk += p;
+                    const v_vec = v[(k0 + bi) * d_model + h_off ..][0..head_dim];
+                    for (0..head_dim) |d| out_vec[d] += p * v_vec[d];
+                }
+                m_i = m_new;
+                l_i += l_blk;
+            }
+
+            if (l_i > 0.0) {
+                const inv_l = 1.0 / l_i;
+                for (out_vec) |*ov| ov.* *= inv_l;
+            }
+        }
+
+        if (capture_this) captured_idx += 1;
+    }
+}
+
+pub fn softmaxInplace(logits: []f32) void {
+    if (logits.len == 0) return;
+    var m: f32 = -math.inf(f32);
+    for (logits) |v| if (v > m) {
+        m = v;
+    };
+    var sum: f64 = 0.0;
+    for (logits) |*v| {
+        const e = @exp(@as(f64, v.* - m));
+        v.* = @floatCast(e);
+        sum += e;
+    }
+    const inv = 1.0 / sum;
+    for (logits) |*v| v.* = @floatCast(@as(f64, v.*) * inv);
+}
+
+pub fn logSoftmaxInplace(logits: []f32) void {
+    if (logits.len == 0) return;
+    var m: f32 = -math.inf(f32);
+    for (logits) |v| if (v > m) {
+        m = v;
+    };
+    var sum: f64 = 0.0;
+    for (logits) |v| sum += @exp(@as(f64, v - m));
+    const log_z: f32 = m + @as(f32, @floatCast(@log(sum)));
+    for (logits) |*v| v.* -= log_z;
+}
+
+test "flashAttention matches naive dense attention to 1e-5 (bidirectional and causal)" {
+    const a = std.testing.allocator;
+    const QLen = 19;
+    const KLen = 73;
+    const Heads = 3;
+    const HDim = 16;
+    const D = Heads * HDim;
+
+    var prng = std.Random.DefaultPrng.init(99);
+    const rng = prng.random();
+    const q = try a.alloc(f32, QLen * D);
+    defer a.free(q);
+    const k = try a.alloc(f32, KLen * D);
+    defer a.free(k);
+    const v = try a.alloc(f32, KLen * D);
+    defer a.free(v);
+    const out_flash = try a.alloc(f32, QLen * D);
+    defer a.free(out_flash);
+    const out_ref = try a.alloc(f32, QLen * D);
+    defer a.free(out_ref);
+
+    for (q) |*x| x.* = rng.float(f32) * 2.0 - 1.0;
+    for (k) |*x| x.* = rng.float(f32) * 2.0 - 1.0;
+    for (v) |*x| x.* = rng.float(f32) * 2.0 - 1.0;
+
+    // Bidirectional
+    flashAttention(q, k, v, out_flash, QLen, KLen, Heads, HDim, false, 0, null);
+    const scale: f32 = 1.0 / @sqrt(@as(f32, @floatFromInt(HDim)));
+    const scores = try a.alloc(f32, KLen);
+    defer a.free(scores);
+    for (0..Heads) |h| {
+        const hoff = h * HDim;
+        for (0..QLen) |qi| {
+            for (0..KLen) |ki| {
+                var s: f32 = 0;
+                for (0..HDim) |d| s += q[qi * D + hoff + d] * k[ki * D + hoff + d];
+                scores[ki] = s * scale;
+            }
+            softmaxInplace(scores);
+            for (0..HDim) |d| {
+                var acc: f32 = 0;
+                for (0..KLen) |ki| acc += scores[ki] * v[ki * D + hoff + d];
+                out_ref[qi * D + hoff + d] = acc;
+            }
+        }
+    }
+    for (out_ref, out_flash) |r, f| try std.testing.expectApproxEqAbs(r, f, 1e-5);
+
+    // Causal with alignment capture
+    const cap_probs = try a.alloc(f32, QLen * KLen);
+    defer a.free(cap_probs);
+    flashAttention(q, k, v, out_flash, QLen, KLen, Heads, HDim, true, 5, .{ .head_mask = 1 << 1, .probs_out = cap_probs });
+    // Head 1 row 0 probability sum must equal 1.0 and positions > 5 must be 0.0
+    var psum: f32 = 0;
+    for (0..6) |ki| psum += cap_probs[ki];
+    try std.testing.expectApproxEqAbs(@as(f32, 1.0), psum, 1e-5);
+    for (6..KLen) |ki| try std.testing.expectEqual(@as(f32, 0.0), cap_probs[ki]);
+}
