@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.1.3 - 2026-12-24
+
+- feat(app): stream live segment-by-segment SSE, add /metrics endpoint, corpus eval --manifest, --speakers, --live, and --without-timestamps (bd07115)
+- feat(decode): add sub-segment timestamp splitting, echo dedup, balanced F0+MFCC speaker diarization, live segment callbacks, and 42-char SRT/VTT wrapping (8f95834)
+- perf(decode): add zero-alloc DecodeWorkspace, ping-pong beam KV caches, no-speech hallucination guard, and model param/RAM telemetry (13de5bd)
+- perf(tensor): add persistent worker pool, 4-row SIMD quantized GEMM, 8.2x faster Flash-Attention, 3.5x faster Log-Mel, and Metal MTLBuffer weight cache (2774218)
+
 ## v0.1.2 - 2026-12-24
 
 - fix(build): keep unwind tables on all Windows targets for SEH/mingw-w64 (fbcccf4)
