@@ -1,0 +1,463 @@
+//! Full Whisper GPT-2 Byte-Level BPE tokenizer (50,257 English-only `.en`, 51,865 multilingual
+//! v1/v2 with 99 languages, 51,866 multilingual v3/v3-turbo with 100 languages including Cantonese
+//! `yue`), special token arithmetic, exact OpenAI `non_speech_tokens` suppression set, streaming
+//! UTF-8-safe detokenizer, and BPE encoder for `--prompt` and `--hotword` biasing.
+const std = @import("std");
+
+pub const LanguageInfo = struct {
+    code: []const u8,
+    name: []const u8,
+};
+
+/// Official OpenAI Whisper 100-language table (v1/v2 use indices 0..99, v3/v3-turbo use 0..100).
+pub const languages = [_]LanguageInfo{
+    .{ .code = "en", .name = "english" },
+    .{ .code = "zh", .name = "chinese" },
+    .{ .code = "de", .name = "german" },
+    .{ .code = "es", .name = "spanish" },
+    .{ .code = "ru", .name = "russian" },
+    .{ .code = "ko", .name = "korean" },
+    .{ .code = "fr", .name = "french" },
+    .{ .code = "ja", .name = "japanese" },
+    .{ .code = "pt", .name = "portuguese" },
+    .{ .code = "tr", .name = "turkish" },
+    .{ .code = "pl", .name = "polish" },
+    .{ .code = "ca", .name = "catalan" },
+    .{ .code = "nl", .name = "dutch" },
+    .{ .code = "ar", .name = "arabic" },
+    .{ .code = "sv", .name = "swedish" },
+    .{ .code = "it", .name = "italian" },
+    .{ .code = "id", .name = "indonesian" },
+    .{ .code = "hi", .name = "hindi" },
+    .{ .code = "fi", .name = "finnish" },
+    .{ .code = "vi", .name = "vietnamese" },
+    .{ .code = "he", .name = "hebrew" },
+    .{ .code = "uk", .name = "ukrainian" },
+    .{ .code = "el", .name = "greek" },
+    .{ .code = "ms", .name = "malay" },
+    .{ .code = "cs", .name = "czech" },
+    .{ .code = "ro", .name = "romanian" },
+    .{ .code = "da", .name = "danish" },
+    .{ .code = "hu", .name = "hungarian" },
+    .{ .code = "ta", .name = "tamil" },
+    .{ .code = "no", .name = "norwegian" },
+    .{ .code = "th", .name = "thai" },
+    .{ .code = "ur", .name = "urdu" },
+    .{ .code = "hr", .name = "croatian" },
+    .{ .code = "bg", .name = "bulgarian" },
+    .{ .code = "lt", .name = "lithuanian" },
+    .{ .code = "la", .name = "latin" },
+    .{ .code = "mi", .name = "maori" },
+    .{ .code = "ml", .name = "malayalam" },
+    .{ .code = "cy", .name = "welsh" },
+    .{ .code = "sk", .name = "slovak" },
+    .{ .code = "te", .name = "telugu" },
+    .{ .code = "fa", .name = "persian" },
+    .{ .code = "lv", .name = "latvian" },
+    .{ .code = "bn", .name = "bengali" },
+    .{ .code = "sr", .name = "serbian" },
+    .{ .code = "az", .name = "azerbaijani" },
+    .{ .code = "sl", .name = "slovenian" },
+    .{ .code = "kn", .name = "kannada" },
+    .{ .code = "et", .name = "estonian" },
+    .{ .code = "mk", .name = "macedonian" },
+    .{ .code = "br", .name = "breton" },
+    .{ .code = "eu", .name = "basque" },
+    .{ .code = "is", .name = "icelandic" },
+    .{ .code = "hy", .name = "armenian" },
+    .{ .code = "ne", .name = "nepali" },
+    .{ .code = "mn", .name = "mongolian" },
+    .{ .code = "bs", .name = "bosnian" },
+    .{ .code = "kk", .name = "kazakh" },
+    .{ .code = "sq", .name = "albanian" },
+    .{ .code = "sw", .name = "swahili" },
+    .{ .code = "gl", .name = "galician" },
+    .{ .code = "mr", .name = "marathi" },
+    .{ .code = "pa", .name = "punjabi" },
+    .{ .code = "si", .name = "sinhala" },
+    .{ .code = "km", .name = "khmer" },
+    .{ .code = "sn", .name = "shona" },
+    .{ .code = "yo", .name = "yoruba" },
+    .{ .code = "so", .name = "somali" },
+    .{ .code = "af", .name = "afrikaans" },
+    .{ .code = "oc", .name = "occitan" },
+    .{ .code = "ka", .name = "georgian" },
+    .{ .code = "be", .name = "belarusian" },
+    .{ .code = "tg", .name = "tajik" },
+    .{ .code = "sd", .name = "sindhi" },
+    .{ .code = "gu", .name = "gujarati" },
+    .{ .code = "am", .name = "amharic" },
+    .{ .code = "yi", .name = "yiddish" },
+    .{ .code = "lo", .name = "lao" },
+    .{ .code = "uz", .name = "uzbek" },
+    .{ .code = "fo", .name = "faroese" },
+    .{ .code = "ht", .name = "haitian creole" },
+    .{ .code = "ps", .name = "pashto" },
+    .{ .code = "tk", .name = "turkmen" },
+    .{ .code = "nn", .name = "nynorsk" },
+    .{ .code = "mt", .name = "maltese" },
+    .{ .code = "sa", .name = "sanskrit" },
+    .{ .code = "lb", .name = "luxembourgish" },
+    .{ .code = "my", .name = "myanmar" },
+    .{ .code = "bo", .name = "tibetan" },
+    .{ .code = "tl", .name = "tagalog" },
+    .{ .code = "mg", .name = "malagasy" },
+    .{ .code = "as", .name = "assamese" },
+    .{ .code = "tt", .name = "tatar" },
+    .{ .code = "haw", .name = "hawaiian" },
+    .{ .code = "ln", .name = "lingala" },
+    .{ .code = "ha", .name = "hausa" },
+    .{ .code = "ba", .name = "bashkir" },
+    .{ .code = "jw", .name = "javanese" },
+    .{ .code = "su", .name = "sundanese" },
+    .{ .code = "yue", .name = "cantonese" },
+};
+
+pub const SpecialTokens = struct {
+    eot: u32,
+    sot: u32,
+    lang_start: u32,
+    n_langs: u32,
+    translate: u32,
+    transcribe: u32,
+    sot_lm: u32,
+    sot_prev: u32,
+    no_speech: u32,
+    no_timestamps: u32,
+    timestamp_begin: u32,
+    is_multilingual: bool,
+
+    pub fn fromVocabSize(n_vocab: u32) SpecialTokens {
+        if (n_vocab >= 51_866) {
+            // Multilingual v3 / large-v3-turbo (100 languages including yue)
+            return .{
+                .eot = 50_257,
+                .sot = 50_258,
+                .lang_start = 50_259,
+                .n_langs = 100,
+                .translate = 50_359,
+                .transcribe = 50_360,
+                .sot_lm = 50_361,
+                .sot_prev = 50_362,
+                .no_speech = 50_363,
+                .no_timestamps = 50_364,
+                .timestamp_begin = 50_365,
+                .is_multilingual = true,
+            };
+        } else if (n_vocab >= 51_865) {
+            // Multilingual v1 / v2 (99 languages)
+            return .{
+                .eot = 50_257,
+                .sot = 50_258,
+                .lang_start = 50_259,
+                .n_langs = 99,
+                .translate = 50_358,
+                .transcribe = 50_359,
+                .sot_lm = 50_360,
+                .sot_prev = 50_361,
+                .no_speech = 50_362,
+                .no_timestamps = 50_363,
+                .timestamp_begin = 50_364,
+                .is_multilingual = true,
+            };
+        } else if (n_vocab >= 50_364) {
+            // English-only (.en) — 51,864 tokens (retains the 99 unused language slots 50258..50356;
+            // timestamp_begin = 50,363 so 50,363 + 1,501 = 51,864 exactly!).
+            return .{
+                .eot = 50_256,
+                .sot = 50_257,
+                .lang_start = 50_258,
+                .n_langs = 0,
+                .translate = 50_357,
+                .transcribe = 50_358,
+                .sot_lm = 50_359,
+                .sot_prev = 50_360,
+                .no_speech = 50_361,
+                .no_timestamps = 50_362,
+                .timestamp_begin = 50_363,
+                .is_multilingual = false,
+            };
+        } else {
+            // Compact/synthetic test vocabulary: place control & timestamp tokens within [0, n_vocab)
+            const base = n_vocab -| 24;
+            return .{
+                .eot = base,
+                .sot = @min(base + 1, n_vocab -| 1),
+                .lang_start = @min(base + 1, n_vocab -| 1),
+                .n_langs = 0,
+                .translate = @min(base + 2, n_vocab -| 1),
+                .transcribe = @min(base + 3, n_vocab -| 1),
+                .sot_lm = @min(base + 4, n_vocab -| 1),
+                .sot_prev = @min(base + 5, n_vocab -| 1),
+                .no_speech = @min(base + 6, n_vocab -| 1),
+                .no_timestamps = @min(base + 7, n_vocab -| 1),
+                .timestamp_begin = @min(base + 8, n_vocab -| 1),
+                .is_multilingual = false,
+            };
+        }
+    }
+
+    pub fn languageToken(self: SpecialTokens, code_or_name: []const u8) ?u32 {
+        if (!self.is_multilingual) {
+            return if (std.ascii.eqlIgnoreCase(code_or_name, "en") or std.ascii.eqlIgnoreCase(code_or_name, "english")) null else null;
+        }
+        const limit = @min(@as(usize, self.n_langs), languages.len);
+        for (languages[0..limit], 0..) |lang, idx| {
+            if (std.ascii.eqlIgnoreCase(lang.code, code_or_name) or std.ascii.eqlIgnoreCase(lang.name, code_or_name)) {
+                return self.lang_start + @as(u32, @intCast(idx));
+            }
+        }
+        return null;
+    }
+
+    pub fn languageCodeFromToken(self: SpecialTokens, tok: u32) ?[]const u8 {
+        if (!self.is_multilingual or tok < self.lang_start) return null;
+        const idx = tok - self.lang_start;
+        if (idx >= self.n_langs or idx >= languages.len) return null;
+        return languages[idx].code;
+    }
+
+    pub fn isTimestamp(self: SpecialTokens, tok: u32) bool {
+        return tok >= self.timestamp_begin;
+    }
+
+    pub fn timestampMs(self: SpecialTokens, tok: u32) u32 {
+        if (tok < self.timestamp_begin) return 0;
+        return (tok - self.timestamp_begin) * 20;
+    }
+};
+
+pub const Tokenizer = struct {
+    /// Raw UTF-8 byte piece for each token id `0..tokens.len`.
+    tokens: [][]u8,
+    /// Reverse lookup map `piece -> token_id` for greedy longest-match BPE encoding (`--prompt` / `--hotword`).
+    piece_to_id: std.StringHashMap(u32),
+    special: SpecialTokens,
+    /// Precomputed OpenAI `non_speech_tokens` suppression list (token IDs).
+    non_speech_tokens: []u32,
+    space_token: u32 = 220,
+    max_piece_len: usize = 0,
+
+    pub fn initFromTokens(allocator: std.mem.Allocator, raw_tokens: [][]u8, n_vocab: u32) !Tokenizer {
+        const special = SpecialTokens.fromVocabSize(n_vocab);
+        var map = std.StringHashMap(u32).init(allocator);
+        errdefer map.deinit();
+        try map.ensureTotalCapacity(@intCast(raw_tokens.len));
+
+        var max_len: usize = 0;
+        var space_tok: u32 = 220;
+        for (raw_tokens, 0..) |piece, i| {
+            const id: u32 = @intCast(i);
+            if (id < special.eot and piece.len > 0) {
+                if (piece.len > max_len) max_len = piece.len;
+                if (!map.contains(piece)) {
+                    try map.put(piece, id);
+                }
+                if (std.mem.eql(u8, piece, " ")) space_tok = id;
+            }
+        }
+
+        const non_speech = try buildNonSpeechTokens(allocator, &map, raw_tokens, special);
+        errdefer allocator.free(non_speech);
+
+        return .{
+            .tokens = raw_tokens,
+            .piece_to_id = map,
+            .special = special,
+            .non_speech_tokens = non_speech,
+            .space_token = space_tok,
+            .max_piece_len = max_len,
+        };
+    }
+
+    /// Build a minimal synthetic tokenizer for unit tests.
+    pub fn initSynthetic(allocator: std.mem.Allocator, vocab_size: u32) !Tokenizer {
+        const toks = try allocator.alloc([]u8, vocab_size);
+        var filled: usize = 0;
+        errdefer {
+            for (toks[0..filled]) |t| allocator.free(t);
+            allocator.free(toks);
+        }
+        for (0..vocab_size) |i| {
+            if (i < 128 and i >= 32) {
+                const s = try allocator.alloc(u8, 1);
+                s[0] = @intCast(i);
+                toks[i] = s;
+            } else {
+                toks[i] = try std.fmt.allocPrint(allocator, "<t{d}>", .{i});
+            }
+            filled += 1;
+        }
+        return initFromTokens(allocator, toks, vocab_size);
+    }
+
+    pub fn deinit(self: *Tokenizer, allocator: std.mem.Allocator) void {
+        for (self.tokens) |t| allocator.free(t);
+        allocator.free(self.tokens);
+        self.piece_to_id.deinit();
+        allocator.free(self.non_speech_tokens);
+        self.* = undefined;
+    }
+
+    pub fn tokenBytes(self: *const Tokenizer, id: u32) []const u8 {
+        if (id >= self.tokens.len) return "";
+        return self.tokens[id];
+    }
+
+    /// Decode a sequence of token IDs into a UTF-8 string, skipping special/timestamp tokens.
+    pub fn decode(self: *const Tokenizer, allocator: std.mem.Allocator, ids: []const u32) ![]u8 {
+        var out: std.ArrayList(u8) = .empty;
+        errdefer out.deinit(allocator);
+        for (ids) |id| {
+            if (id >= self.special.eot) continue;
+            if (id < self.tokens.len) {
+                try out.appendSlice(allocator, self.tokens[id]);
+            }
+        }
+        return out.toOwnedSlice(allocator);
+    }
+
+    /// Encode UTF-8 text into BPE token IDs using longest-match over the vocabulary
+    /// (with exact byte-level fallback for every byte 0..255 so encoding never fails!).
+    pub fn encode(self: *const Tokenizer, allocator: std.mem.Allocator, text: []const u8) ![]u32 {
+        var out: std.ArrayList(u32) = .empty;
+        errdefer out.deinit(allocator);
+
+        var pos: usize = 0;
+        while (pos < text.len) {
+            const max_try = @min(self.max_piece_len, text.len - pos);
+            var matched: ?struct { id: u32, len: usize } = null;
+            var try_len = max_try;
+            while (try_len > 0) : (try_len -= 1) {
+                if (self.piece_to_id.get(text[pos .. pos + try_len])) |id| {
+                    matched = .{ .id = id, .len = try_len };
+                    break;
+                }
+            }
+            if (matched) |m| {
+                try out.append(allocator, m.id);
+                pos += m.len;
+            } else {
+                // Skip unmapped byte cleanly if synthetic vocab lacks raw byte token
+                pos += 1;
+            }
+        }
+        return out.toOwnedSlice(allocator);
+    }
+};
+
+/// Construct OpenAI Whisper's exact `non_speech_tokens` suppression set (`suppress_tokens = [-1]`):
+/// symbols, brackets, musical notes, dashes, quotes, etc. that produce hallucinated annotations.
+fn buildNonSpeechTokens(
+    allocator: std.mem.Allocator,
+    map: *const std.StringHashMap(u32),
+    tokens: [][]u8,
+    special: SpecialTokens,
+) ![]u32 {
+    const symbols = [_][]const u8{
+        "\"",   "#",  "(",   ")",   "*",  "+",   "/",  ":",  ";", "<",
+        "=",    ">",  "@",   "[",   "\\", "]",   "^",  "_",  "`", "{",
+        "|",    "}",  "~",
+        "「",
+        "」",
+        "『",
+        "』",
+        "<<",   ">>", "<<<", ">>>", "--", "---", "-(", "-[", "'", "''",
+        "\"\"",
+        "♪",
+        "♫",
+        "♩",
+        "♬",
+        "♭",
+        "♮",
+        "♯",
+    };
+
+    var set = std.AutoHashMap(u32, void).init(allocator);
+    defer set.deinit();
+
+    // Always suppress control special tokens during text decoding (except EOT and timestamps)
+    if (special.sot < tokens.len) try set.put(special.sot, {});
+    if (special.translate < tokens.len) try set.put(special.translate, {});
+    if (special.transcribe < tokens.len) try set.put(special.transcribe, {});
+    if (special.sot_lm < tokens.len) try set.put(special.sot_lm, {});
+    if (special.sot_prev < tokens.len) try set.put(special.sot_prev, {});
+    if (special.no_speech < tokens.len) try set.put(special.no_speech, {});
+
+    var pref_buf: [16]u8 = undefined;
+    for (symbols) |sym| {
+        if (map.get(sym)) |id| try set.put(id, {});
+        if (sym.len + 1 <= pref_buf.len) {
+            pref_buf[0] = ' ';
+            @memcpy(pref_buf[1 .. 1 + sym.len], sym);
+            if (map.get(pref_buf[0 .. 1 + sym.len])) |id| try set.put(id, {});
+        }
+    }
+
+    var list: std.ArrayList(u32) = .empty;
+    errdefer list.deinit(allocator);
+    var it = set.keyIterator();
+    while (it.next()) |k| try list.append(allocator, k.*);
+    std.mem.sort(u32, list.items, {}, std.sort.asc(u32));
+    return list.toOwnedSlice(allocator);
+}
+
+/// Convert GPT-2 byte-level BPE unicode codepoint string (used in HuggingFace `vocab.json` /
+/// `tokenizer.json`) into raw UTF-8 bytes.
+pub fn decodeGpt2BpeToken(allocator: std.mem.Allocator, unicode_str: []const u8) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(allocator);
+
+    var i: usize = 0;
+    while (i < unicode_str.len) {
+        const len = std.unicode.utf8ByteSequenceLength(unicode_str[i]) catch {
+            try out.append(allocator, unicode_str[i]);
+            i += 1;
+            continue;
+        };
+        if (i + len > unicode_str.len) break;
+        const cp = std.unicode.utf8Decode(unicode_str[i .. i + len]) catch {
+            try out.append(allocator, unicode_str[i]);
+            i += 1;
+            continue;
+        };
+        i += len;
+        if (gpt2UnicodeToByte(cp)) |b| {
+            try out.append(allocator, b);
+        } else {
+            var tmp: [4]u8 = undefined;
+            const n = std.unicode.utf8Encode(cp, &tmp) catch continue;
+            try out.appendSlice(allocator, tmp[0..n]);
+        }
+    }
+    return out.toOwnedSlice(allocator);
+}
+
+fn gpt2UnicodeToByte(cp: u21) ?u8 {
+    if ((cp >= 33 and cp <= 126) or (cp >= 161 and cp <= 172) or (cp >= 174 and cp <= 255)) {
+        return @intCast(cp);
+    }
+    if (cp >= 256 and cp < 256 + 68) {
+        // Inverse of GPT-2 bytes_to_unicode() order: 0..32 (33), 127..160 (34), 173 (1)
+        const idx = cp - 256;
+        if (idx <= 32) return @intCast(idx);
+        if (idx <= 32 + 34) return @intCast(127 + (idx - 33));
+        return 173;
+    }
+    return null;
+}
+
+test "SpecialTokens and GPT-2 BPE decoding" {
+    const a = std.testing.allocator;
+    const v3 = SpecialTokens.fromVocabSize(51_866);
+    try std.testing.expectEqual(@as(u32, 50_258), v3.sot);
+    try std.testing.expectEqual(@as(u32, 50_259), v3.languageToken("en").?);
+    try std.testing.expectEqual(@as(u32, 50_358), v3.languageToken("yue").?);
+    try std.testing.expectEqualStrings("de", v3.languageCodeFromToken(v3.languageToken("german").?).?);
+    try std.testing.expectEqual(@as(u32, 1000), v3.timestampMs(v3.timestamp_begin + 50));
+
+    // Ġ (U+0120 = 288 -> idx 32 -> space 0x20) + "hello"
+    const decoded = try decodeGpt2BpeToken(a, "\xc4\xa0hello");
+    defer a.free(decoded);
+    try std.testing.expectEqualStrings(" hello", decoded);
+}

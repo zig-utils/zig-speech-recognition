@@ -1,0 +1,390 @@
+//! Unified immutable ASR model representation supporting Whisper (`tiny` → `large-v3-turbo`
+//! & `distil-whisper`, 80 or 128 Mel bins, F32/F16/BF16/Q8_0/Q5_*/Q4_*/Q2_K..Q6_K) plus
+//! official OpenAI Whisper cross-attention alignment-head presets for exact DTW word timestamps.
+const std = @import("std");
+const tensor_mod = @import("../tensor/Tensor.zig");
+const tokenizer_mod = @import("tokenizer.zig");
+
+pub const WeightMatrix = tensor_mod.WeightMatrix;
+pub const Tokenizer = tokenizer_mod.Tokenizer;
+
+pub const Architecture = enum {
+    whisper,
+    moonshine,
+};
+
+pub const HParams = struct {
+    n_vocab: u32 = 51_865,
+    n_audio_ctx: u32 = 1500,
+    n_audio_state: u32 = 384,
+    n_audio_head: u32 = 6,
+    n_audio_layer: u32 = 4,
+    n_text_ctx: u32 = 448,
+    n_text_state: u32 = 384,
+    n_text_head: u32 = 6,
+    n_text_layer: u32 = 4,
+    n_mels: u32 = 80,
+    ftype: u32 = 1,
+};
+
+pub const EncoderLayer = struct {
+    attn_ln_w: []f32 = &.{},
+    attn_ln_b: []f32 = &.{},
+    attn_q_w: WeightMatrix = .{},
+    attn_q_b: []f32 = &.{},
+    attn_k_w: WeightMatrix = .{},
+    attn_v_w: WeightMatrix = .{},
+    attn_v_b: []f32 = &.{},
+    attn_out_w: WeightMatrix = .{},
+    attn_out_b: []f32 = &.{},
+
+    mlp_ln_w: []f32 = &.{},
+    mlp_ln_b: []f32 = &.{},
+    mlp_0_w: WeightMatrix = .{},
+    mlp_0_b: []f32 = &.{},
+    mlp_2_w: WeightMatrix = .{},
+    mlp_2_b: []f32 = &.{},
+
+    pub fn deinit(self: *EncoderLayer, a: std.mem.Allocator) void {
+        if (self.attn_ln_w.len > 0) a.free(self.attn_ln_w);
+        if (self.attn_ln_b.len > 0) a.free(self.attn_ln_b);
+        self.attn_q_w.deinit(a);
+        if (self.attn_q_b.len > 0) a.free(self.attn_q_b);
+        self.attn_k_w.deinit(a);
+        self.attn_v_w.deinit(a);
+        if (self.attn_v_b.len > 0) a.free(self.attn_v_b);
+        self.attn_out_w.deinit(a);
+        if (self.attn_out_b.len > 0) a.free(self.attn_out_b);
+        if (self.mlp_ln_w.len > 0) a.free(self.mlp_ln_w);
+        if (self.mlp_ln_b.len > 0) a.free(self.mlp_ln_b);
+        self.mlp_0_w.deinit(a);
+        if (self.mlp_0_b.len > 0) a.free(self.mlp_0_b);
+        self.mlp_2_w.deinit(a);
+        if (self.mlp_2_b.len > 0) a.free(self.mlp_2_b);
+    }
+};
+
+pub const DecoderLayer = struct {
+    // Self-attention
+    attn_ln_w: []f32 = &.{},
+    attn_ln_b: []f32 = &.{},
+    attn_q_w: WeightMatrix = .{},
+    attn_q_b: []f32 = &.{},
+    attn_k_w: WeightMatrix = .{},
+    attn_v_w: WeightMatrix = .{},
+    attn_v_b: []f32 = &.{},
+    attn_out_w: WeightMatrix = .{},
+    attn_out_b: []f32 = &.{},
+
+    // Cross-attention
+    cross_ln_w: []f32 = &.{},
+    cross_ln_b: []f32 = &.{},
+    cross_q_w: WeightMatrix = .{},
+    cross_q_b: []f32 = &.{},
+    cross_k_w: WeightMatrix = .{},
+    cross_v_w: WeightMatrix = .{},
+    cross_v_b: []f32 = &.{},
+    cross_out_w: WeightMatrix = .{},
+    cross_out_b: []f32 = &.{},
+
+    // MLP
+    mlp_ln_w: []f32 = &.{},
+    mlp_ln_b: []f32 = &.{},
+    mlp_0_w: WeightMatrix = .{},
+    mlp_0_b: []f32 = &.{},
+    mlp_2_w: WeightMatrix = .{},
+    mlp_2_b: []f32 = &.{},
+
+    pub fn deinit(self: *DecoderLayer, a: std.mem.Allocator) void {
+        if (self.attn_ln_w.len > 0) a.free(self.attn_ln_w);
+        if (self.attn_ln_b.len > 0) a.free(self.attn_ln_b);
+        self.attn_q_w.deinit(a);
+        if (self.attn_q_b.len > 0) a.free(self.attn_q_b);
+        self.attn_k_w.deinit(a);
+        self.attn_v_w.deinit(a);
+        if (self.attn_v_b.len > 0) a.free(self.attn_v_b);
+        self.attn_out_w.deinit(a);
+        if (self.attn_out_b.len > 0) a.free(self.attn_out_b);
+
+        if (self.cross_ln_w.len > 0) a.free(self.cross_ln_w);
+        if (self.cross_ln_b.len > 0) a.free(self.cross_ln_b);
+        self.cross_q_w.deinit(a);
+        if (self.cross_q_b.len > 0) a.free(self.cross_q_b);
+        self.cross_k_w.deinit(a);
+        self.cross_v_w.deinit(a);
+        if (self.cross_v_b.len > 0) a.free(self.cross_v_b);
+        self.cross_out_w.deinit(a);
+        if (self.cross_out_b.len > 0) a.free(self.cross_out_b);
+
+        if (self.mlp_ln_w.len > 0) a.free(self.mlp_ln_w);
+        if (self.mlp_ln_b.len > 0) a.free(self.mlp_ln_b);
+        self.mlp_0_w.deinit(a);
+        if (self.mlp_0_b.len > 0) a.free(self.mlp_0_b);
+        self.mlp_2_w.deinit(a);
+        if (self.mlp_2_b.len > 0) a.free(self.mlp_2_b);
+    }
+};
+
+pub const AlignmentHead = struct {
+    layer: u8,
+    head: u8,
+};
+
+pub const WhisperModel = struct {
+    hparams: HParams,
+    /// Embedded Mel filterbank `[n_mels, 201]` (optional; computed natively if empty).
+    mel_filters: []f32 = &.{},
+    tokenizer: Tokenizer,
+
+    // Encoder stem & layers
+    e_conv1_w: WeightMatrix = .{},
+    e_conv1_b: []f32 = &.{},
+    e_conv2_w: WeightMatrix = .{},
+    e_conv2_b: []f32 = &.{},
+    e_pe: []f32 = &.{}, // [n_audio_ctx, n_audio_state]
+    e_layers: []EncoderLayer = &.{},
+    e_ln_post_w: []f32 = &.{},
+    e_ln_post_b: []f32 = &.{},
+
+    // Decoder embeddings & layers
+    d_pe: []f32 = &.{}, // [n_text_ctx, n_text_state]
+    d_te: WeightMatrix = .{}, // [n_vocab, n_text_state] (tied with output lm_head!)
+    d_layers: []DecoderLayer = &.{},
+    d_ln_w: []f32 = &.{},
+    d_ln_b: []f32 = &.{},
+
+    /// Preselected alignment heads for DTW word-level timestamps.
+    alignment_heads: []AlignmentHead = &.{},
+
+    pub fn deinit(self: *WhisperModel, a: std.mem.Allocator) void {
+        if (self.mel_filters.len > 0) a.free(self.mel_filters);
+        self.tokenizer.deinit(a);
+        self.e_conv1_w.deinit(a);
+        if (self.e_conv1_b.len > 0) a.free(self.e_conv1_b);
+        self.e_conv2_w.deinit(a);
+        if (self.e_conv2_b.len > 0) a.free(self.e_conv2_b);
+        if (self.e_pe.len > 0) a.free(self.e_pe);
+        for (self.e_layers) |*l| l.deinit(a);
+        if (self.e_layers.len > 0) a.free(self.e_layers);
+        if (self.e_ln_post_w.len > 0) a.free(self.e_ln_post_w);
+        if (self.e_ln_post_b.len > 0) a.free(self.e_ln_post_b);
+
+        if (self.d_pe.len > 0) a.free(self.d_pe);
+        self.d_te.deinit(a);
+        for (self.d_layers) |*l| l.deinit(a);
+        if (self.d_layers.len > 0) a.free(self.d_layers);
+        if (self.d_ln_w.len > 0) a.free(self.d_ln_w);
+        if (self.d_ln_b.len > 0) a.free(self.d_ln_b);
+        if (self.alignment_heads.len > 0) a.free(self.alignment_heads);
+    }
+
+    /// Return bitmask of alignment heads for a given decoder layer.
+    pub fn alignmentHeadMask(self: *const WhisperModel, layer_idx: usize) u64 {
+        var mask: u64 = 0;
+        for (self.alignment_heads) |ah| {
+            if (ah.layer == layer_idx and ah.head < 64) {
+                mask |= @as(u64, 1) << @intCast(ah.head);
+            }
+        }
+        return mask;
+    }
+
+    pub fn modelPresetName(self: *const WhisperModel) []const u8 {
+        const h = self.hparams;
+        if (h.n_audio_layer == 4 and h.n_text_layer == 4) return if (h.n_vocab == 51_864) "tiny.en" else "tiny";
+        if (h.n_audio_layer == 6 and h.n_text_layer == 6) return if (h.n_vocab == 51_864) "base.en" else "base";
+        if (h.n_audio_layer == 12 and h.n_text_layer == 12) return if (h.n_vocab == 51_864) "small.en" else "small";
+        if (h.n_audio_layer == 24 and h.n_text_layer == 24) return if (h.n_vocab == 51_864) "medium.en" else "medium";
+        if (h.n_audio_layer == 32 and h.n_text_layer == 4) return "large-v3-turbo";
+        if (h.n_audio_layer == 32 and h.n_text_layer == 2) return "distil-large-v3";
+        if (h.n_audio_layer == 32 and h.n_text_layer == 32) return if (h.n_mels == 128) "large-v3" else "large-v2";
+        return "custom";
+    }
+};
+
+/// Official OpenAI Whisper alignment head presets (layer, head) for DTW word timestamps.
+pub fn defaultAlignmentHeads(allocator: std.mem.Allocator, h: HParams) ![]AlignmentHead {
+    const preset: []const AlignmentHead = blk: {
+        if (h.n_audio_layer == 4 and h.n_text_layer == 4) {
+            break :blk if (h.n_vocab == 51_864)
+                &.{ .{ .layer = 1, .head = 0 }, .{ .layer = 2, .head = 0 }, .{ .layer = 2, .head = 5 }, .{ .layer = 3, .head = 0 }, .{ .layer = 3, .head = 1 }, .{ .layer = 3, .head = 2 }, .{ .layer = 3, .head = 3 }, .{ .layer = 3, .head = 4 } }
+            else
+                &.{ .{ .layer = 2, .head = 2 }, .{ .layer = 3, .head = 0 }, .{ .layer = 3, .head = 2 }, .{ .layer = 3, .head = 3 }, .{ .layer = 3, .head = 4 }, .{ .layer = 3, .head = 5 } };
+        }
+        if (h.n_audio_layer == 6 and h.n_text_layer == 6) {
+            break :blk if (h.n_vocab == 51_864)
+                &.{ .{ .layer = 3, .head = 3 }, .{ .layer = 4, .head = 7 }, .{ .layer = 5, .head = 1 }, .{ .layer = 5, .head = 5 }, .{ .layer = 5, .head = 7 } }
+            else
+                &.{ .{ .layer = 3, .head = 1 }, .{ .layer = 4, .head = 2 }, .{ .layer = 4, .head = 3 }, .{ .layer = 4, .head = 7 }, .{ .layer = 5, .head = 1 }, .{ .layer = 5, .head = 2 }, .{ .layer = 5, .head = 4 }, .{ .layer = 5, .head = 6 } };
+        }
+        if (h.n_audio_layer == 12 and h.n_text_layer == 12) {
+            break :blk &.{ .{ .layer = 5, .head = 3 }, .{ .layer = 5, .head = 9 }, .{ .layer = 8, .head = 0 }, .{ .layer = 8, .head = 4 }, .{ .layer = 8, .head = 7 }, .{ .layer = 8, .head = 8 }, .{ .layer = 9, .head = 0 }, .{ .layer = 9, .head = 7 }, .{ .layer = 9, .head = 9 }, .{ .layer = 10, .head = 5 } };
+        }
+        if (h.n_audio_layer == 24 and h.n_text_layer == 24) {
+            break :blk &.{ .{ .layer = 13, .head = 15 }, .{ .layer = 15, .head = 4 }, .{ .layer = 15, .head = 15 }, .{ .layer = 16, .head = 1 }, .{ .layer = 20, .head = 0 }, .{ .layer = 23, .head = 4 } };
+        }
+        if (h.n_audio_layer == 32 and h.n_text_layer == 4) {
+            // large-v3-turbo alignment heads
+            break :blk &.{ .{ .layer = 2, .head = 4 }, .{ .layer = 2, .head = 11 }, .{ .layer = 3, .head = 3 }, .{ .layer = 3, .head = 6 }, .{ .layer = 3, .head = 11 }, .{ .layer = 3, .head = 14 } };
+        }
+        if (h.n_audio_layer == 32 and h.n_text_layer == 32) {
+            break :blk if (h.n_mels == 128)
+                &.{ .{ .layer = 7, .head = 0 }, .{ .layer = 10, .head = 17 }, .{ .layer = 12, .head = 18 }, .{ .layer = 13, .head = 12 }, .{ .layer = 16, .head = 1 }, .{ .layer = 17, .head = 15 }, .{ .layer = 19, .head = 11 }, .{ .layer = 21, .head = 4 }, .{ .layer = 24, .head = 1 }, .{ .layer = 25, .head = 6 } }
+            else
+                &.{ .{ .layer = 10, .head = 12 }, .{ .layer = 13, .head = 17 }, .{ .layer = 16, .head = 11 }, .{ .layer = 16, .head = 12 }, .{ .layer = 16, .head = 13 }, .{ .layer = 17, .head = 15 }, .{ .layer = 17, .head = 16 }, .{ .layer = 18, .head = 4 }, .{ .layer = 18, .head = 11 }, .{ .layer = 18, .head = 19 }, .{ .layer = 19, .head = 11 }, .{ .layer = 21, .head = 2 }, .{ .layer = 21, .head = 3 }, .{ .layer = 22, .head = 3 }, .{ .layer = 22, .head = 9 }, .{ .layer = 22, .head = 12 }, .{ .layer = 23, .head = 5 }, .{ .layer = 23, .head = 7 }, .{ .layer = 23, .head = 13 }, .{ .layer = 25, .head = 5 }, .{ .layer = 26, .head = 1 }, .{ .layer = 26, .head = 12 }, .{ .layer = 27, .head = 15 } };
+        }
+        // Fallback for custom/tiny/synthetic models: all heads of the final decoder layer
+        const last_l: u8 = @intCast(if (h.n_text_layer > 0) h.n_text_layer - 1 else 0);
+        const nh: usize = @min(h.n_text_head, 8);
+        const out = try allocator.alloc(AlignmentHead, nh);
+        for (0..nh) |hi| out[hi] = .{ .layer = last_l, .head = @intCast(hi) };
+        return out;
+    };
+    return allocator.dupe(AlignmentHead, preset);
+}
+
+/// Allocate a tiny deterministic synthetic WhisperModel for unit, gradient, and C ABI smoke tests.
+pub fn initSynthetic(allocator: std.mem.Allocator, h: HParams) !WhisperModel {
+    var tok = try Tokenizer.initSynthetic(allocator, h.n_vocab);
+    errdefer tok.deinit(allocator);
+
+    const ds = h.n_audio_state;
+    const dt = h.n_text_state;
+    const e_ff = ds * 4;
+    const d_ff = dt * 4;
+
+    var m = WhisperModel{
+        .hparams = h,
+        .tokenizer = tok,
+        .e_conv1_w = try WeightMatrix.initEmpty(allocator, ds, h.n_mels * 3, .f32),
+        .e_conv1_b = try allocator.alloc(f32, ds),
+        .e_conv2_w = try WeightMatrix.initEmpty(allocator, ds, ds * 3, .f32),
+        .e_conv2_b = try allocator.alloc(f32, ds),
+        .e_pe = try allocator.alloc(f32, h.n_audio_ctx * ds),
+        .e_layers = try allocator.alloc(EncoderLayer, h.n_audio_layer),
+        .e_ln_post_w = try allocator.alloc(f32, ds),
+        .e_ln_post_b = try allocator.alloc(f32, ds),
+        .d_pe = try allocator.alloc(f32, h.n_text_ctx * dt),
+        .d_te = try WeightMatrix.initEmpty(allocator, h.n_vocab, dt, .f32),
+        .d_layers = try allocator.alloc(DecoderLayer, h.n_text_layer),
+        .d_ln_w = try allocator.alloc(f32, dt),
+        .d_ln_b = try allocator.alloc(f32, dt),
+        .alignment_heads = try defaultAlignmentHeads(allocator, h),
+    };
+    @memset(m.e_conv1_b, 0);
+    @memset(m.e_conv2_b, 0);
+    @memset(m.e_pe, 0);
+    @memset(m.e_ln_post_w, 1.0);
+    @memset(m.e_ln_post_b, 0);
+    @memset(m.d_pe, 0);
+    @memset(m.d_ln_w, 1.0);
+    @memset(m.d_ln_b, 0);
+
+    var prng = std.Random.DefaultPrng.init(0x5eed_cafe);
+    const rng = prng.random();
+    const fillSmall = struct {
+        fn run(r: std.Random, wm: *WeightMatrix) void {
+            if (wm.qtype == .f32) {
+                var off: usize = 0;
+                while (off + 4 <= wm.bytes.len) : (off += 4) {
+                    const val: f32 = (r.float(f32) - 0.5) * 0.05;
+                    std.mem.writeInt(u32, wm.bytes[off..][0..4], @bitCast(val), .little);
+                }
+            }
+        }
+    }.run;
+
+    fillSmall(rng, &m.e_conv1_w);
+    fillSmall(rng, &m.e_conv2_w);
+    fillSmall(rng, &m.d_te);
+
+    for (m.e_layers) |*l| {
+        l.* = .{
+            .attn_ln_w = try allocator.alloc(f32, ds),
+            .attn_ln_b = try allocator.alloc(f32, ds),
+            .attn_q_w = try WeightMatrix.initEmpty(allocator, ds, ds, .f32),
+            .attn_q_b = try allocator.alloc(f32, ds),
+            .attn_k_w = try WeightMatrix.initEmpty(allocator, ds, ds, .f32),
+            .attn_v_w = try WeightMatrix.initEmpty(allocator, ds, ds, .f32),
+            .attn_v_b = try allocator.alloc(f32, ds),
+            .attn_out_w = try WeightMatrix.initEmpty(allocator, ds, ds, .f32),
+            .attn_out_b = try allocator.alloc(f32, ds),
+            .mlp_ln_w = try allocator.alloc(f32, ds),
+            .mlp_ln_b = try allocator.alloc(f32, ds),
+            .mlp_0_w = try WeightMatrix.initEmpty(allocator, e_ff, ds, .f32),
+            .mlp_0_b = try allocator.alloc(f32, e_ff),
+            .mlp_2_w = try WeightMatrix.initEmpty(allocator, ds, e_ff, .f32),
+            .mlp_2_b = try allocator.alloc(f32, ds),
+        };
+        @memset(l.attn_ln_w, 1.0);
+        @memset(l.attn_ln_b, 0);
+        @memset(l.attn_q_b, 0);
+        @memset(l.attn_v_b, 0);
+        @memset(l.attn_out_b, 0);
+        @memset(l.mlp_ln_w, 1.0);
+        @memset(l.mlp_ln_b, 0);
+        @memset(l.mlp_0_b, 0);
+        @memset(l.mlp_2_b, 0);
+        fillSmall(rng, &l.attn_q_w);
+        fillSmall(rng, &l.attn_k_w);
+        fillSmall(rng, &l.attn_v_w);
+        fillSmall(rng, &l.attn_out_w);
+        fillSmall(rng, &l.mlp_0_w);
+        fillSmall(rng, &l.mlp_2_w);
+    }
+
+    for (m.d_layers) |*l| {
+        l.* = .{
+            .attn_ln_w = try allocator.alloc(f32, dt),
+            .attn_ln_b = try allocator.alloc(f32, dt),
+            .attn_q_w = try WeightMatrix.initEmpty(allocator, dt, dt, .f32),
+            .attn_q_b = try allocator.alloc(f32, dt),
+            .attn_k_w = try WeightMatrix.initEmpty(allocator, dt, dt, .f32),
+            .attn_v_w = try WeightMatrix.initEmpty(allocator, dt, dt, .f32),
+            .attn_v_b = try allocator.alloc(f32, dt),
+            .attn_out_w = try WeightMatrix.initEmpty(allocator, dt, dt, .f32),
+            .attn_out_b = try allocator.alloc(f32, dt),
+            .cross_ln_w = try allocator.alloc(f32, dt),
+            .cross_ln_b = try allocator.alloc(f32, dt),
+            .cross_q_w = try WeightMatrix.initEmpty(allocator, dt, dt, .f32),
+            .cross_q_b = try allocator.alloc(f32, dt),
+            .cross_k_w = try WeightMatrix.initEmpty(allocator, dt, ds, .f32),
+            .cross_v_w = try WeightMatrix.initEmpty(allocator, dt, ds, .f32),
+            .cross_v_b = try allocator.alloc(f32, dt),
+            .cross_out_w = try WeightMatrix.initEmpty(allocator, dt, dt, .f32),
+            .cross_out_b = try allocator.alloc(f32, dt),
+            .mlp_ln_w = try allocator.alloc(f32, dt),
+            .mlp_ln_b = try allocator.alloc(f32, dt),
+            .mlp_0_w = try WeightMatrix.initEmpty(allocator, d_ff, dt, .f32),
+            .mlp_0_b = try allocator.alloc(f32, d_ff),
+            .mlp_2_w = try WeightMatrix.initEmpty(allocator, dt, d_ff, .f32),
+            .mlp_2_b = try allocator.alloc(f32, dt),
+        };
+        @memset(l.attn_ln_w, 1.0);
+        @memset(l.attn_ln_b, 0);
+        @memset(l.attn_q_b, 0);
+        @memset(l.attn_v_b, 0);
+        @memset(l.attn_out_b, 0);
+        @memset(l.cross_ln_w, 1.0);
+        @memset(l.cross_ln_b, 0);
+        @memset(l.cross_q_b, 0);
+        @memset(l.cross_v_b, 0);
+        @memset(l.cross_out_b, 0);
+        @memset(l.mlp_ln_w, 1.0);
+        @memset(l.mlp_ln_b, 0);
+        @memset(l.mlp_0_b, 0);
+        @memset(l.mlp_2_b, 0);
+        fillSmall(rng, &l.attn_q_w);
+        fillSmall(rng, &l.attn_k_w);
+        fillSmall(rng, &l.attn_v_w);
+        fillSmall(rng, &l.attn_out_w);
+        fillSmall(rng, &l.cross_q_w);
+        fillSmall(rng, &l.cross_k_w);
+        fillSmall(rng, &l.cross_v_w);
+        fillSmall(rng, &l.cross_out_w);
+        fillSmall(rng, &l.mlp_0_w);
+        fillSmall(rng, &l.mlp_2_w);
+    }
+
+    return m;
+}

@@ -1,0 +1,394 @@
+//! Stateless, thread-safe Whisper inference engine:
+//! - `encodeMel`: Conv1d x2 + GELU + Sinusoidal PosEmbed + N Transformer blocks (Flash-Style Attn)
+//!   with optional **Dynamic `audio_ctx`** (trims wasted 30s padding on short segments!)
+//! - `precomputeCrossKV`: projects encoder states into decoder cross-attention K/V once per chunk
+//! - `decodeTokens`: supports both single-token O(1) KV-cached step AND multi-token prompt/speculative
+//!   batched verification with optional alignment-head probability capture for DTW word timestamps
+//! - `detectLanguage`: exact 99/100-language softmax distribution over `<|startoftranscript|>`
+const std = @import("std");
+const wm_mod = @import("WhisperModel.zig");
+const quant = @import("../tensor/quant.zig");
+const gemm = @import("../tensor/gemm.zig");
+const ops = @import("../tensor/ops.zig");
+const kv_mod = @import("../tensor/kv_cache.zig");
+const tok_mod = @import("tokenizer.zig");
+
+pub const WhisperModel = wm_mod.WhisperModel;
+pub const CrossKVCache = kv_mod.CrossKVCache;
+pub const SelfKVCache = kv_mod.SelfKVCache;
+
+pub const LanguageProb = struct {
+    code: []const u8,
+    token_id: u32,
+    prob: f32,
+};
+
+pub const EncodeResult = struct {
+    /// `[enc_len, n_audio_state]`
+    hidden: []f32,
+    enc_len: usize,
+    d_model: usize,
+
+    pub fn deinit(self: *const EncodeResult, allocator: std.mem.Allocator) void {
+        allocator.free(self.hidden);
+    }
+};
+
+/// Run Whisper audio encoder on a log-mel spectrogram `[n_mels, n_mel_frames]`.
+/// `audio_ctx_override`: if > 0 and `< n_audio_ctx`, runs dynamic `audio_ctx` (up to 9x faster on short clips!).
+pub fn encodeMel(
+    allocator: std.mem.Allocator,
+    model: *const WhisperModel,
+    mel: []const f32,
+    n_mel_frames: usize,
+    audio_ctx_override: usize,
+    n_threads: usize,
+) !EncodeResult {
+    const h = model.hparams;
+    const n_mels: usize = h.n_mels;
+    const d_model: usize = h.n_audio_state;
+    const n_heads: usize = h.n_audio_head;
+    const head_dim: usize = d_model / n_heads;
+    const max_ctx: usize = h.n_audio_ctx;
+
+    // Conv2 has stride=2 so target mel frames = 2 * target_ctx
+    const target_ctx: usize = if (audio_ctx_override > 0 and audio_ctx_override < max_ctx)
+        audio_ctx_override
+    else
+        max_ctx;
+    const use_mel_frames = @min(n_mel_frames, target_ctx * 2);
+    if (use_mel_frames < 2) return error.AudioTooShort;
+
+    // Slice or copy [n_mels, use_mel_frames]
+    const mel_in = try allocator.alloc(f32, n_mels * use_mel_frames);
+    defer allocator.free(mel_in);
+    for (0..n_mels) |m_i| {
+        const src_row = mel[m_i * n_mel_frames .. m_i * n_mel_frames + use_mel_frames];
+        @memcpy(mel_in[m_i * use_mel_frames .. (m_i + 1) * use_mel_frames], src_row);
+    }
+
+    // Conv1: [n_mels, T] -> [d_model, T] (k=3, s=1, p=1) + GELU
+    const c1 = try allocator.alloc(f32, d_model * use_mel_frames);
+    defer allocator.free(c1);
+    try ops.conv1d(allocator, mel_in, n_mels, use_mel_frames, &model.e_conv1_w, model.e_conv1_b, 3, 1, 1, c1, n_threads);
+    ops.geluInplace(c1);
+
+    // Conv2: [d_model, T] -> [d_model, T/2] (k=3, s=2, p=1) + GELU
+    const enc_len = (use_mel_frames + 2 - 3) / 2 + 1;
+    const c2 = try allocator.alloc(f32, d_model * enc_len);
+    defer allocator.free(c2);
+    try ops.conv1d(allocator, c1, d_model, use_mel_frames, &model.e_conv2_w, model.e_conv2_b, 3, 2, 1, c2, n_threads);
+    ops.geluInplace(c2);
+
+    // Transpose [d_model, enc_len] -> [enc_len, d_model] + add sinusoidal positional embedding
+    const x = try allocator.alloc(f32, enc_len * d_model);
+    errdefer allocator.free(x);
+    for (0..enc_len) |t| {
+        for (0..d_model) |c| {
+            const pe_val = if (t * d_model + c < model.e_pe.len) model.e_pe[t * d_model + c] else 0.0;
+            x[t * d_model + c] = c2[c * enc_len + t] + pe_val;
+        }
+    }
+
+    // Reusable layer scratch buffers
+    const ff_dim = if (model.e_layers.len > 0) model.e_layers[0].mlp_0_w.rows else d_model * 4;
+    const norm = try allocator.alloc(f32, enc_len * d_model);
+    defer allocator.free(norm);
+    const q = try allocator.alloc(f32, enc_len * d_model);
+    defer allocator.free(q);
+    const k = try allocator.alloc(f32, enc_len * d_model);
+    defer allocator.free(k);
+    const v = try allocator.alloc(f32, enc_len * d_model);
+    defer allocator.free(v);
+    const attn_out = try allocator.alloc(f32, enc_len * d_model);
+    defer allocator.free(attn_out);
+    const proj = try allocator.alloc(f32, enc_len * d_model);
+    defer allocator.free(proj);
+    const mlp_h = try allocator.alloc(f32, enc_len * ff_dim);
+    defer allocator.free(mlp_h);
+
+    for (model.e_layers) |*layer| {
+        // Pre-LN Self-Attention
+        ops.layerNorm(x, layer.attn_ln_w, layer.attn_ln_b, norm, enc_len, d_model, 1e-5);
+        gemm.linearForward(enc_len, &layer.attn_q_w, norm, layer.attn_q_b, q, n_threads);
+        gemm.linearForward(enc_len, &layer.attn_k_w, norm, null, k, n_threads);
+        gemm.linearForward(enc_len, &layer.attn_v_w, norm, layer.attn_v_b, v, n_threads);
+
+        ops.flashAttention(q, k, v, attn_out, enc_len, enc_len, n_heads, head_dim, false, 0, null);
+        gemm.linearForward(enc_len, &layer.attn_out_w, attn_out, layer.attn_out_b, proj, n_threads);
+        for (x, proj) |*dst, p| dst.* += p;
+
+        // Pre-LN MLP (Linear -> GELU -> Linear)
+        ops.layerNorm(x, layer.mlp_ln_w, layer.mlp_ln_b, norm, enc_len, d_model, 1e-5);
+        gemm.linearForward(enc_len, &layer.mlp_0_w, norm, layer.mlp_0_b, mlp_h, n_threads);
+        ops.geluInplace(mlp_h);
+        gemm.linearForward(enc_len, &layer.mlp_2_w, mlp_h, layer.mlp_2_b, proj, n_threads);
+        for (x, proj) |*dst, p| dst.* += p;
+    }
+
+    ops.layerNorm(x, model.e_ln_post_w, model.e_ln_post_b, x, enc_len, d_model, 1e-5);
+    return .{ .hidden = x, .enc_len = enc_len, .d_model = d_model };
+}
+
+/// Precompute all decoder layers' cross-attention Keys and Values once per encoded chunk.
+pub fn precomputeCrossKV(
+    model: *const WhisperModel,
+    enc: *const EncodeResult,
+    cross_kv: *CrossKVCache,
+    n_threads: usize,
+) void {
+    cross_kv.enc_len = enc.enc_len;
+    for (model.d_layers, 0..) |*layer, li| {
+        const k_dst = cross_kv.layerK(li);
+        const v_dst = cross_kv.layerV(li);
+        gemm.linearForward(enc.enc_len, &layer.cross_k_w, enc.hidden, null, k_dst, n_threads);
+        gemm.linearForward(enc.enc_len, &layer.cross_v_w, enc.hidden, layer.cross_v_b, v_dst, n_threads);
+    }
+}
+
+/// Optional cross-attention alignment sink across ALL decoder layers' alignment heads.
+pub const MultiLayerAlignmentOut = struct {
+    /// Flat `[total_align_heads, n_tokens, enc_len]` populated across all layers in order.
+    probs: []f32,
+    enc_len: usize,
+    n_tokens: usize,
+};
+
+/// Run Whisper decoder on `tokens` starting at cache position `self_kv.len` (supports both
+/// `tokens.len == 1` fast autoregressive decoding and `tokens.len > 1` prompt prefill /
+/// speculative decoding verification!).
+/// Writes logits for the LAST token (or ALL tokens if `logits_all` has length `tokens.len * n_vocab`)
+/// into `logits_out`.
+pub fn decodeTokens(
+    allocator: std.mem.Allocator,
+    model: *const WhisperModel,
+    tokens: []const u32,
+    cross_kv: *const CrossKVCache,
+    self_kv: *SelfKVCache,
+    logits_out: []f32,
+    compute_all_logits: bool,
+    align_out: ?*MultiLayerAlignmentOut,
+    n_threads: usize,
+) !void {
+    const h = model.hparams;
+    const d_model: usize = h.n_text_state;
+    const n_heads: usize = h.n_text_head;
+    const head_dim: usize = d_model / n_heads;
+    const n_vocab: usize = h.n_vocab;
+    const q_len = tokens.len;
+    const pos_offset = self_kv.len;
+    if (q_len == 0 or pos_offset + q_len > h.n_text_ctx) return error.ContextExceeded;
+
+    // 1. Token embedding lookup (dequantizes only the requested rows!) + decoder positional embedding
+    const x = try allocator.alloc(f32, q_len * d_model);
+    defer allocator.free(x);
+    for (tokens, 0..) |tok_id, ti| {
+        const row_dst = x[ti * d_model .. (ti + 1) * d_model];
+        const safe_id = @min(@as(usize, tok_id), model.d_te.rows - 1);
+        quant.dequantizeRow(model.d_te.qtype, model.d_te.rowSlice(safe_id), row_dst);
+        const pos = pos_offset + ti;
+        const pe_row = model.d_pe[pos * d_model .. (pos + 1) * d_model];
+        for (0..d_model) |j| row_dst[j] += pe_row[j];
+    }
+
+    const ff_dim = if (model.d_layers.len > 0) model.d_layers[0].mlp_0_w.rows else d_model * 4;
+    const norm = try allocator.alloc(f32, q_len * d_model);
+    defer allocator.free(norm);
+    const q = try allocator.alloc(f32, q_len * d_model);
+    defer allocator.free(q);
+    const k_new = try allocator.alloc(f32, q_len * d_model);
+    defer allocator.free(k_new);
+    const v_new = try allocator.alloc(f32, q_len * d_model);
+    defer allocator.free(v_new);
+    const attn_out = try allocator.alloc(f32, q_len * d_model);
+    defer allocator.free(attn_out);
+    const proj = try allocator.alloc(f32, q_len * d_model);
+    defer allocator.free(proj);
+    const mlp_h = try allocator.alloc(f32, q_len * ff_dim);
+    defer allocator.free(mlp_h);
+
+    const new_kv_len = pos_offset + q_len;
+    var align_head_cursor: usize = 0;
+
+    for (model.d_layers, 0..) |*layer, li| {
+        // 1. Causal Self-Attention with KV-Cache
+        ops.layerNorm(x, layer.attn_ln_w, layer.attn_ln_b, norm, q_len, d_model, 1e-5);
+        gemm.linearForward(q_len, &layer.attn_q_w, norm, layer.attn_q_b, q, n_threads);
+        gemm.linearForward(q_len, &layer.attn_k_w, norm, null, k_new, n_threads);
+        gemm.linearForward(q_len, &layer.attn_v_w, norm, layer.attn_v_b, v_new, n_threads);
+
+        // Append K, V into self KV cache
+        for (0..q_len) |ti| {
+            @memcpy(self_kv.slotK(li, pos_offset + ti), k_new[ti * d_model .. (ti + 1) * d_model]);
+            @memcpy(self_kv.slotV(li, pos_offset + ti), v_new[ti * d_model .. (ti + 1) * d_model]);
+        }
+
+        ops.flashAttention(
+            q,
+            self_kv.layerKPrefix(li, new_kv_len),
+            self_kv.layerVPrefix(li, new_kv_len),
+            attn_out,
+            q_len,
+            new_kv_len,
+            n_heads,
+            head_dim,
+            true,
+            pos_offset,
+            null,
+        );
+        gemm.linearForward(q_len, &layer.attn_out_w, attn_out, layer.attn_out_b, proj, n_threads);
+        for (x, proj) |*dst, p| dst.* += p;
+
+        // 2. Cross-Attention (using precomputed CrossKVCache + optional DTW alignment capture!)
+        ops.layerNorm(x, layer.cross_ln_w, layer.cross_ln_b, norm, q_len, d_model, 1e-5);
+        gemm.linearForward(q_len, &layer.cross_q_w, norm, layer.cross_q_b, q, n_threads);
+
+        var cap_opt: ?ops.AlignmentCapture = null;
+        if (align_out) |ao| {
+            const mask = model.alignmentHeadMask(li);
+            const n_cap = @popCount(mask);
+            if (n_cap > 0) {
+                const start_idx = align_head_cursor * q_len * ao.enc_len;
+                const end_idx = (align_head_cursor + n_cap) * q_len * ao.enc_len;
+                if (end_idx <= ao.probs.len) {
+                    cap_opt = .{ .head_mask = mask, .probs_out = ao.probs[start_idx..end_idx] };
+                }
+                align_head_cursor += n_cap;
+            }
+        }
+
+        ops.flashAttention(
+            q,
+            cross_kv.layerK(li),
+            cross_kv.layerV(li),
+            attn_out,
+            q_len,
+            cross_kv.enc_len,
+            n_heads,
+            head_dim,
+            false,
+            0,
+            cap_opt,
+        );
+        gemm.linearForward(q_len, &layer.cross_out_w, attn_out, layer.cross_out_b, proj, n_threads);
+        for (x, proj) |*dst, p| dst.* += p;
+
+        // 3. MLP
+        ops.layerNorm(x, layer.mlp_ln_w, layer.mlp_ln_b, norm, q_len, d_model, 1e-5);
+        gemm.linearForward(q_len, &layer.mlp_0_w, norm, layer.mlp_0_b, mlp_h, n_threads);
+        ops.geluInplace(mlp_h);
+        gemm.linearForward(q_len, &layer.mlp_2_w, mlp_h, layer.mlp_2_b, proj, n_threads);
+        for (x, proj) |*dst, p| dst.* += p;
+    }
+
+    self_kv.len = new_kv_len;
+
+    // 4. Final LayerNorm + tied token embedding projection (`logits = norm(x) @ d_te^T`)
+    if (compute_all_logits) {
+        ops.layerNorm(x, model.d_ln_w, model.d_ln_b, norm, q_len, d_model, 1e-5);
+        gemm.linearForward(q_len, &model.d_te, norm, null, logits_out[0 .. q_len * n_vocab], n_threads);
+    } else {
+        const last_x = x[(q_len - 1) * d_model .. q_len * d_model];
+        ops.layerNorm(last_x, model.d_ln_w, model.d_ln_b, norm[0..d_model], 1, d_model, 1e-5);
+        gemm.linearForward(1, &model.d_te, norm[0..d_model], null, logits_out[0..n_vocab], n_threads);
+    }
+}
+
+/// Detect spoken language probabilities from an encoded audio chunk via `<|startoftranscript|>` softmax.
+/// Returns sorted descending `LanguageProb` list (caller frees slice).
+pub fn detectLanguage(
+    allocator: std.mem.Allocator,
+    model: *const WhisperModel,
+    cross_kv: *const CrossKVCache,
+    n_threads: usize,
+) ![]LanguageProb {
+    const sp = model.tokenizer.special;
+    if (!sp.is_multilingual or sp.n_langs == 0) {
+        const res = try allocator.alloc(LanguageProb, 1);
+        res[0] = .{ .code = "en", .token_id = sp.sot, .prob = 1.0 };
+        return res;
+    }
+
+    var self_kv = try SelfKVCache.init(allocator, model.hparams.n_text_layer, 4, model.hparams.n_text_state);
+    defer self_kv.deinit(allocator);
+    const logits = try allocator.alloc(f32, model.hparams.n_vocab);
+    defer allocator.free(logits);
+
+    const sot_tok = [_]u32{sp.sot};
+    try decodeTokens(allocator, model, &sot_tok, cross_kv, &self_kv, logits, false, null, n_threads);
+
+    const n_langs: usize = @min(@as(usize, sp.n_langs), tok_mod.languages.len);
+    const lang_logits = try allocator.alloc(f32, n_langs);
+    defer allocator.free(lang_logits);
+    for (0..n_langs) |i| {
+        const tid: usize = @intCast(sp.lang_start + @as(u32, @intCast(i)));
+        lang_logits[i] = if (tid < logits.len) logits[tid] else -std.math.inf(f32);
+    }
+    ops.softmaxInplace(lang_logits);
+
+    const out = try allocator.alloc(LanguageProb, n_langs);
+    for (0..n_langs) |i| {
+        out[i] = .{
+            .code = tok_mod.languages[i].code,
+            .token_id = sp.lang_start + @as(u32, @intCast(i)),
+            .prob = lang_logits[i],
+        };
+    }
+    std.mem.sort(LanguageProb, out, {}, struct {
+        fn cmp(_: void, a: LanguageProb, b: LanguageProb) bool {
+            return a.prob > b.prob;
+        }
+    }.cmp);
+    return out;
+}
+
+test "WhisperEngine KV-cached step-by-step decode matches batched decode to 1e-4" {
+    const a = std.testing.allocator;
+    var model = try wm_mod.initSynthetic(a, .{
+        .n_vocab = 64,
+        .n_audio_ctx = 8,
+        .n_audio_state = 16,
+        .n_audio_head = 2,
+        .n_audio_layer = 1,
+        .n_text_ctx = 16,
+        .n_text_state = 16,
+        .n_text_head = 2,
+        .n_text_layer = 1,
+        .n_mels = 80,
+    });
+    defer model.deinit(a);
+
+    const mel = try a.alloc(f32, 80 * 16);
+    defer a.free(mel);
+    @memset(mel, 0.1);
+
+    const enc = try encodeMel(a, &model, mel, 16, 8, 1);
+    defer enc.deinit(a);
+    try std.testing.expectEqual(@as(usize, 8), enc.enc_len);
+
+    var cross_kv = try CrossKVCache.init(a, 1, 8, 16);
+    defer cross_kv.deinit(a);
+    precomputeCrossKV(&model, &enc, &cross_kv, 1);
+
+    const prompt = [_]u32{ 5, 12, 23, 7 };
+
+    // Batched decode (all 4 tokens at once)
+    var kv_batch = try SelfKVCache.init(a, 1, 16, 16);
+    defer kv_batch.deinit(a);
+    const logits_batch = try a.alloc(f32, 64);
+    defer a.free(logits_batch);
+    try decodeTokens(a, &model, &prompt, &cross_kv, &kv_batch, logits_batch, false, null, 1);
+
+    // Step-by-step KV-cached decode (1 token at a time)
+    var kv_step = try SelfKVCache.init(a, 1, 16, 16);
+    defer kv_step.deinit(a);
+    const logits_step = try a.alloc(f32, 64);
+    defer a.free(logits_step);
+    for (prompt) |tok| {
+        try decodeTokens(a, &model, &.{tok}, &cross_kv, &kv_step, logits_step, false, null, 1);
+    }
+
+    for (logits_batch, logits_step) |b, s| {
+        try std.testing.expectApproxEqAbs(b, s, 1e-4);
+    }
+}

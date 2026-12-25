@@ -1,0 +1,568 @@
+//! Full `whisper.cpp` GGML `.bin` (`0x67676d6c`) model loader and writer.
+//! Loads official `ggml-tiny` → `ggml-large-v3-turbo` & `distil-whisper` checkpoints directly
+//! in F32, F16, Q8_0, Q5_0, Q5_1, Q4_0, Q4_1, and K-quants (`Q2_K`–`Q6_K`) without upcasting
+//! 2D weights to FP32, and writes quantized GGML models for `asr models convert` / `quantize`.
+const std = @import("std");
+const quant = @import("../tensor/quant.zig");
+const tensor_mod = @import("../tensor/Tensor.zig");
+const wm_mod = @import("WhisperModel.zig");
+const tok_mod = @import("tokenizer.zig");
+
+pub const GGML_MAGIC: u32 = 0x67676d6c;
+pub const max_model_bytes: usize = 4 * 1024 * 1024 * 1024; // 4 GiB cap
+
+pub const WeightMatrix = tensor_mod.WeightMatrix;
+pub const WhisperModel = wm_mod.WhisperModel;
+pub const HParams = wm_mod.HParams;
+
+pub fn isGgml(bytes: []const u8) bool {
+    return bytes.len >= 4 and std.mem.readInt(u32, bytes[0..4], .little) == GGML_MAGIC;
+}
+
+const Reader = struct {
+    data: []const u8,
+    pos: usize = 0,
+
+    fn readU32(self: *Reader) !u32 {
+        if (self.pos + 4 > self.data.len) return error.InvalidModel;
+        const v = std.mem.readInt(u32, self.data[self.pos..][0..4], .little);
+        self.pos += 4;
+        return v;
+    }
+
+    fn readI32(self: *Reader) !i32 {
+        return @bitCast(try self.readU32());
+    }
+
+    fn readSlice(self: *Reader, len: usize) ![]const u8 {
+        if (len > self.data.len - self.pos) return error.InvalidModel;
+        const s = self.data[self.pos .. self.pos + len];
+        self.pos += len;
+        return s;
+    }
+};
+
+pub fn loadFromBytes(allocator: std.mem.Allocator, bytes: []const u8) !WhisperModel {
+    if (bytes.len < 64 or bytes.len > max_model_bytes) return error.InvalidModel;
+    var r = Reader{ .data = bytes };
+
+    const magic = try r.readU32();
+    if (magic != GGML_MAGIC) return error.InvalidModel;
+
+    const n_vocab_i = try r.readI32();
+    const n_audio_ctx_i = try r.readI32();
+    const n_audio_state_i = try r.readI32();
+    const n_audio_head_i = try r.readI32();
+    const n_audio_layer_i = try r.readI32();
+    const n_text_ctx_i = try r.readI32();
+    const n_text_state_i = try r.readI32();
+    const n_text_head_i = try r.readI32();
+    const n_text_layer_i = try r.readI32();
+    const n_mels_i = try r.readI32();
+    const ftype_u = try r.readU32();
+
+    if (n_vocab_i <= 0 or n_vocab_i > 200_000 or
+        n_audio_ctx_i <= 0 or n_audio_ctx_i > 8192 or
+        n_audio_state_i <= 0 or n_audio_state_i > 8192 or
+        n_audio_head_i <= 0 or n_audio_head_i > 128 or
+        n_audio_layer_i <= 0 or n_audio_layer_i > 128 or
+        n_text_ctx_i <= 0 or n_text_ctx_i > 4096 or
+        n_text_state_i <= 0 or n_text_state_i > 8192 or
+        n_text_head_i <= 0 or n_text_head_i > 128 or
+        n_text_layer_i <= 0 or n_text_layer_i > 128 or
+        (n_mels_i != 80 and n_mels_i != 128 and (n_mels_i <= 0 or n_mels_i > 512)))
+    {
+        return error.InvalidModel;
+    }
+
+    const hparams = HParams{
+        .n_vocab = @intCast(n_vocab_i),
+        .n_audio_ctx = @intCast(n_audio_ctx_i),
+        .n_audio_state = @intCast(n_audio_state_i),
+        .n_audio_head = @intCast(n_audio_head_i),
+        .n_audio_layer = @intCast(n_audio_layer_i),
+        .n_text_ctx = @intCast(n_text_ctx_i),
+        .n_text_state = @intCast(n_text_state_i),
+        .n_text_head = @intCast(n_text_head_i),
+        .n_text_layer = @intCast(n_text_layer_i),
+        .n_mels = @intCast(n_mels_i),
+        .ftype = ftype_u,
+    };
+
+    // Embedded mel filterbank
+    const f_n_mel = try r.readI32();
+    const f_n_fft = try r.readI32();
+    if (f_n_mel < 0 or f_n_fft < 0 or f_n_mel > 512 or f_n_fft > 2048) return error.InvalidModel;
+    const mel_count: usize = @as(usize, @intCast(f_n_mel)) * @as(usize, @intCast(f_n_fft));
+    const mel_bytes = try r.readSlice(mel_count * 4);
+    const mel_filters = try allocator.alloc(f32, mel_count);
+    errdefer allocator.free(mel_filters);
+    for (0..mel_count) |i| {
+        const bits = std.mem.readInt(u32, mel_bytes[i * 4 ..][0..4], .little);
+        mel_filters[i] = @bitCast(bits);
+    }
+
+    // Embedded BPE vocabulary
+    const n_tok_i = try r.readI32();
+    if (n_tok_i < 0 or n_tok_i > 200_000) return error.InvalidModel;
+    const n_tok_file: usize = @intCast(n_tok_i);
+    const total_vocab: usize = @max(n_tok_file, @as(usize, hparams.n_vocab));
+    const raw_tokens = try allocator.alloc([]u8, total_vocab);
+    var filled_toks: usize = 0;
+    errdefer {
+        for (raw_tokens[0..filled_toks]) |t| allocator.free(t);
+        allocator.free(raw_tokens);
+    }
+    for (0..n_tok_file) |i| {
+        const tlen = try r.readU32();
+        if (tlen > 4096) return error.InvalidModel;
+        const tslice = try r.readSlice(tlen);
+        raw_tokens[i] = try allocator.dupe(u8, tslice);
+        filled_toks += 1;
+    }
+    // Synthesize labels for trailing special/timestamp tokens if omitted in file table
+    const sp = tok_mod.SpecialTokens.fromVocabSize(hparams.n_vocab);
+    for (n_tok_file..total_vocab) |i| {
+        const id: u32 = @intCast(i);
+        if (id >= sp.timestamp_begin) {
+            const ms = sp.timestampMs(id);
+            raw_tokens[i] = try std.fmt.allocPrint(allocator, "<|{d}.{d:0>2}|>", .{ ms / 1000, (ms % 1000) / 10 });
+        } else {
+            raw_tokens[i] = try std.fmt.allocPrint(allocator, "<|special_{d}|>", .{id});
+        }
+        filled_toks += 1;
+    }
+
+    const tokenizer = try tok_mod.Tokenizer.initFromTokens(allocator, raw_tokens, hparams.n_vocab);
+    errdefer {
+        var tk = tokenizer;
+        tk.deinit(allocator);
+    }
+
+    const e_layers = try allocator.alloc(wm_mod.EncoderLayer, hparams.n_audio_layer);
+    for (e_layers) |*l| l.* = .{};
+    const d_layers = try allocator.alloc(wm_mod.DecoderLayer, hparams.n_text_layer);
+    for (d_layers) |*l| l.* = .{};
+
+    var model = WhisperModel{
+        .hparams = hparams,
+        .mel_filters = mel_filters,
+        .tokenizer = tokenizer,
+        .e_layers = e_layers,
+        .d_layers = d_layers,
+        .alignment_heads = try wm_mod.defaultAlignmentHeads(allocator, hparams),
+    };
+    errdefer model.deinit(allocator);
+
+    // Parse all tensor entries until EOF
+    while (r.pos < bytes.len) {
+        const n_dims_i = try r.readI32();
+        const name_len_i = try r.readI32();
+        const t_ftype = try r.readU32();
+        if (n_dims_i <= 0 or n_dims_i > 4 or name_len_i <= 0 or name_len_i > 256) return error.InvalidModel;
+        const n_dims: usize = @intCast(n_dims_i);
+        const name_len: usize = @intCast(name_len_i);
+
+        var ne: [4]usize = .{ 1, 1, 1, 1 };
+        var nelements: usize = 1;
+        for (0..n_dims) |d| {
+            const dim_i = try r.readI32();
+            if (dim_i <= 0) return error.InvalidModel;
+            ne[d] = @intCast(dim_i);
+            nelements = std.math.mul(usize, nelements, ne[d]) catch return error.InvalidModel;
+        }
+
+        const name = try r.readSlice(name_len);
+        const qtype = try quant.QuantType.fromGgmlType(t_ftype);
+
+        // Compute exact byte size: rows * rowBytes(cols) for 2D+ tensors, else total elements
+        const cols: usize = if (n_dims == 3) ne[0] * ne[1] else ne[0];
+        const rows: usize = if (n_dims == 3) ne[2] else if (n_dims == 2) ne[1] else 1;
+        const byte_len: usize = if (n_dims == 1)
+            qtype.rowBytes(ne[0])
+        else
+            std.math.mul(usize, rows, qtype.rowBytes(cols)) catch return error.InvalidModel;
+
+        const payload = try r.readSlice(byte_len);
+
+        try assignTensor(allocator, &model, name, qtype, rows, cols, nelements, payload);
+    }
+
+    return model;
+}
+
+fn loadVecF32(allocator: std.mem.Allocator, qtype: quant.QuantType, count: usize, payload: []const u8) ![]f32 {
+    const out = try allocator.alloc(f32, count);
+    quant.dequantizeRow(qtype, payload, out);
+    return out;
+}
+
+fn loadMatrix(allocator: std.mem.Allocator, qtype: quant.QuantType, rows: usize, cols: usize, payload: []const u8) !WeightMatrix {
+    const buf = try allocator.dupe(u8, payload);
+    return .{
+        .rows = rows,
+        .cols = cols,
+        .qtype = qtype,
+        .bytes = buf,
+        .owned = true,
+    };
+}
+
+pub fn assignTensor(
+    allocator: std.mem.Allocator,
+    m: *WhisperModel,
+    name: []const u8,
+    qtype: quant.QuantType,
+    rows: usize,
+    cols: usize,
+    nelements: usize,
+    payload: []const u8,
+) !void {
+    // Top-level encoder & decoder tensors
+    if (std.mem.eql(u8, name, "encoder.conv1.weight")) {
+        m.e_conv1_w.deinit(allocator);
+        m.e_conv1_w = try loadMatrix(allocator, qtype, rows, cols, payload);
+        return;
+    }
+    if (std.mem.eql(u8, name, "encoder.conv1.bias")) {
+        if (m.e_conv1_b.len > 0) allocator.free(m.e_conv1_b);
+        m.e_conv1_b = try loadVecF32(allocator, qtype, nelements, payload);
+        return;
+    }
+    if (std.mem.eql(u8, name, "encoder.conv2.weight")) {
+        m.e_conv2_w.deinit(allocator);
+        m.e_conv2_w = try loadMatrix(allocator, qtype, rows, cols, payload);
+        return;
+    }
+    if (std.mem.eql(u8, name, "encoder.conv2.bias")) {
+        if (m.e_conv2_b.len > 0) allocator.free(m.e_conv2_b);
+        m.e_conv2_b = try loadVecF32(allocator, qtype, nelements, payload);
+        return;
+    }
+    if (std.mem.eql(u8, name, "encoder.positional_embedding")) {
+        if (m.e_pe.len > 0) allocator.free(m.e_pe);
+        m.e_pe = try loadVecF32(allocator, qtype, nelements, payload);
+        return;
+    }
+    if (std.mem.eql(u8, name, "encoder.ln_post.weight")) {
+        if (m.e_ln_post_w.len > 0) allocator.free(m.e_ln_post_w);
+        m.e_ln_post_w = try loadVecF32(allocator, qtype, nelements, payload);
+        return;
+    }
+    if (std.mem.eql(u8, name, "encoder.ln_post.bias")) {
+        if (m.e_ln_post_b.len > 0) allocator.free(m.e_ln_post_b);
+        m.e_ln_post_b = try loadVecF32(allocator, qtype, nelements, payload);
+        return;
+    }
+    if (std.mem.eql(u8, name, "decoder.positional_embedding")) {
+        if (m.d_pe.len > 0) allocator.free(m.d_pe);
+        m.d_pe = try loadVecF32(allocator, qtype, nelements, payload);
+        return;
+    }
+    if (std.mem.eql(u8, name, "decoder.token_embedding.weight")) {
+        m.d_te.deinit(allocator);
+        m.d_te = try loadMatrix(allocator, qtype, rows, cols, payload);
+        return;
+    }
+    if (std.mem.eql(u8, name, "decoder.ln.weight")) {
+        if (m.d_ln_w.len > 0) allocator.free(m.d_ln_w);
+        m.d_ln_w = try loadVecF32(allocator, qtype, nelements, payload);
+        return;
+    }
+    if (std.mem.eql(u8, name, "decoder.ln.bias")) {
+        if (m.d_ln_b.len > 0) allocator.free(m.d_ln_b);
+        m.d_ln_b = try loadVecF32(allocator, qtype, nelements, payload);
+        return;
+    }
+
+    // Encoder blocks: "encoder.blocks.<idx>.<suffix>"
+    if (std.mem.startsWith(u8, name, "encoder.blocks.")) {
+        const rest = name["encoder.blocks.".len..];
+        const dot = std.mem.indexOfScalar(u8, rest, '.') orelse return;
+        const idx = std.fmt.parseInt(usize, rest[0..dot], 10) catch return;
+        if (idx >= m.e_layers.len) return;
+        const suf = rest[dot + 1 ..];
+        const l = &m.e_layers[idx];
+
+        if (std.mem.eql(u8, suf, "attn_ln.weight")) {
+            l.attn_ln_w = try loadVecF32(allocator, qtype, nelements, payload);
+        } else if (std.mem.eql(u8, suf, "attn_ln.bias")) {
+            l.attn_ln_b = try loadVecF32(allocator, qtype, nelements, payload);
+        } else if (std.mem.eql(u8, suf, "attn.query.weight")) {
+            l.attn_q_w = try loadMatrix(allocator, qtype, rows, cols, payload);
+        } else if (std.mem.eql(u8, suf, "attn.query.bias")) {
+            l.attn_q_b = try loadVecF32(allocator, qtype, nelements, payload);
+        } else if (std.mem.eql(u8, suf, "attn.key.weight")) {
+            l.attn_k_w = try loadMatrix(allocator, qtype, rows, cols, payload);
+        } else if (std.mem.eql(u8, suf, "attn.value.weight")) {
+            l.attn_v_w = try loadMatrix(allocator, qtype, rows, cols, payload);
+        } else if (std.mem.eql(u8, suf, "attn.value.bias")) {
+            l.attn_v_b = try loadVecF32(allocator, qtype, nelements, payload);
+        } else if (std.mem.eql(u8, suf, "attn.out.weight")) {
+            l.attn_out_w = try loadMatrix(allocator, qtype, rows, cols, payload);
+        } else if (std.mem.eql(u8, suf, "attn.out.bias")) {
+            l.attn_out_b = try loadVecF32(allocator, qtype, nelements, payload);
+        } else if (std.mem.eql(u8, suf, "mlp_ln.weight")) {
+            l.mlp_ln_w = try loadVecF32(allocator, qtype, nelements, payload);
+        } else if (std.mem.eql(u8, suf, "mlp_ln.bias")) {
+            l.mlp_ln_b = try loadVecF32(allocator, qtype, nelements, payload);
+        } else if (std.mem.eql(u8, suf, "mlp.0.weight")) {
+            l.mlp_0_w = try loadMatrix(allocator, qtype, rows, cols, payload);
+        } else if (std.mem.eql(u8, suf, "mlp.0.bias")) {
+            l.mlp_0_b = try loadVecF32(allocator, qtype, nelements, payload);
+        } else if (std.mem.eql(u8, suf, "mlp.2.weight")) {
+            l.mlp_2_w = try loadMatrix(allocator, qtype, rows, cols, payload);
+        } else if (std.mem.eql(u8, suf, "mlp.2.bias")) {
+            l.mlp_2_b = try loadVecF32(allocator, qtype, nelements, payload);
+        }
+        return;
+    }
+
+    // Decoder blocks: "decoder.blocks.<idx>.<suffix>"
+    if (std.mem.startsWith(u8, name, "decoder.blocks.")) {
+        const rest = name["decoder.blocks.".len..];
+        const dot = std.mem.indexOfScalar(u8, rest, '.') orelse return;
+        const idx = std.fmt.parseInt(usize, rest[0..dot], 10) catch return;
+        if (idx >= m.d_layers.len) return;
+        const suf = rest[dot + 1 ..];
+        const l = &m.d_layers[idx];
+
+        if (std.mem.eql(u8, suf, "attn_ln.weight")) {
+            l.attn_ln_w = try loadVecF32(allocator, qtype, nelements, payload);
+        } else if (std.mem.eql(u8, suf, "attn_ln.bias")) {
+            l.attn_ln_b = try loadVecF32(allocator, qtype, nelements, payload);
+        } else if (std.mem.eql(u8, suf, "attn.query.weight")) {
+            l.attn_q_w = try loadMatrix(allocator, qtype, rows, cols, payload);
+        } else if (std.mem.eql(u8, suf, "attn.query.bias")) {
+            l.attn_q_b = try loadVecF32(allocator, qtype, nelements, payload);
+        } else if (std.mem.eql(u8, suf, "attn.key.weight")) {
+            l.attn_k_w = try loadMatrix(allocator, qtype, rows, cols, payload);
+        } else if (std.mem.eql(u8, suf, "attn.value.weight")) {
+            l.attn_v_w = try loadMatrix(allocator, qtype, rows, cols, payload);
+        } else if (std.mem.eql(u8, suf, "attn.value.bias")) {
+            l.attn_v_b = try loadVecF32(allocator, qtype, nelements, payload);
+        } else if (std.mem.eql(u8, suf, "attn.out.weight")) {
+            l.attn_out_w = try loadMatrix(allocator, qtype, rows, cols, payload);
+        } else if (std.mem.eql(u8, suf, "attn.out.bias")) {
+            l.attn_out_b = try loadVecF32(allocator, qtype, nelements, payload);
+        } else if (std.mem.eql(u8, suf, "cross_attn_ln.weight")) {
+            l.cross_ln_w = try loadVecF32(allocator, qtype, nelements, payload);
+        } else if (std.mem.eql(u8, suf, "cross_attn_ln.bias")) {
+            l.cross_ln_b = try loadVecF32(allocator, qtype, nelements, payload);
+        } else if (std.mem.eql(u8, suf, "cross_attn.query.weight")) {
+            l.cross_q_w = try loadMatrix(allocator, qtype, rows, cols, payload);
+        } else if (std.mem.eql(u8, suf, "cross_attn.query.bias")) {
+            l.cross_q_b = try loadVecF32(allocator, qtype, nelements, payload);
+        } else if (std.mem.eql(u8, suf, "cross_attn.key.weight")) {
+            l.cross_k_w = try loadMatrix(allocator, qtype, rows, cols, payload);
+        } else if (std.mem.eql(u8, suf, "cross_attn.value.weight")) {
+            l.cross_v_w = try loadMatrix(allocator, qtype, rows, cols, payload);
+        } else if (std.mem.eql(u8, suf, "cross_attn.value.bias")) {
+            l.cross_v_b = try loadVecF32(allocator, qtype, nelements, payload);
+        } else if (std.mem.eql(u8, suf, "cross_attn.out.weight")) {
+            l.cross_out_w = try loadMatrix(allocator, qtype, rows, cols, payload);
+        } else if (std.mem.eql(u8, suf, "cross_attn.out.bias")) {
+            l.cross_out_b = try loadVecF32(allocator, qtype, nelements, payload);
+        } else if (std.mem.eql(u8, suf, "mlp_ln.weight")) {
+            l.mlp_ln_w = try loadVecF32(allocator, qtype, nelements, payload);
+        } else if (std.mem.eql(u8, suf, "mlp_ln.bias")) {
+            l.mlp_ln_b = try loadVecF32(allocator, qtype, nelements, payload);
+        } else if (std.mem.eql(u8, suf, "mlp.0.weight")) {
+            l.mlp_0_w = try loadMatrix(allocator, qtype, rows, cols, payload);
+        } else if (std.mem.eql(u8, suf, "mlp.0.bias")) {
+            l.mlp_0_b = try loadVecF32(allocator, qtype, nelements, payload);
+        } else if (std.mem.eql(u8, suf, "mlp.2.weight")) {
+            l.mlp_2_w = try loadMatrix(allocator, qtype, rows, cols, payload);
+        } else if (std.mem.eql(u8, suf, "mlp.2.bias")) {
+            l.mlp_2_b = try loadVecF32(allocator, qtype, nelements, payload);
+        }
+    }
+}
+
+fn appendU32(a: std.mem.Allocator, out: *std.ArrayList(u8), v: u32) !void {
+    var buf: [4]u8 = undefined;
+    std.mem.writeInt(u32, &buf, v, .little);
+    try out.appendSlice(a, &buf);
+}
+
+fn writeTensorVec(a: std.mem.Allocator, out: *std.ArrayList(u8), name: []const u8, vec: []const f32) !void {
+    if (vec.len == 0) return;
+    try appendU32(a, out, 1); // n_dims
+    try appendU32(a, out, @intCast(name.len));
+    try appendU32(a, out, @backingInt(quant.QuantType.f32));
+    try appendU32(a, out, @intCast(vec.len));
+    try out.appendSlice(a, name);
+    try out.appendSlice(a, std.mem.sliceAsBytes(vec));
+}
+
+fn writeTensor2DF32(a: std.mem.Allocator, out: *std.ArrayList(u8), name: []const u8, rows: usize, cols: usize, data: []const f32) !void {
+    if (data.len == 0) return;
+    try appendU32(a, out, 2);
+    try appendU32(a, out, @intCast(name.len));
+    try appendU32(a, out, @backingInt(quant.QuantType.f32));
+    try appendU32(a, out, @intCast(cols));
+    try appendU32(a, out, @intCast(rows));
+    try out.appendSlice(a, name);
+    try out.appendSlice(a, std.mem.sliceAsBytes(data));
+}
+
+fn writeTensorMatrix(a: std.mem.Allocator, out: *std.ArrayList(u8), name: []const u8, w: *const WeightMatrix, target_q: quant.QuantType) !void {
+    if (w.bytes.len == 0) return;
+    const use_q: quant.QuantType = if (target_q.blockElements() > 1 and (w.cols % target_q.blockElements() != 0)) .f16 else target_q;
+
+    try appendU32(a, out, 2);
+    try appendU32(a, out, @intCast(name.len));
+    try appendU32(a, out, @backingInt(use_q));
+    try appendU32(a, out, @intCast(w.cols));
+    try appendU32(a, out, @intCast(w.rows));
+    try out.appendSlice(a, name);
+
+    if (use_q == w.qtype) {
+        try out.appendSlice(a, w.bytes);
+        return;
+    }
+
+    const row_f32 = try a.alloc(f32, w.cols);
+    defer a.free(row_f32);
+    const rb = use_q.rowBytes(w.cols);
+    const row_dst = try a.alloc(u8, rb);
+    defer a.free(row_dst);
+
+    for (0..w.rows) |r| {
+        quant.dequantizeRow(w.qtype, w.rowSlice(r), row_f32);
+        switch (use_q) {
+            .f32 => @memcpy(row_dst, std.mem.sliceAsBytes(row_f32)),
+            .f16 => quant.quantizeRowF16(row_f32, row_dst),
+            .q8_0 => quant.quantizeRowQ8_0(row_f32, row_dst),
+            .q5_0 => quant.quantizeRowQ5_0(row_f32, row_dst),
+            .q4_0 => quant.quantizeRowQ4_0(row_f32, row_dst),
+            else => return error.UnsupportedQuantType,
+        }
+        try out.appendSlice(a, row_dst);
+    }
+}
+
+/// Serialize a `WhisperModel` into standard `whisper.cpp` GGML `.bin` bytes with optional quantization
+/// (`f32`, `f16`, `q8_0`, `q5_0`, `q4_0`).
+pub fn saveToBytes(allocator: std.mem.Allocator, m: *const WhisperModel, target_q: quant.QuantType) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(allocator);
+
+    try appendU32(allocator, &out, GGML_MAGIC);
+    const h = m.hparams;
+    try appendU32(allocator, &out, h.n_vocab);
+    try appendU32(allocator, &out, h.n_audio_ctx);
+    try appendU32(allocator, &out, h.n_audio_state);
+    try appendU32(allocator, &out, h.n_audio_head);
+    try appendU32(allocator, &out, h.n_audio_layer);
+    try appendU32(allocator, &out, h.n_text_ctx);
+    try appendU32(allocator, &out, h.n_text_state);
+    try appendU32(allocator, &out, h.n_text_head);
+    try appendU32(allocator, &out, h.n_text_layer);
+    try appendU32(allocator, &out, h.n_mels);
+    try appendU32(allocator, &out, @backingInt(target_q));
+
+    // Mel filters
+    const n_fft_bins: u32 = if (m.mel_filters.len > 0 and h.n_mels > 0) @intCast(m.mel_filters.len / h.n_mels) else 0;
+    try appendU32(allocator, &out, if (n_fft_bins > 0) h.n_mels else 0);
+    try appendU32(allocator, &out, n_fft_bins);
+    if (m.mel_filters.len > 0) {
+        try out.appendSlice(allocator, std.mem.sliceAsBytes(m.mel_filters));
+    }
+
+    // Tokens
+    try appendU32(allocator, &out, @intCast(m.tokenizer.tokens.len));
+    for (m.tokenizer.tokens) |tok| {
+        try appendU32(allocator, &out, @intCast(tok.len));
+        try out.appendSlice(allocator, tok);
+    }
+
+    // Tensors
+    try writeTensorMatrix(allocator, &out, "encoder.conv1.weight", &m.e_conv1_w, .f16);
+    try writeTensorVec(allocator, &out, "encoder.conv1.bias", m.e_conv1_b);
+    try writeTensorMatrix(allocator, &out, "encoder.conv2.weight", &m.e_conv2_w, .f16);
+    try writeTensorVec(allocator, &out, "encoder.conv2.bias", m.e_conv2_b);
+    try writeTensor2DF32(allocator, &out, "encoder.positional_embedding", h.n_audio_ctx, h.n_audio_state, m.e_pe);
+    try writeTensorVec(allocator, &out, "encoder.ln_post.weight", m.e_ln_post_w);
+    try writeTensorVec(allocator, &out, "encoder.ln_post.bias", m.e_ln_post_b);
+
+    try writeTensor2DF32(allocator, &out, "decoder.positional_embedding", h.n_text_ctx, h.n_text_state, m.d_pe);
+    try writeTensorMatrix(allocator, &out, "decoder.token_embedding.weight", &m.d_te, target_q);
+    try writeTensorVec(allocator, &out, "decoder.ln.weight", m.d_ln_w);
+    try writeTensorVec(allocator, &out, "decoder.ln.bias", m.d_ln_b);
+
+    var nbuf: [96]u8 = undefined;
+    for (m.e_layers, 0..) |*l, i| {
+        try writeTensorVec(allocator, &out, std.fmt.bufPrint(&nbuf, "encoder.blocks.{d}.attn_ln.weight", .{i}) catch unreachable, l.attn_ln_w);
+        try writeTensorVec(allocator, &out, std.fmt.bufPrint(&nbuf, "encoder.blocks.{d}.attn_ln.bias", .{i}) catch unreachable, l.attn_ln_b);
+        try writeTensorMatrix(allocator, &out, std.fmt.bufPrint(&nbuf, "encoder.blocks.{d}.attn.query.weight", .{i}) catch unreachable, &l.attn_q_w, target_q);
+        try writeTensorVec(allocator, &out, std.fmt.bufPrint(&nbuf, "encoder.blocks.{d}.attn.query.bias", .{i}) catch unreachable, l.attn_q_b);
+        try writeTensorMatrix(allocator, &out, std.fmt.bufPrint(&nbuf, "encoder.blocks.{d}.attn.key.weight", .{i}) catch unreachable, &l.attn_k_w, target_q);
+        try writeTensorMatrix(allocator, &out, std.fmt.bufPrint(&nbuf, "encoder.blocks.{d}.attn.value.weight", .{i}) catch unreachable, &l.attn_v_w, target_q);
+        try writeTensorVec(allocator, &out, std.fmt.bufPrint(&nbuf, "encoder.blocks.{d}.attn.value.bias", .{i}) catch unreachable, l.attn_v_b);
+        try writeTensorMatrix(allocator, &out, std.fmt.bufPrint(&nbuf, "encoder.blocks.{d}.attn.out.weight", .{i}) catch unreachable, &l.attn_out_w, target_q);
+        try writeTensorVec(allocator, &out, std.fmt.bufPrint(&nbuf, "encoder.blocks.{d}.attn.out.bias", .{i}) catch unreachable, l.attn_out_b);
+        try writeTensorVec(allocator, &out, std.fmt.bufPrint(&nbuf, "encoder.blocks.{d}.mlp_ln.weight", .{i}) catch unreachable, l.mlp_ln_w);
+        try writeTensorVec(allocator, &out, std.fmt.bufPrint(&nbuf, "encoder.blocks.{d}.mlp_ln.bias", .{i}) catch unreachable, l.mlp_ln_b);
+        try writeTensorMatrix(allocator, &out, std.fmt.bufPrint(&nbuf, "encoder.blocks.{d}.mlp.0.weight", .{i}) catch unreachable, &l.mlp_0_w, target_q);
+        try writeTensorVec(allocator, &out, std.fmt.bufPrint(&nbuf, "encoder.blocks.{d}.mlp.0.bias", .{i}) catch unreachable, l.mlp_0_b);
+        try writeTensorMatrix(allocator, &out, std.fmt.bufPrint(&nbuf, "encoder.blocks.{d}.mlp.2.weight", .{i}) catch unreachable, &l.mlp_2_w, target_q);
+        try writeTensorVec(allocator, &out, std.fmt.bufPrint(&nbuf, "encoder.blocks.{d}.mlp.2.bias", .{i}) catch unreachable, l.mlp_2_b);
+    }
+
+    for (m.d_layers, 0..) |*l, i| {
+        try writeTensorVec(allocator, &out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.attn_ln.weight", .{i}) catch unreachable, l.attn_ln_w);
+        try writeTensorVec(allocator, &out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.attn_ln.bias", .{i}) catch unreachable, l.attn_ln_b);
+        try writeTensorMatrix(allocator, &out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.attn.query.weight", .{i}) catch unreachable, &l.attn_q_w, target_q);
+        try writeTensorVec(allocator, &out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.attn.query.bias", .{i}) catch unreachable, l.attn_q_b);
+        try writeTensorMatrix(allocator, &out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.attn.key.weight", .{i}) catch unreachable, &l.attn_k_w, target_q);
+        try writeTensorMatrix(allocator, &out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.attn.value.weight", .{i}) catch unreachable, &l.attn_v_w, target_q);
+        try writeTensorVec(allocator, &out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.attn.value.bias", .{i}) catch unreachable, l.attn_v_b);
+        try writeTensorMatrix(allocator, &out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.attn.out.weight", .{i}) catch unreachable, &l.attn_out_w, target_q);
+        try writeTensorVec(allocator, &out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.attn.out.bias", .{i}) catch unreachable, l.attn_out_b);
+        try writeTensorVec(allocator, &out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.cross_attn_ln.weight", .{i}) catch unreachable, l.cross_ln_w);
+        try writeTensorVec(allocator, &out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.cross_attn_ln.bias", .{i}) catch unreachable, l.cross_ln_b);
+        try writeTensorMatrix(allocator, &out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.cross_attn.query.weight", .{i}) catch unreachable, &l.cross_q_w, target_q);
+        try writeTensorVec(allocator, &out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.cross_attn.query.bias", .{i}) catch unreachable, l.cross_q_b);
+        try writeTensorMatrix(allocator, &out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.cross_attn.key.weight", .{i}) catch unreachable, &l.cross_k_w, target_q);
+        try writeTensorMatrix(allocator, &out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.cross_attn.value.weight", .{i}) catch unreachable, &l.cross_v_w, target_q);
+        try writeTensorVec(allocator, &out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.cross_attn.value.bias", .{i}) catch unreachable, l.cross_v_b);
+        try writeTensorMatrix(allocator, &out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.cross_attn.out.weight", .{i}) catch unreachable, &l.cross_out_w, target_q);
+        try writeTensorVec(allocator, &out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.cross_attn.out.bias", .{i}) catch unreachable, l.cross_out_b);
+        try writeTensorVec(allocator, &out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.mlp_ln.weight", .{i}) catch unreachable, l.mlp_ln_w);
+        try writeTensorVec(allocator, &out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.mlp_ln.bias", .{i}) catch unreachable, l.mlp_ln_b);
+        try writeTensorMatrix(allocator, &out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.mlp.0.weight", .{i}) catch unreachable, &l.mlp_0_w, target_q);
+        try writeTensorVec(allocator, &out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.mlp.0.bias", .{i}) catch unreachable, l.mlp_0_b);
+        try writeTensorMatrix(allocator, &out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.mlp.2.weight", .{i}) catch unreachable, &l.mlp_2_w, target_q);
+        try writeTensorVec(allocator, &out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.mlp.2.bias", .{i}) catch unreachable, l.mlp_2_b);
+    }
+
+    return out.toOwnedSlice(allocator);
+}
+
+test "GGML saveToBytes + loadFromBytes round-trip with Q8_0 quantization" {
+    const a = std.testing.allocator;
+    var synth = try wm_mod.initSynthetic(a, .{
+        .n_vocab = 256,
+        .n_audio_ctx = 16,
+        .n_audio_state = 32,
+        .n_audio_head = 2,
+        .n_audio_layer = 1,
+        .n_text_ctx = 16,
+        .n_text_state = 32,
+        .n_text_head = 2,
+        .n_text_layer = 1,
+        .n_mels = 80,
+    });
+    defer synth.deinit(a);
+
+    const blob = try saveToBytes(a, &synth, .q8_0);
+    defer a.free(blob);
+    try std.testing.expect(isGgml(blob));
+
+    var reloaded = try loadFromBytes(a, blob);
+    defer reloaded.deinit(a);
+    try std.testing.expectEqual(@as(u32, 256), reloaded.hparams.n_vocab);
+    try std.testing.expectEqual(@as(u32, 32), reloaded.hparams.n_audio_state);
+    try std.testing.expectEqual(quant.QuantType.q8_0, reloaded.d_te.qtype);
+}
