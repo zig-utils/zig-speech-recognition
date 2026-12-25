@@ -897,6 +897,9 @@ fn decodeBeamSearch(
         var next_b: usize = 0;
         var sel_cands: [8]Cand = undefined;
         for (cands.items) |cand| {
+            // Stop once we have filled all B active beams: lower-ranked EOTs (outside top-B)
+            // must NOT fill `finished` and prematurely abort beam search at sentence boundaries!
+            if (next_b == B) break;
             const p = &beams[cand.parent];
             if (cand.tok == sp.eot) {
                 if (finished.items.len < max_finished) {
@@ -911,16 +914,13 @@ fn decodeBeamSearch(
                 }
                 continue;
             }
-            if (next_b < B) {
-                scratch_kvs[next_b].copyPrefixFrom(&p.kv);
-                scratch_toks[next_b].clearRetainingCapacity();
-                try scratch_toks[next_b].appendSlice(allocator, p.tokens.items);
-                scratch_probs[next_b].clearRetainingCapacity();
-                try scratch_probs[next_b].appendSlice(allocator, p.probs.items);
-                sel_cands[next_b] = cand;
-                next_b += 1;
-            }
-            if (next_b == B and finished.items.len >= max_finished) break;
+            scratch_kvs[next_b].copyPrefixFrom(&p.kv);
+            scratch_toks[next_b].clearRetainingCapacity();
+            try scratch_toks[next_b].appendSlice(allocator, p.tokens.items);
+            scratch_probs[next_b].clearRetainingCapacity();
+            try scratch_probs[next_b].appendSlice(allocator, p.probs.items);
+            sel_cands[next_b] = cand;
+            next_b += 1;
         }
 
         for (0..next_b) |i| {
