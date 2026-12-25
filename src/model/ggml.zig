@@ -475,7 +475,7 @@ fn writeTensorMatrix(a: std.mem.Allocator, out: *std.ArrayList(u8), name: []cons
 
     const rb = use_q.rowBytes(w.cols);
     switch (use_q) {
-        .f32, .f16, .q8_0, .q5_0, .q4_0 => {},
+        .f32, .f16, .q8_0, .q5_1, .q5_0, .q4_1, .q4_0 => {},
         else => return error.UnsupportedQuantType,
     }
     const dst_all = try out.addManyAsSlice(a, w.rows * rb);
@@ -500,7 +500,9 @@ fn writeTensorMatrix(a: std.mem.Allocator, out: *std.ArrayList(u8), name: []cons
                     .f32 => @memcpy(row_dst, std.mem.sliceAsBytes(row_f32)),
                     .f16 => quant.quantizeRowF16(row_f32, row_dst),
                     .q8_0 => quant.quantizeRowQ8_0(row_f32, row_dst),
+                    .q5_1 => quant.quantizeRowQ5_1(row_f32, row_dst),
                     .q5_0 => quant.quantizeRowQ5_0(row_f32, row_dst),
+                    .q4_1 => quant.quantizeRowQ4_1(row_f32, row_dst),
                     .q4_0 => quant.quantizeRowQ4_0(row_f32, row_dst),
                     else => unreachable,
                 }
@@ -518,7 +520,9 @@ fn writeTensorMatrix(a: std.mem.Allocator, out: *std.ArrayList(u8), name: []cons
             .f32 => @memcpy(row_dst, std.mem.sliceAsBytes(row_f32)),
             .f16 => quant.quantizeRowF16(row_f32, row_dst),
             .q8_0 => quant.quantizeRowQ8_0(row_f32, row_dst),
+            .q5_1 => quant.quantizeRowQ5_1(row_f32, row_dst),
             .q5_0 => quant.quantizeRowQ5_0(row_f32, row_dst),
+            .q4_1 => quant.quantizeRowQ4_1(row_f32, row_dst),
             .q4_0 => quant.quantizeRowQ4_0(row_f32, row_dst),
             else => unreachable,
         }
@@ -526,10 +530,13 @@ fn writeTensorMatrix(a: std.mem.Allocator, out: *std.ArrayList(u8), name: []cons
 }
 
 /// Serialize a `WhisperModel` into standard `whisper.cpp` GGML `.bin` bytes with optional quantization
-/// (`f32`, `f16`, `q8_0`, `q5_0`, `q4_0`).
+/// (`f32`, `f16`, `q8_0`, `q5_1`, `q5_0`, `q4_1`, `q4_0`).
 pub fn saveToBytes(allocator: std.mem.Allocator, m: *const WhisperModel, target_q: quant.QuantType) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(allocator);
+    // Pre-size output buffer to avoid multi-hundred-MB geometric reallocations on large models!
+    const est_bytes: usize = @intCast(@min(@as(u64, 4 * 1024 * 1024 * 1024), (m.paramCount() * target_q.blockBytes()) / target_q.blockElements() + 4 * 1024 * 1024));
+    out.ensureTotalCapacity(allocator, est_bytes) catch {};
 
     try appendU32(allocator, &out, GGML_MAGIC);
     const h = m.hparams;

@@ -4,6 +4,7 @@
 const std = @import("std");
 const quant = @import("../tensor/quant.zig");
 const tensor_mod = @import("../tensor/Tensor.zig");
+const thread_pool = @import("../tensor/thread_pool.zig");
 const wm_mod = @import("WhisperModel.zig");
 const tok_mod = @import("tokenizer.zig");
 const ggml = @import("ggml.zig");
@@ -265,8 +266,305 @@ fn assignGgufTensor(
     try ggml.assignTensorEx(allocator, m, norm_name, qtype, rows, cols, nelements, payload, borrow_weights);
 }
 
-test "GGUF header magic detection and corrupt rejection" {
+fn appendU32(a: std.mem.Allocator, out: *std.ArrayList(u8), v: u32) !void {
+    var buf: [4]u8 = undefined;
+    std.mem.writeInt(u32, &buf, v, .little);
+    try out.appendSlice(a, &buf);
+}
+
+fn appendU64(a: std.mem.Allocator, out: *std.ArrayList(u8), v: u64) !void {
+    var buf: [8]u8 = undefined;
+    std.mem.writeInt(u64, &buf, v, .little);
+    try out.appendSlice(a, &buf);
+}
+
+fn appendGgufStr(a: std.mem.Allocator, out: *std.ArrayList(u8), s: []const u8) !void {
+    try appendU64(a, out, s.len);
+    try out.appendSlice(a, s);
+}
+
+fn appendKvU32(a: std.mem.Allocator, out: *std.ArrayList(u8), key: []const u8, val: u32) !void {
+    try appendGgufStr(a, out, key);
+    try appendU32(a, out, 4); // GGUF_TYPE_UINT32
+    try appendU32(a, out, val);
+}
+
+fn appendKvStr(a: std.mem.Allocator, out: *std.ArrayList(u8), key: []const u8, val: []const u8) !void {
+    try appendGgufStr(a, out, key);
+    try appendU32(a, out, 8); // GGUF_TYPE_STRING
+    try appendGgufStr(a, out, val);
+}
+
+fn padAlign(a: std.mem.Allocator, out: *std.ArrayList(u8), align_bytes: usize) !void {
+    const rem = out.items.len % align_bytes;
+    if (rem != 0) {
+        const pad = align_bytes - rem;
+        const zeros = try out.addManyAsSlice(a, pad);
+        @memset(zeros, 0);
+    }
+}
+
+const GgufWriteTensor = struct {
+    name: []u8,
+    n_dims: u32,
+    ne: [2]u64,
+    qtype: quant.QuantType,
+    offset: u64,
+    byte_len: usize,
+    vec_src: ?[]const f32 = null,
+    mat_src: ?*const tensor_mod.WeightMatrix = null,
+};
+
+fn collectTensor(
+    a: std.mem.Allocator,
+    list: *std.ArrayList(GgufWriteTensor),
+    cur_off: *u64,
+    name: []const u8,
+    vec_opt: ?[]const f32,
+    mat_opt: ?*const tensor_mod.WeightMatrix,
+    dims2d: ?[2]usize,
+    target_q: quant.QuantType,
+) !void {
+    if (mat_opt) |w| {
+        if (w.bytes.len == 0) return;
+        const use_q: quant.QuantType = if (target_q.blockElements() > 1 and (w.cols % target_q.blockElements() != 0)) .f16 else target_q;
+        switch (use_q) {
+            .f32, .f16, .q8_0, .q5_1, .q5_0, .q4_1, .q4_0 => {},
+            else => return error.UnsupportedQuantType,
+        }
+        const byte_len = w.rows * use_q.rowBytes(w.cols);
+        try list.append(a, .{
+            .name = try a.dupe(u8, name),
+            .n_dims = 2,
+            .ne = .{ @intCast(w.cols), @intCast(w.rows) },
+            .qtype = use_q,
+            .offset = cur_off.*,
+            .byte_len = byte_len,
+            .mat_src = w,
+        });
+        cur_off.* = (cur_off.* + byte_len + 31) & ~@as(u64, 31);
+        return;
+    }
+    if (vec_opt) |v| {
+        if (v.len == 0) return;
+        const byte_len = v.len * 4;
+        const n_dims: u32 = if (dims2d != null) 2 else 1;
+        const ne: [2]u64 = if (dims2d) |d2| .{ @intCast(d2[1]), @intCast(d2[0]) } else .{ @intCast(v.len), 1 };
+        try list.append(a, .{
+            .name = try a.dupe(u8, name),
+            .n_dims = n_dims,
+            .ne = ne,
+            .qtype = .f32,
+            .offset = cur_off.*,
+            .byte_len = byte_len,
+            .vec_src = v,
+        });
+        cur_off.* = (cur_off.* + byte_len + 31) & ~@as(u64, 31);
+    }
+}
+
+/// Serialize a `WhisperModel` into a 32-byte-aligned GGUF v3 (`.gguf`) container with optional
+/// parallel SIMD quantization (`f32`, `f16`, `q8_0`, `q5_1`, `q5_0`, `q4_1`, `q4_0`).
+pub fn saveToBytes(allocator: std.mem.Allocator, m: *const wm_mod.WhisperModel, target_q: quant.QuantType) ![]u8 {
+    var tensors: std.ArrayList(GgufWriteTensor) = .empty;
+    defer {
+        for (tensors.items) |t| allocator.free(t.name);
+        tensors.deinit(allocator);
+    }
+
+    const h = m.hparams;
+    var cur_off: u64 = 0;
+
+    try collectTensor(allocator, &tensors, &cur_off, "encoder.conv1.weight", null, &m.e_conv1_w, null, .f16);
+    try collectTensor(allocator, &tensors, &cur_off, "encoder.conv1.bias", m.e_conv1_b, null, null, .f32);
+    try collectTensor(allocator, &tensors, &cur_off, "encoder.conv2.weight", null, &m.e_conv2_w, null, .f16);
+    try collectTensor(allocator, &tensors, &cur_off, "encoder.conv2.bias", m.e_conv2_b, null, null, .f32);
+    try collectTensor(allocator, &tensors, &cur_off, "encoder.positional_embedding", m.e_pe, null, .{ h.n_audio_ctx, h.n_audio_state }, .f32);
+    try collectTensor(allocator, &tensors, &cur_off, "encoder.ln_post.weight", m.e_ln_post_w, null, null, .f32);
+    try collectTensor(allocator, &tensors, &cur_off, "encoder.ln_post.bias", m.e_ln_post_b, null, null, .f32);
+
+    try collectTensor(allocator, &tensors, &cur_off, "decoder.positional_embedding", m.d_pe, null, .{ h.n_text_ctx, h.n_text_state }, .f32);
+    try collectTensor(allocator, &tensors, &cur_off, "decoder.token_embedding.weight", null, &m.d_te, null, target_q);
+    try collectTensor(allocator, &tensors, &cur_off, "decoder.ln.weight", m.d_ln_w, null, null, .f32);
+    try collectTensor(allocator, &tensors, &cur_off, "decoder.ln.bias", m.d_ln_b, null, null, .f32);
+
+    var nbuf: [96]u8 = undefined;
+    for (m.e_layers, 0..) |*l, i| {
+        try collectTensor(allocator, &tensors, &cur_off, std.fmt.bufPrint(&nbuf, "encoder.blocks.{d}.attn_ln.weight", .{i}) catch unreachable, l.attn_ln_w, null, null, .f32);
+        try collectTensor(allocator, &tensors, &cur_off, std.fmt.bufPrint(&nbuf, "encoder.blocks.{d}.attn_ln.bias", .{i}) catch unreachable, l.attn_ln_b, null, null, .f32);
+        try collectTensor(allocator, &tensors, &cur_off, std.fmt.bufPrint(&nbuf, "encoder.blocks.{d}.attn.query.weight", .{i}) catch unreachable, null, &l.attn_q_w, null, target_q);
+        try collectTensor(allocator, &tensors, &cur_off, std.fmt.bufPrint(&nbuf, "encoder.blocks.{d}.attn.query.bias", .{i}) catch unreachable, l.attn_q_b, null, null, .f32);
+        try collectTensor(allocator, &tensors, &cur_off, std.fmt.bufPrint(&nbuf, "encoder.blocks.{d}.attn.key.weight", .{i}) catch unreachable, null, &l.attn_k_w, null, target_q);
+        try collectTensor(allocator, &tensors, &cur_off, std.fmt.bufPrint(&nbuf, "encoder.blocks.{d}.attn.value.weight", .{i}) catch unreachable, null, &l.attn_v_w, null, target_q);
+        try collectTensor(allocator, &tensors, &cur_off, std.fmt.bufPrint(&nbuf, "encoder.blocks.{d}.attn.value.bias", .{i}) catch unreachable, l.attn_v_b, null, null, .f32);
+        try collectTensor(allocator, &tensors, &cur_off, std.fmt.bufPrint(&nbuf, "encoder.blocks.{d}.attn.out.weight", .{i}) catch unreachable, null, &l.attn_out_w, null, target_q);
+        try collectTensor(allocator, &tensors, &cur_off, std.fmt.bufPrint(&nbuf, "encoder.blocks.{d}.attn.out.bias", .{i}) catch unreachable, l.attn_out_b, null, null, .f32);
+        try collectTensor(allocator, &tensors, &cur_off, std.fmt.bufPrint(&nbuf, "encoder.blocks.{d}.mlp_ln.weight", .{i}) catch unreachable, l.mlp_ln_w, null, null, .f32);
+        try collectTensor(allocator, &tensors, &cur_off, std.fmt.bufPrint(&nbuf, "encoder.blocks.{d}.mlp_ln.bias", .{i}) catch unreachable, l.mlp_ln_b, null, null, .f32);
+        try collectTensor(allocator, &tensors, &cur_off, std.fmt.bufPrint(&nbuf, "encoder.blocks.{d}.mlp.0.weight", .{i}) catch unreachable, null, &l.mlp_0_w, null, target_q);
+        try collectTensor(allocator, &tensors, &cur_off, std.fmt.bufPrint(&nbuf, "encoder.blocks.{d}.mlp.0.bias", .{i}) catch unreachable, l.mlp_0_b, null, null, .f32);
+        try collectTensor(allocator, &tensors, &cur_off, std.fmt.bufPrint(&nbuf, "encoder.blocks.{d}.mlp.2.weight", .{i}) catch unreachable, null, &l.mlp_2_w, null, target_q);
+        try collectTensor(allocator, &tensors, &cur_off, std.fmt.bufPrint(&nbuf, "encoder.blocks.{d}.mlp.2.bias", .{i}) catch unreachable, l.mlp_2_b, null, null, .f32);
+    }
+
+    for (m.d_layers, 0..) |*l, i| {
+        try collectTensor(allocator, &tensors, &cur_off, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.attn_ln.weight", .{i}) catch unreachable, l.attn_ln_w, null, null, .f32);
+        try collectTensor(allocator, &tensors, &cur_off, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.attn_ln.bias", .{i}) catch unreachable, l.attn_ln_b, null, null, .f32);
+        try collectTensor(allocator, &tensors, &cur_off, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.attn.query.weight", .{i}) catch unreachable, null, &l.attn_q_w, null, target_q);
+        try collectTensor(allocator, &tensors, &cur_off, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.attn.query.bias", .{i}) catch unreachable, l.attn_q_b, null, null, .f32);
+        try collectTensor(allocator, &tensors, &cur_off, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.attn.key.weight", .{i}) catch unreachable, null, &l.attn_k_w, null, target_q);
+        try collectTensor(allocator, &tensors, &cur_off, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.attn.value.weight", .{i}) catch unreachable, null, &l.attn_v_w, null, target_q);
+        try collectTensor(allocator, &tensors, &cur_off, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.attn.value.bias", .{i}) catch unreachable, l.attn_v_b, null, null, .f32);
+        try collectTensor(allocator, &tensors, &cur_off, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.attn.out.weight", .{i}) catch unreachable, null, &l.attn_out_w, null, target_q);
+        try collectTensor(allocator, &tensors, &cur_off, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.attn.out.bias", .{i}) catch unreachable, l.attn_out_b, null, null, .f32);
+        try collectTensor(allocator, &tensors, &cur_off, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.cross_attn_ln.weight", .{i}) catch unreachable, l.cross_ln_w, null, null, .f32);
+        try collectTensor(allocator, &tensors, &cur_off, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.cross_attn_ln.bias", .{i}) catch unreachable, l.cross_ln_b, null, null, .f32);
+        try collectTensor(allocator, &tensors, &cur_off, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.cross_attn.query.weight", .{i}) catch unreachable, null, &l.cross_q_w, null, target_q);
+        try collectTensor(allocator, &tensors, &cur_off, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.cross_attn.query.bias", .{i}) catch unreachable, l.cross_q_b, null, null, .f32);
+        try collectTensor(allocator, &tensors, &cur_off, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.cross_attn.key.weight", .{i}) catch unreachable, null, &l.cross_k_w, null, target_q);
+        try collectTensor(allocator, &tensors, &cur_off, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.cross_attn.value.weight", .{i}) catch unreachable, null, &l.cross_v_w, null, target_q);
+        try collectTensor(allocator, &tensors, &cur_off, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.cross_attn.value.bias", .{i}) catch unreachable, l.cross_v_b, null, null, .f32);
+        try collectTensor(allocator, &tensors, &cur_off, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.cross_attn.out.weight", .{i}) catch unreachable, null, &l.cross_out_w, null, target_q);
+        try collectTensor(allocator, &tensors, &cur_off, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.cross_attn.out.bias", .{i}) catch unreachable, l.cross_out_b, null, null, .f32);
+        try collectTensor(allocator, &tensors, &cur_off, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.mlp_ln.weight", .{i}) catch unreachable, l.mlp_ln_w, null, null, .f32);
+        try collectTensor(allocator, &tensors, &cur_off, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.mlp_ln.bias", .{i}) catch unreachable, l.mlp_ln_b, null, null, .f32);
+        try collectTensor(allocator, &tensors, &cur_off, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.mlp.0.weight", .{i}) catch unreachable, null, &l.mlp_0_w, null, target_q);
+        try collectTensor(allocator, &tensors, &cur_off, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.mlp.0.bias", .{i}) catch unreachable, l.mlp_0_b, null, null, .f32);
+        try collectTensor(allocator, &tensors, &cur_off, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.mlp.2.weight", .{i}) catch unreachable, null, &l.mlp_2_w, null, target_q);
+        try collectTensor(allocator, &tensors, &cur_off, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.mlp.2.bias", .{i}) catch unreachable, l.mlp_2_b, null, null, .f32);
+    }
+
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(allocator);
+    out.ensureTotalCapacity(allocator, @as(usize, @intCast(cur_off)) + 2 * 1024 * 1024) catch {};
+
+    // GGUF v3 header
+    try out.appendSlice(allocator, &GGUF_MAGIC);
+    try appendU32(allocator, &out, 3); // version 3
+    try appendU64(allocator, &out, tensors.items.len);
+    const kv_count: u64 = 13;
+    try appendU64(allocator, &out, kv_count);
+
+    // Metadata KV pairs
+    try appendKvStr(allocator, &out, "general.architecture", "whisper");
+    try appendKvU32(allocator, &out, "general.alignment", 32);
+    try appendKvU32(allocator, &out, "whisper.audio_ctx", h.n_audio_ctx);
+    try appendKvU32(allocator, &out, "whisper.audio_state", h.n_audio_state);
+    try appendKvU32(allocator, &out, "whisper.audio_head", h.n_audio_head);
+    try appendKvU32(allocator, &out, "whisper.audio_layer", h.n_audio_layer);
+    try appendKvU32(allocator, &out, "whisper.text_ctx", h.n_text_ctx);
+    try appendKvU32(allocator, &out, "whisper.text_state", h.n_text_state);
+    try appendKvU32(allocator, &out, "whisper.text_head", h.n_text_head);
+    try appendKvU32(allocator, &out, "whisper.text_layer", h.n_text_layer);
+    try appendKvU32(allocator, &out, "whisper.n_mels", h.n_mels);
+    try appendKvU32(allocator, &out, "whisper.n_vocab", h.n_vocab);
+    // tokenizer.ggml.tokens array
+    try appendGgufStr(allocator, &out, "tokenizer.ggml.tokens");
+    try appendU32(allocator, &out, 9); // GGUF_TYPE_ARRAY
+    try appendU32(allocator, &out, 8); // element type STRING
+    try appendU64(allocator, &out, m.tokenizer.tokens.len);
+    for (m.tokenizer.tokens) |tok| try appendGgufStr(allocator, &out, tok);
+
+    // Tensor info table
+    for (tensors.items) |t| {
+        try appendGgufStr(allocator, &out, t.name);
+        try appendU32(allocator, &out, t.n_dims);
+        for (0..t.n_dims) |d| try appendU64(allocator, &out, t.ne[d]);
+        try appendU32(allocator, &out, @backingInt(t.qtype));
+        try appendU64(allocator, &out, t.offset);
+    }
+
+    // Align to 32-byte data section boundary
+    try padAlign(allocator, &out, 32);
+    const data_base = out.items.len;
+
+    // Write 32-byte aligned payloads (parallel SIMD quantization for 2D matrices!)
+    const total_data: usize = @intCast(cur_off);
+    const data_slice = try out.addManyAsSlice(allocator, total_data);
+    @memset(data_slice, 0);
+
+    for (tensors.items) |t| {
+        const dst = out.items[data_base + @as(usize, @intCast(t.offset)) ..][0..t.byte_len];
+        if (t.vec_src) |v| {
+            @memcpy(dst, std.mem.sliceAsBytes(v));
+        } else if (t.mat_src) |w| {
+            if (t.qtype == w.qtype) {
+                @memcpy(dst, w.bytes);
+            } else {
+                const rb = t.qtype.rowBytes(w.cols);
+                if (w.cols <= 8192 and w.rows >= 64) {
+                    const QCtx = struct { w: *const tensor_mod.WeightMatrix, use_q: quant.QuantType, rb: usize, dst: []u8 };
+                    var qctx = QCtx{ .w = w, .use_q = t.qtype, .rb = rb, .dst = dst };
+                    thread_pool.parallelFor(w.rows, 32, @min(thread_pool.MaxWorkers, 4), @ptrCast(&qctx), struct {
+                        fn run(raw: *anyopaque, r: usize) void {
+                            const c: *const QCtx = @ptrCast(@alignCast(raw));
+                            var row_buf: [8192]f32 = undefined;
+                            const row_f32 = row_buf[0..c.w.cols];
+                            const row_dst = c.dst[r * c.rb .. (r + 1) * c.rb];
+                            quant.dequantizeRow(c.w.qtype, c.w.rowSlice(r), row_f32);
+                            switch (c.use_q) {
+                                .f32 => @memcpy(row_dst, std.mem.sliceAsBytes(row_f32)),
+                                .f16 => quant.quantizeRowF16(row_f32, row_dst),
+                                .q8_0 => quant.quantizeRowQ8_0(row_f32, row_dst),
+                                .q5_1 => quant.quantizeRowQ5_1(row_f32, row_dst),
+                                .q5_0 => quant.quantizeRowQ5_0(row_f32, row_dst),
+                                .q4_1 => quant.quantizeRowQ4_1(row_f32, row_dst),
+                                .q4_0 => quant.quantizeRowQ4_0(row_f32, row_dst),
+                                else => unreachable,
+                            }
+                        }
+                    }.run);
+                } else {
+                    const row_f32 = try allocator.alloc(f32, w.cols);
+                    defer allocator.free(row_f32);
+                    for (0..w.rows) |r| {
+                        const row_dst = dst[r * rb .. (r + 1) * rb];
+                        quant.dequantizeRow(w.qtype, w.rowSlice(r), row_f32);
+                        switch (t.qtype) {
+                            .f32 => @memcpy(row_dst, std.mem.sliceAsBytes(row_f32)),
+                            .f16 => quant.quantizeRowF16(row_f32, row_dst),
+                            .q8_0 => quant.quantizeRowQ8_0(row_f32, row_dst),
+                            .q5_1 => quant.quantizeRowQ5_1(row_f32, row_dst),
+                            .q5_0 => quant.quantizeRowQ5_0(row_f32, row_dst),
+                            .q4_1 => quant.quantizeRowQ4_1(row_f32, row_dst),
+                            .q4_0 => quant.quantizeRowQ4_0(row_f32, row_dst),
+                            else => unreachable,
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    return out.toOwnedSlice(allocator);
+}
+
+test "GGUF header magic detection, corrupt rejection, and GGUF v3 Q5_1 round-trip" {
+    const a = std.testing.allocator;
     try std.testing.expect(isGguf("GGUF\x03\x00\x00\x00"));
     try std.testing.expect(!isGguf("ggml"));
-    try std.testing.expectError(error.InvalidModel, loadFromBytes(std.testing.allocator, "GGUF\x03\x00\x00\x00"));
+    try std.testing.expectError(error.InvalidModel, loadFromBytes(a, "GGUF\x03\x00\x00\x00"));
+
+    var synth = try wm_mod.initSynthetic(a, .{
+        .n_vocab = 128,
+        .n_audio_ctx = 16,
+        .n_audio_state = 32,
+        .n_audio_head = 2,
+        .n_audio_layer = 1,
+        .n_text_ctx = 16,
+        .n_text_state = 32,
+        .n_text_head = 2,
+        .n_text_layer = 1,
+        .n_mels = 80,
+    });
+    defer synth.deinit(a);
+
+    const blob = try saveToBytes(a, &synth, .q5_1);
+    var reloaded = try loadFromBytesBorrowed(a, blob);
+    reloaded.backing = .{ .heap = blob };
+    defer reloaded.deinit(a);
+    try std.testing.expectEqual(@as(u32, 128), reloaded.hparams.n_vocab);
+    try std.testing.expectEqual(@as(u32, 32), reloaded.hparams.n_audio_state);
+    try std.testing.expectEqual(quant.QuantType.q5_1, reloaded.d_te.qtype);
+    try std.testing.expect(!reloaded.d_te.owned);
 }

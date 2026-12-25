@@ -201,6 +201,74 @@ pub fn quantizeRowQ5_0(src: []const f32, dst: []u8) void {
     }
 }
 
+pub fn quantizeRowQ4_1(src: []const f32, dst: []u8) void {
+    const n_blocks = src.len / 32;
+    const V8 = @Vector(8, f32);
+    const half_v: V8 = @splat(0.5);
+    const lo_c: V8 = @splat(0.0);
+    const hi_c: V8 = @splat(15.0);
+    for (0..n_blocks) |b| {
+        const x = src[b * 32 ..][0..32];
+        const v0: V8 = x[0..8].*;
+        const v1: V8 = x[8..16].*;
+        const v2: V8 = x[16..24].*;
+        const v3: V8 = x[24..32].*;
+        const vmax = @reduce(.Max, @max(@max(v0, v1), @max(v2, v3)));
+        const vmin = @reduce(.Min, @min(@min(v0, v1), @min(v2, v3)));
+
+        const d: f32 = (vmax - vmin) / 15.0;
+        const id: f32 = if (d != 0.0) 1.0 / d else 0.0;
+        const idv: V8 = @splat(id);
+        const minv: V8 = @splat(vmin);
+        const out = dst[b * 20 ..][0..20];
+        writeF16(out[0..2], d);
+        writeF16(out[2..4], vmin);
+        inline for (.{ v0, v1 }, .{ v2, v3 }, .{ 0, 8 }) |va, vb, off| {
+            const qa: @Vector(8, u8) = @intFromFloat(@min(hi_c, @max(lo_c, @trunc(@mulAdd(V8, va - minv, idv, half_v)))));
+            const qb: @Vector(8, u8) = @intFromFloat(@min(hi_c, @max(lo_c, @trunc(@mulAdd(V8, vb - minv, idv, half_v)))));
+            out[4 + off ..][0..8].* = qa | (qb << @splat(4));
+        }
+    }
+}
+
+pub fn quantizeRowQ5_1(src: []const f32, dst: []u8) void {
+    const n_blocks = src.len / 32;
+    const V8 = @Vector(8, f32);
+    const half_v: V8 = @splat(0.5);
+    const lo_c: V8 = @splat(0.0);
+    const hi_c: V8 = @splat(31.0);
+    const mask4: @Vector(8, u8) = @splat(0x0F);
+    const bit4: @Vector(8, u8) = @splat(0x10);
+    const z8: @Vector(8, u8) = @splat(0);
+    const wts: @Vector(8, u8) = .{ 1, 2, 4, 8, 16, 32, 64, 128 };
+    for (0..n_blocks) |b| {
+        const x = src[b * 32 ..][0..32];
+        const v0: V8 = x[0..8].*;
+        const v1: V8 = x[8..16].*;
+        const v2: V8 = x[16..24].*;
+        const v3: V8 = x[24..32].*;
+        const vmax = @reduce(.Max, @max(@max(v0, v1), @max(v2, v3)));
+        const vmin = @reduce(.Min, @min(@min(v0, v1), @min(v2, v3)));
+
+        const d: f32 = (vmax - vmin) / 31.0;
+        const id: f32 = if (d != 0.0) 1.0 / d else 0.0;
+        const idv: V8 = @splat(id);
+        const minv: V8 = @splat(vmin);
+        const out = dst[b * 24 ..][0..24];
+        writeF16(out[0..2], d);
+        writeF16(out[2..4], vmin);
+        var qh_bytes: [4]u8 = undefined;
+        inline for (.{ v0, v1 }, .{ v2, v3 }, .{ 0, 1 }) |va, vb, g| {
+            const qa: @Vector(8, u8) = @intFromFloat(@min(hi_c, @max(lo_c, @trunc(@mulAdd(V8, va - minv, idv, half_v)))));
+            const qb: @Vector(8, u8) = @intFromFloat(@min(hi_c, @max(lo_c, @trunc(@mulAdd(V8, vb - minv, idv, half_v)))));
+            out[8 + g * 8 ..][0..8].* = (qa & mask4) | ((qb & mask4) << @splat(4));
+            qh_bytes[g] = @reduce(.Or, @select(u8, (qa & bit4) != z8, wts, z8));
+            qh_bytes[g + 2] = @reduce(.Or, @select(u8, (qb & bit4) != z8, wts, z8));
+        }
+        out[4..8].* = qh_bytes;
+    }
+}
+
 /// Dequantize a single row of any GGML QuantType into float32.
 pub fn dequantizeRow(qtype: QuantType, src: []const u8, dst: []f32) void {
     const n = dst.len;
@@ -2569,8 +2637,33 @@ test "Q8_0, Q5_0, Q4_0, and F16 quantize + dequantize + fused vecDot match refer
     }
     const s8_q4 = vecDot8Q4_0Stride(&w8_q4, rb_q4, &x_q8, k, false);
     const s8_q5 = vecDot8Q5_0Stride(&w8_q5, rb_q5, &x_q8, k, false);
+    const ref8_q4 = vecDot8(.q4_0, .{ &w_q4, &w_q4, &w_q4, &w_q4, &w_q4, &w_q4, &w_q4, &w_q4 }, &x_f32, &x_q8);
+    const ref8_q5 = vecDot8(.q5_0, .{ &w_q5, &w_q5, &w_q5, &w_q5, &w_q5, &w_q5, &w_q5, &w_q5 }, &x_f32, &x_q8);
     for (0..8) |r| {
-        try std.testing.expectApproxEqAbs(v8_q4[r], s8_q4[r], 1e-5);
-        try std.testing.expectApproxEqAbs(v8_q5[r], s8_q5[r], 1e-5);
+        try std.testing.expectApproxEqAbs(ref8_q4[r], s8_q4[r], 1e-5);
+        try std.testing.expectApproxEqAbs(ref8_q5[r], s8_q5[r], 1e-5);
     }
+    // Q5_1 & Q4_1 asymmetric SIMD quantizers + dot/matMul4x4/stride GEMV verification!
+    var w_q5_1: [(k / 32) * 24]u8 = undefined;
+    var w_q4_1: [(k / 32) * 20]u8 = undefined;
+    quantizeRowQ5_1(&w_f32, &w_q5_1);
+    quantizeRowQ4_1(&w_f32, &w_q4_1);
+    try std.testing.expectApproxEqAbs(ref_dot, vecDot(.q5_1, &w_q5_1, &x_f32, null), 0.75);
+    try std.testing.expectApproxEqAbs(ref_dot, vecDot(.q5_1, &w_q5_1, &x_f32, &x_q8), 0.85);
+    try std.testing.expectApproxEqAbs(ref_dot, vecDot(.q4_1, &w_q4_1, &x_f32, null), 1.4);
+    try std.testing.expectApproxEqAbs(ref_dot, vecDot(.q4_1, &w_q4_1, &x_f32, &x_q8), 1.5);
+    const m_q5_1 = matMul4x4(.q5_1, &w_q5_1, &w_q5_1, &w_q5_1, &w_q5_1, &x_f32, &x_f32, &x_f32, &x_f32, &x_q8, &x_q8, &x_q8, &x_q8);
+    const m_q4_1 = matMul4x4(.q4_1, &w_q4_1, &w_q4_1, &w_q4_1, &w_q4_1, &x_f32, &x_f32, &x_f32, &x_f32, &x_q8, &x_q8, &x_q8, &x_q8);
+    for (0..4) |r| {
+        for (0..4) |c| {
+            try std.testing.expectApproxEqAbs(ref_dot, m_q5_1[r][c], 0.85);
+            try std.testing.expectApproxEqAbs(ref_dot, m_q4_1[r][c], 1.5);
+        }
+    }
+    var w8_q5_1: [8 * ((k / 32) * 24)]u8 = undefined;
+    const rb_q5_1 = (k / 32) * 24;
+    for (0..8) |r| @memcpy(w8_q5_1[r * rb_q5_1 .. (r + 1) * rb_q5_1], &w_q5_1);
+    const s8_q5_1 = vecDot8Q5_1Stride(&w8_q5_1, rb_q5_1, &x_q8, k, false);
+    const v8_q5_1 = vecDot8(.q5_1, .{ &w_q5_1, &w_q5_1, &w_q5_1, &w_q5_1, &w_q5_1, &w_q5_1, &w_q5_1, &w_q5_1 }, &x_f32, &x_q8);
+    for (0..8) |r| try std.testing.expectApproxEqAbs(v8_q5_1[r], s8_q5_1[r], 1e-5);
 }
