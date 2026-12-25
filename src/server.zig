@@ -111,14 +111,17 @@ fn checkAuth(state: *const AppState, req: *const http.Request) bool {
     return std.mem.eql(u8, auth[prefix.len..], key);
 }
 
+fn addHeaderFmt(res: *http.Response, comptime fmt: []const u8, args: anytype) void {
+    const line = std.fmt.allocPrint(res.gpa, fmt, args) catch return;
+    res.addHeader(line) catch {};
+}
+
 fn handleRequest(context: *anyopaque, ctx: *http.Ctx, req: *const http.Request, res: *http.Response) void {
     const state: *AppState = @ptrCast(@alignCast(context));
     const req_id = state.requests_total.fetchAdd(1, .monotonic) + 1;
 
-    // Monotonic request ID & CORS headers
-    var rid_buf: [64]u8 = undefined;
-    if (std.fmt.bufPrint(&rid_buf, "X-Request-Id: zsr-{d}", .{req_id})) |h| res.addHeader(h) catch {} else |_| {}
-    res.addHeader("Access-Control-Allow-Origin: *") catch {};
+    // Monotonic request ID allocated in response arena (`res.allow_origin` already emits CORS "*")
+    addHeaderFmt(res, "X-Request-Id: zsr-{d}", .{req_id});
     if (req.method == .OPTIONS) {
         res.status = 204;
         res.addHeader("Access-Control-Allow-Methods: GET, POST, OPTIONS") catch {};
@@ -299,6 +302,7 @@ fn handleRequest(context: *anyopaque, ctx: *http.Ctx, req: *const http.Request, 
             .body = req.body,
             .kind = kind,
             .query = q_copy,
+            .req_id = req_id,
         };
         const th = std.Thread.spawn(.{}, runInferenceJob, .{job}) catch {
             // Fallback to running synchronously on this thread if thread creation fails
@@ -355,6 +359,7 @@ const InferenceJob = struct {
     body: []const u8,
     kind: JobKind,
     query: RawAudioQuery,
+    req_id: u64,
 };
 
 fn runInferenceJob(job: *InferenceJob) void {
@@ -364,10 +369,13 @@ fn runInferenceJob(job: *InferenceJob) void {
     const body = job.body;
     const kind = job.kind;
     const q = job.query;
+    const req_id = job.req_id;
     state.allocator.destroy(job);
 
     _ = state.in_flight.fetchAdd(1, .monotonic);
     defer _ = state.in_flight.fetchSub(1, .monotonic);
+
+    addHeaderFmt(&later.res, "X-Request-Id: zsr-{d}", .{req_id});
 
     if (kind == .detect) {
         executeDetect(state, ct, body, &later.res);
@@ -524,12 +532,11 @@ fn executeTranscription(
         };
         defer a.free(rendered);
 
-        var hdr_buf: [128]u8 = undefined;
-        if (std.fmt.bufPrint(&hdr_buf, "X-Audio-Duration-Ms: {d}", .{transcript.duration_ms})) |h| res.addHeader(h) catch {} else |_| {}
-        if (std.fmt.bufPrint(&hdr_buf, "X-Processing-Ms: {d}", .{transcript.processing_ms})) |h| res.addHeader(h) catch {} else |_| {}
-        if (std.fmt.bufPrint(&hdr_buf, "X-RTF: {d:.4}", .{transcript.rtf})) |h| res.addHeader(h) catch {} else |_| {}
-        if (std.fmt.bufPrint(&hdr_buf, "X-Model-Preset: {s}", .{state.model.modelPresetName()})) |h| res.addHeader(h) catch {} else |_| {}
-        if (std.fmt.bufPrint(&hdr_buf, "X-Detected-Language: {s}", .{transcript.language})) |h| res.addHeader(h) catch {} else |_| {}
+        addHeaderFmt(res, "X-Audio-Duration-Ms: {d}", .{transcript.duration_ms});
+        addHeaderFmt(res, "X-Processing-Ms: {d}", .{transcript.processing_ms});
+        addHeaderFmt(res, "X-RTF: {d:.4}", .{transcript.rtf});
+        addHeaderFmt(res, "X-Model-Preset: {s}", .{state.model.modelPresetName()});
+        addHeaderFmt(res, "X-Detected-Language: {s}", .{transcript.language});
 
         res.status = 200;
         res.content_type = out_fmt.contentType();
@@ -782,12 +789,11 @@ fn executeTranscription(
     };
     defer a.free(rendered);
 
-    var hdr_buf: [128]u8 = undefined;
-    if (std.fmt.bufPrint(&hdr_buf, "X-Audio-Duration-Ms: {d}", .{transcript.duration_ms})) |h| res.addHeader(h) catch {} else |_| {}
-    if (std.fmt.bufPrint(&hdr_buf, "X-Processing-Ms: {d}", .{transcript.processing_ms})) |h| res.addHeader(h) catch {} else |_| {}
-    if (std.fmt.bufPrint(&hdr_buf, "X-RTF: {d:.4}", .{transcript.rtf})) |h| res.addHeader(h) catch {} else |_| {}
-    if (std.fmt.bufPrint(&hdr_buf, "X-Model-Preset: {s}", .{state.model.modelPresetName()})) |h| res.addHeader(h) catch {} else |_| {}
-    if (std.fmt.bufPrint(&hdr_buf, "X-Detected-Language: {s}", .{transcript.language})) |h| res.addHeader(h) catch {} else |_| {}
+    addHeaderFmt(res, "X-Audio-Duration-Ms: {d}", .{transcript.duration_ms});
+    addHeaderFmt(res, "X-Processing-Ms: {d}", .{transcript.processing_ms});
+    addHeaderFmt(res, "X-RTF: {d:.4}", .{transcript.rtf});
+    addHeaderFmt(res, "X-Model-Preset: {s}", .{state.model.modelPresetName()});
+    addHeaderFmt(res, "X-Detected-Language: {s}", .{transcript.language});
 
     res.status = 200;
     res.content_type = out_fmt.contentType();
