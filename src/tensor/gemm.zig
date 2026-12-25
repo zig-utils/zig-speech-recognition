@@ -256,18 +256,37 @@ pub fn linearForward(
     y: []f32,
     n_threads: usize,
 ) void {
+    linearForwardEx(m, w, x, bias, y, 0, w.rows, null, n_threads);
+}
+
+/// Linear projection over a caller-owned reusable `q8_scratch` buffer and optional output row range
+/// `[row_start, row_end)`. Eliminates per-layer `smp_allocator` alloc/free syscalls in Whisper's
+/// encoder AND allows skipping 50,256 suppressed rows on timestamp-only decoder steps!
+pub fn linearForwardEx(
+    m: usize,
+    w: *const WeightMatrix,
+    x: []const f32,
+    bias: ?[]const f32,
+    y: []f32,
+    row_start: usize,
+    row_end_raw: usize,
+    q8_scratch: ?[]u8,
+    n_threads: usize,
+) void {
     const n = w.rows;
     const k = w.cols;
-    if (m == 0 or n == 0 or k == 0) return;
+    const row_end = @min(n, row_end_raw);
+    if (m == 0 or n == 0 or k == 0 or row_start >= row_end) return;
+    const full_range = (row_start == 0 and row_end == n);
 
-    // Tier 3: Optional Apple Metal GPU dispatch
-    if (metal.matmul(w.qtype, m, n, k, x, w.bytes, bias, y)) {
+    // Tier 3: Optional Apple Metal GPU dispatch (full matrix only)
+    if (full_range and metal.matmul(w.qtype, m, n, k, x, w.bytes, bias, y)) {
         applyLoraResidual(m, w, x, y);
         return;
     }
 
     // Tier 2: FP32 fast path (uses Apple Accelerate AMX when enabled, else cache-blocked SIMD SGEMM)
-    if (w.qtype == .f32) {
+    if (full_range and w.qtype == .f32) {
         const wf = w.asF32().?;
         sgemm(false, true, m, n, k, 1.0, x, k, wf, k, 0.0, y, n);
         addBiasSimd(m, n, bias, y);
@@ -278,7 +297,7 @@ pub fn linearForward(
     // Tier 2b: Apple Accelerate AMX tiled dequant-SGEMM for large-M encoder/prefill projections!
     // Parallel-dequantizes 256 weight rows at a time into L2 scratch and fires Apple AMX (~2 TFLOPS).
     if (comptime build_options.use_accelerate and builtin.os.tag == .macos) {
-        if (m >= 32 and m * n * k >= 262_144) {
+        if (full_range and m >= 32 and m * n * k >= 262_144) {
             const tile_n: usize = @min(n, 256);
             if (std.heap.smp_allocator.alloc(f32, tile_n * k)) |w_tile| {
                 defer std.heap.smp_allocator.free(w_tile);
@@ -339,7 +358,9 @@ pub fn linearForward(
 
     const workers = @min(@max(n_threads, 1), thread_pool.MaxWorkers);
     const x_q8_all: ?[]const u8 = if (use_q8_act) blk: {
-        const dst: []u8 = if (total_q_bytes <= stack_q8.len)
+        const dst: []u8 = if (q8_scratch != null and q8_scratch.?.len >= total_q_bytes)
+            q8_scratch.?[0..total_q_bytes]
+        else if (total_q_bytes <= stack_q8.len)
             stack_q8[0..total_q_bytes]
         else alloc_blk: {
             const hb = std.heap.smp_allocator.alloc(u8, total_q_bytes) catch break :blk null;
@@ -363,22 +384,25 @@ pub fn linearForward(
         break :blk dst;
     } else null;
 
-    const work_macs = m * n * k;
+    const active_rows = row_end - row_start;
+    const work_macs = m * active_rows * k;
     const max_workers = @min(@max(n_threads, 1), thread_pool.MaxWorkers);
     // Scale thread count proportionally to compute volume so tiny M=1 decoder projections
     // (e.g. 384x384 = 147k MACs, ~6 us on 1 core with ARM64 SDOT) run inline with ZERO
     // cross-core barrier overhead, while big encoder GEMMs & 51,865-row vocab head use all cores!
     const eff_workers = @min(max_workers, work_macs / 786_432 + 1);
     if (eff_workers <= 1) {
-        linearQuantSlice(0, n, m, w, x, x_q8_all, q_row_bytes, bias, y);
+        linearQuantSlice(row_start, row_end, m, w, x, x_q8_all, q_row_bytes, bias, y);
     } else {
         // Tile N in blocks of 16 rows (aligned to 4x4 & 8-row SIMD microkernels).
         // Cap chunk size to 16 tiles (256 rows) so slow E-cores never create tail stragglers on 51k-row vocab!
         const tile_rows: usize = 16;
-        const n_tiles = (n + tile_rows - 1) / tile_rows;
+        const n_tiles = (active_rows + tile_rows - 1) / tile_rows;
         const steal_chunk = @min(@as(usize, 16), @max(@as(usize, 1), n_tiles / (eff_workers * 12)));
         const Ctx = struct {
             m: usize,
+            row_start: usize,
+            row_end: usize,
             w: *const WeightMatrix,
             x: []const f32,
             x_q8_all: ?[]const u8,
@@ -388,6 +412,8 @@ pub fn linearForward(
         };
         var ctx = Ctx{
             .m = m,
+            .row_start = row_start,
+            .row_end = row_end,
             .w = w,
             .x = x,
             .x_q8_all = x_q8_all,
@@ -398,14 +424,14 @@ pub fn linearForward(
         thread_pool.parallelFor(n_tiles, steal_chunk, eff_workers, @ptrCast(&ctx), struct {
             fn run(raw: *anyopaque, tile_idx: usize) void {
                 const c: *const Ctx = @ptrCast(@alignCast(raw));
-                const start = tile_idx * tile_rows;
-                const end = @min(c.w.rows, start + tile_rows);
+                const start = c.row_start + tile_idx * tile_rows;
+                const end = @min(c.row_end, start + tile_rows);
                 linearQuantSlice(start, end, c.m, c.w, c.x, c.x_q8_all, c.q_row_bytes, c.bias, c.y);
             }
         }.run);
     }
 
-    applyLoraResidual(m, w, x, y);
+    if (full_range) applyLoraResidual(m, w, x, y);
 }
 
 fn addBiasSimd(m: usize, n: usize, bias: ?[]const f32, y: []f32) void {
@@ -439,9 +465,19 @@ pub fn linearForwardMulti(
     targets: []const LinearTarget,
     n_threads: usize,
 ) void {
+    linearForwardMultiEx(m, x, targets, null, n_threads);
+}
+
+pub fn linearForwardMultiEx(
+    m: usize,
+    x: []const f32,
+    targets: []const LinearTarget,
+    q8_scratch: ?[]u8,
+    n_threads: usize,
+) void {
     if (m == 0 or targets.len == 0) return;
     if (targets.len == 1) {
-        linearForward(m, targets[0].w, x, targets[0].bias, targets[0].y, n_threads);
+        linearForwardEx(m, targets[0].w, x, targets[0].bias, targets[0].y, 0, targets[0].w.rows, q8_scratch, n_threads);
         return;
     }
 
@@ -460,7 +496,7 @@ pub fn linearForwardMulti(
         if (m >= 32) all_quant_same = false;
     }
     if (!all_quant_same) {
-        for (targets) |t| linearForward(m, t.w, x, t.bias, t.y, n_threads);
+        for (targets) |t| linearForwardEx(m, t.w, x, t.bias, t.y, 0, t.w.rows, q8_scratch, n_threads);
         return;
     }
 
@@ -472,7 +508,9 @@ pub fn linearForwardMulti(
 
     const workers = @min(@max(n_threads, 1), thread_pool.MaxWorkers);
     const x_q8_all: ?[]const u8 = if (use_q8_act) blk: {
-        const dst: []u8 = if (total_q_bytes <= stack_q8.len)
+        const dst: []u8 = if (q8_scratch != null and q8_scratch.?.len >= total_q_bytes)
+            q8_scratch.?[0..total_q_bytes]
+        else if (total_q_bytes <= stack_q8.len)
             stack_q8[0..total_q_bytes]
         else alloc_blk: {
             const hb = std.heap.smp_allocator.alloc(u8, total_q_bytes) catch break :blk null;
@@ -570,16 +608,29 @@ fn linearQuantSlice(
     // Fast 8-row GEMV specialization for M=1 autoregressive decoding & 51,865-row vocab head!
     if (m == 1) {
         var j = n_start;
-        while (j + 8 <= n_end) : (j += 8) {
-            const ws = [8][]const u8{
-                w.rowSlice(j + 0), w.rowSlice(j + 1), w.rowSlice(j + 2), w.rowSlice(j + 3),
-                w.rowSlice(j + 4), w.rowSlice(j + 5), w.rowSlice(j + 6), w.rowSlice(j + 7),
-            };
-            const dots = quant.vecDot8(w.qtype, ws, x, x_q8_all);
-            if (bias) |b| {
-                inline for (0..8) |o| y[j + o] = dots[o] + b[j + o];
-            } else {
-                inline for (0..8) |o| y[j + o] = dots[o];
+        if (w.qtype == .q8_0 and x_q8_all != null) {
+            const rb = w.rowBytes();
+            const xq = x_q8_all.?;
+            while (j + 8 <= n_end) : (j += 8) {
+                const dots = quant.vecDot8Q8_0Stride(w.bytes.ptr + j * rb, rb, xq, k, j + 16 <= n_end);
+                if (bias) |b| {
+                    inline for (0..8) |o| y[j + o] = dots[o] + b[j + o];
+                } else {
+                    inline for (0..8) |o| y[j + o] = dots[o];
+                }
+            }
+        } else {
+            while (j + 8 <= n_end) : (j += 8) {
+                const ws = [8][]const u8{
+                    w.rowSlice(j + 0), w.rowSlice(j + 1), w.rowSlice(j + 2), w.rowSlice(j + 3),
+                    w.rowSlice(j + 4), w.rowSlice(j + 5), w.rowSlice(j + 6), w.rowSlice(j + 7),
+                };
+                const dots = quant.vecDot8(w.qtype, ws, x, x_q8_all);
+                if (bias) |b| {
+                    inline for (0..8) |o| y[j + o] = dots[o] + b[j + o];
+                } else {
+                    inline for (0..8) |o| y[j + o] = dots[o];
+                }
             }
         }
         while (j + 4 <= n_end) : (j += 4) {

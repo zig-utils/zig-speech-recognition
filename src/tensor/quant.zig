@@ -666,9 +666,13 @@ pub fn vecDot(qtype: QuantType, w_row: []const u8, x: []const f32, x_q8: ?[]cons
 const has_arm64_dotprod: bool = (builtin.cpu.arch == .aarch64) and
     std.Target.aarch64.featureSetHas(builtin.cpu.features, .dotprod);
 
-/// Hardware ARM64 `SDOT` (`sdot v.4s, v.16b, v.16b`) 32-element `i8 * i8 -> i32` dot product!
-/// Executes 32 multiply-accumulates in just TWO 1-cycle NEON dot-product instructions on
-/// Apple Silicon (M1–M4) & ARM64 dotprod CPUs, falling back to overflow-free `i16` SIMD elsewhere.
+const has_x86_avx2: bool = (builtin.cpu.arch == .x86_64) and
+    std.Target.x86.featureSetHas(builtin.cpu.features, .avx2);
+
+/// Hardware ARM64 `SDOT` / x86-64 AVX2 `VPMADDWD` 32-element `i8 * i8 -> i32` dot product!
+/// Executes 32 multiply-accumulates in TWO 1-cycle NEON `sdot` instructions on Apple Silicon
+/// & ARM64 dotprod CPUs, TWO 256-bit `vpmaddwd` instructions on x86-64 AVX2, or overflow-free
+/// portable `i16` SIMD elsewhere.
 inline fn dot32I8(w0: @Vector(16, i8), w1: @Vector(16, i8), x0: @Vector(16, i8), x1: @Vector(16, i8)) i32 {
     if (comptime has_arm64_dotprod) {
         var acc: @Vector(4, i32) = @splat(0);
@@ -683,6 +687,24 @@ inline fn dot32I8(w0: @Vector(16, i8), w1: @Vector(16, i8), x0: @Vector(16, i8),
               [x] "w" (x1),
         );
         return @reduce(.Add, acc);
+    } else if (comptime has_x86_avx2) {
+        const w0_16: @Vector(16, i16) = w0;
+        const w1_16: @Vector(16, i16) = w1;
+        const x0_16: @Vector(16, i16) = x0;
+        const x1_16: @Vector(16, i16) = x1;
+        var p0: @Vector(8, i32) = undefined;
+        var p1: @Vector(8, i32) = undefined;
+        asm (
+            \\vpmaddwd %[x0], %[w0], %[p0]
+            \\vpmaddwd %[x1], %[w1], %[p1]
+            : [p0] "=x" (p0),
+              [p1] "=x" (p1),
+            : [w0] "x" (w0_16),
+              [x0] "x" (x0_16),
+              [w1] "x" (w1_16),
+              [x1] "x" (x1_16),
+        );
+        return @reduce(.Add, p0 + p1);
     } else {
         const p0 = @as(@Vector(16, i16), w0) * @as(@Vector(16, i16), x0);
         const p1 = @as(@Vector(16, i16), w1) * @as(@Vector(16, i16), x1);
@@ -1088,6 +1110,92 @@ pub fn vecDot4(
     }
 }
 
+/// Ultra-fast stride-direct 8-row `Q8_0 × Q8_0` GEMV kernel with hardware software prefetch!
+/// Avoids constructing `[8][]const u8` fat-slice arrays on every 8 rows of the 51,865-row vocab head.
+pub fn vecDot8Q8_0Stride(w_base: [*]const u8, row_bytes: usize, x_q8: []const u8, k: usize, prefetch_next: bool) [8]f32 {
+    const V4 = @Vector(4, f32);
+    const nb = k / 32;
+    const p0 = w_base;
+    const p1 = w_base + row_bytes;
+    const p2 = w_base + row_bytes * 2;
+    const p3 = w_base + row_bytes * 3;
+    const p4 = w_base + row_bytes * 4;
+    const p5 = w_base + row_bytes * 5;
+    const p6 = w_base + row_bytes * 6;
+    const p7 = w_base + row_bytes * 7;
+
+    if (prefetch_next) {
+        const next_base = w_base + row_bytes * 8;
+        @prefetch(next_base, .{ .rw = .read, .locality = 1, .cache = .data });
+        @prefetch(next_base + row_bytes * 2, .{ .rw = .read, .locality = 1, .cache = .data });
+        @prefetch(next_base + row_bytes * 4, .{ .rw = .read, .locality = 1, .cache = .data });
+        @prefetch(next_base + row_bytes * 6, .{ .rw = .read, .locality = 1, .cache = .data });
+    }
+
+    var acc_lo: V4 = @splat(0.0);
+    var acc_hi: V4 = @splat(0.0);
+    for (0..nb) |b| {
+        const off = b * 34;
+        const xb = x_q8[off..][0..34];
+        const dx: V4 = @splat(readF16(xb[0..2]));
+        const xp: *const [32]i8 = @ptrCast(xb[2..34]);
+        const x0 = loadI8x16(xp[0..16]);
+        const x1 = loadI8x16(xp[16..32]);
+
+        {
+            const wb0 = (p0 + off)[0..34];
+            const wb1 = (p1 + off)[0..34];
+            const wb2 = (p2 + off)[0..34];
+            const wb3 = (p3 + off)[0..34];
+            const dw: V4 = .{ readF16(wb0[0..2]), readF16(wb1[0..2]), readF16(wb2[0..2]), readF16(wb3[0..2]) };
+            const q0: *const [32]i8 = @ptrCast(wb0[2..34]);
+            const q1: *const [32]i8 = @ptrCast(wb1[2..34]);
+            const q2: *const [32]i8 = @ptrCast(wb2[2..34]);
+            const q3: *const [32]i8 = @ptrCast(wb3[2..34]);
+            const isums = dot32I8x4(
+                loadI8x16(q0[0..16]),
+                loadI8x16(q0[16..32]),
+                loadI8x16(q1[0..16]),
+                loadI8x16(q1[16..32]),
+                loadI8x16(q2[0..16]),
+                loadI8x16(q2[16..32]),
+                loadI8x16(q3[0..16]),
+                loadI8x16(q3[16..32]),
+                x0,
+                x1,
+            );
+            acc_lo = @mulAdd(V4, @as(V4, @floatFromInt(isums)), dw * dx, acc_lo);
+        }
+        {
+            const wb0 = (p4 + off)[0..34];
+            const wb1 = (p5 + off)[0..34];
+            const wb2 = (p6 + off)[0..34];
+            const wb3 = (p7 + off)[0..34];
+            const dw: V4 = .{ readF16(wb0[0..2]), readF16(wb1[0..2]), readF16(wb2[0..2]), readF16(wb3[0..2]) };
+            const q0: *const [32]i8 = @ptrCast(wb0[2..34]);
+            const q1: *const [32]i8 = @ptrCast(wb1[2..34]);
+            const q2: *const [32]i8 = @ptrCast(wb2[2..34]);
+            const q3: *const [32]i8 = @ptrCast(wb3[2..34]);
+            const isums = dot32I8x4(
+                loadI8x16(q0[0..16]),
+                loadI8x16(q0[16..32]),
+                loadI8x16(q1[0..16]),
+                loadI8x16(q1[16..32]),
+                loadI8x16(q2[0..16]),
+                loadI8x16(q2[16..32]),
+                loadI8x16(q3[0..16]),
+                loadI8x16(q3[16..32]),
+                x0,
+                x1,
+            );
+            acc_hi = @mulAdd(V4, @as(V4, @floatFromInt(isums)), dw * dx, acc_hi);
+        }
+    }
+    const lo: [4]f32 = acc_lo;
+    const hi: [4]f32 = acc_hi;
+    return .{ lo[0], lo[1], lo[2], lo[3], hi[0], hi[1], hi[2], hi[3] };
+}
+
 /// 8-row unrolled SIMD GEMV dot product (`[8]f32`): shares ONE activation vector across 8 weight
 /// rows in registers simultaneously (ideal for `M=1` autoregressive decoding & the 51,865-row vocab head!).
 pub fn vecDot8(
@@ -1166,6 +1274,43 @@ pub fn vecDot8(
                         const q3 = unpackQ4_0(wb3[2..18]);
                         const isums = dot32I8x4(q0.lo, q0.hi, q1.lo, q1.hi, q2.lo, q2.hi, q3.lo, q3.hi, x0, x1);
                         acc_ptr.* = @mulAdd(V4, @as(V4, @floatFromInt(isums)), dw * dx, acc_ptr.*);
+                    }
+                }
+                const lo: [4]f32 = acc_lo;
+                const hi: [4]f32 = acc_hi;
+                return .{ lo[0], lo[1], lo[2], lo[3], hi[0], hi[1], hi[2], hi[3] };
+            }
+        },
+        .q4_1 => {
+            if (x_q8) |xq| {
+                const nb = k / 32;
+                const mask: @Vector(16, u8) = @splat(0x0F);
+                var acc_lo: V4 = @splat(0.0);
+                var acc_hi: V4 = @splat(0.0);
+                for (0..nb) |b| {
+                    const xb = xq[b * 34 ..][0..34];
+                    const dx: V4 = @splat(readF16(xb[0..2]));
+                    const xp: *const [32]i8 = @ptrCast(xb[2..34]);
+                    const x0 = loadI8x16(xp[0..16]);
+                    const x1 = loadI8x16(xp[16..32]);
+                    const xsum_v: V4 = @splat(@floatFromInt(sum32I8(x0, x1)));
+                    const woff = b * 20;
+                    inline for (.{ 0, 4 }, .{ &acc_lo, &acc_hi }) |base, acc_ptr| {
+                        var dw_arr: [4]f32 = undefined;
+                        var mw_arr: [4]f32 = undefined;
+                        var wl: [4]@Vector(16, i8) = undefined;
+                        var wh: [4]@Vector(16, i8) = undefined;
+                        inline for (0..4) |wi| {
+                            const wb = ws[base + wi][woff..][0..20];
+                            dw_arr[wi] = readF16(wb[0..2]);
+                            mw_arr[wi] = readF16(wb[2..4]);
+                            const raw: @Vector(16, u8) = wb[4..20].*;
+                            wl[wi] = @bitCast(raw & mask);
+                            wh[wi] = @bitCast(raw >> @splat(4));
+                        }
+                        const isums = dot32I8x4(wl[0], wh[0], wl[1], wh[1], wl[2], wh[2], wl[3], wh[3], x0, x1);
+                        const term = @mulAdd(V4, @as(V4, @floatFromInt(isums)), @as(V4, dw_arr), xsum_v * @as(V4, mw_arr));
+                        acc_ptr.* = @mulAdd(V4, term, dx, acc_ptr.*);
                     }
                 }
                 const lo: [4]f32 = acc_lo;

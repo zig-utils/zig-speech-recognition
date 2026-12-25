@@ -59,13 +59,20 @@ pub fn encodeMel(
     const use_mel_frames = @min(n_mel_frames, target_ctx * 2);
     if (use_mel_frames < 2) return error.AudioTooShort;
 
-    // Slice or copy [n_mels, use_mel_frames]
-    const mel_in = try allocator.alloc(f32, n_mels * use_mel_frames);
-    defer allocator.free(mel_in);
-    for (0..n_mels) |m_i| {
-        const src_row = mel[m_i * n_mel_frames .. m_i * n_mel_frames + use_mel_frames];
-        @memcpy(mel_in[m_i * use_mel_frames .. (m_i + 1) * use_mel_frames], src_row);
-    }
+    // Zero-copy mel slice when `use_mel_frames == n_mel_frames` (100% of dynamic_ctx calls!)
+    var owned_mel_in: ?[]f32 = null;
+    defer if (owned_mel_in) |mi| allocator.free(mi);
+    const mel_in: []const f32 = if (use_mel_frames == n_mel_frames)
+        mel[0 .. n_mels * use_mel_frames]
+    else blk: {
+        const buf = try allocator.alloc(f32, n_mels * use_mel_frames);
+        owned_mel_in = buf;
+        for (0..n_mels) |m_i| {
+            const src_row = mel[m_i * n_mel_frames .. m_i * n_mel_frames + use_mel_frames];
+            @memcpy(buf[m_i * use_mel_frames .. (m_i + 1) * use_mel_frames], src_row);
+        }
+        break :blk buf;
+    };
 
     // Conv1: [n_mels, T] -> [d_model, T] (k=3, s=1, p=1) + GELU
     const c1 = try allocator.alloc(f32, d_model * use_mel_frames);
@@ -99,6 +106,10 @@ pub fn encodeMel(
     defer allocator.free(proj);
     const mlp_h = try allocator.alloc(f32, enc_len * ff_dim);
     defer allocator.free(mlp_h);
+    // Reusable Q8_0 activation scratch shared across ALL encoder layers (eliminates 24-192 heap allocs/frees!)
+    const max_q_k = @max(d_model, ff_dim);
+    const q8_scratch = try allocator.alloc(u8, enc_len * ((max_q_k + 31) / 32) * 34);
+    defer allocator.free(q8_scratch);
 
     for (model.e_layers) |*layer| {
         // Pre-LN Self-Attention (fused Q/K/V: 1 activation quant + 1 thread-pool barrier!)
@@ -108,17 +119,17 @@ pub fn encodeMel(
             .{ .w = &layer.attn_k_w, .bias = null, .y = k },
             .{ .w = &layer.attn_v_w, .bias = layer.attn_v_b, .y = v },
         };
-        gemm.linearForwardMulti(enc_len, norm, &qkv_targets, n_threads);
+        gemm.linearForwardMultiEx(enc_len, norm, &qkv_targets, q8_scratch, n_threads);
 
         ops.flashAttentionMT(q, k, v, attn_out, enc_len, enc_len, n_heads, head_dim, false, 0, null, n_threads);
-        gemm.linearForward(enc_len, &layer.attn_out_w, attn_out, layer.attn_out_b, proj, n_threads);
+        gemm.linearForwardEx(enc_len, &layer.attn_out_w, attn_out, layer.attn_out_b, proj, 0, layer.attn_out_w.rows, q8_scratch, n_threads);
         ops.addInplace(x, proj);
 
         // Pre-LN MLP (Linear -> GELU -> Linear)
         ops.layerNormMT(x, layer.mlp_ln_w, layer.mlp_ln_b, norm, enc_len, d_model, 1e-5, n_threads);
-        gemm.linearForward(enc_len, &layer.mlp_0_w, norm, layer.mlp_0_b, mlp_h, n_threads);
+        gemm.linearForwardEx(enc_len, &layer.mlp_0_w, norm, layer.mlp_0_b, mlp_h, 0, layer.mlp_0_w.rows, q8_scratch, n_threads);
         ops.geluInplaceMT(mlp_h, n_threads);
-        gemm.linearForward(enc_len, &layer.mlp_2_w, mlp_h, layer.mlp_2_b, proj, n_threads);
+        gemm.linearForwardEx(enc_len, &layer.mlp_2_w, mlp_h, layer.mlp_2_b, proj, 0, layer.mlp_2_w.rows, q8_scratch, n_threads);
         ops.addInplace(x, proj);
     }
 
