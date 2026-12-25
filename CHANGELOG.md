@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.1.25 (2026-12-25)
+
+[Compare changes](https://github.com/zig-utils/zig-speech-recognition/compare/v0.1.24...v0.1.25)
+
+### Features
+
+- **capi,bun,server**: native zsr_model_save_v1 GGUF/GGML export, SIMD s16le stream FFI, and raw HTTP cue/redact options ([`fc7159b`](https://github.com/zig-utils/zig-speech-recognition/commit/fc7159be1021af4921a7af7e8cb6d084b5db9f99)) by [@chrisbbreuer](https://github.com/chrisbbreuer)
+
+### Performance Improvements
+
+- **mel,decoder**: comptime RealFft400 tables, stack Mel scratch, and vocab-pruned speculative verify ([`cf39729`](https://github.com/zig-utils/zig-speech-recognition/commit/cf3972900c863ce04895ae798e99ac89254ab562)) by [@chrisbbreuer](https://github.com/chrisbbreuer)
+- **quant,gemm,metal**: stride-prefetched vecDot8Q4_1Stride, 4x4 K-quant/BF16 matMul4x4, and Metal Q4_K/Q6_K shaders ([`df217e4`](https://github.com/zig-utils/zig-speech-recognition/commit/df217e4a32b01edf83c57a38806f2399cdf914e5)) by [@chrisbbreuer](https://github.com/chrisbbreuer)
+- **ops,engine,moonshine**: zero-alloc im2col scratch, 4-key alignment attention, and transpose-free Moonshine stem ([`b523b48`](https://github.com/zig-utils/zig-speech-recognition/commit/b523b4881cd352e02f0a02e774eb8cf190371e57)) by [@chrisbbreuer](https://github.com/chrisbbreuer)
+
+### Contributors
+
+- [@chrisbbreuer](https://github.com/chrisbbreuer)
+
 ## v0.1.24 - 2026-12-25
 
 - feat(redact,hub,cli): zero-alloc non-capturing Redactor fast-path and Q4_1/Q5_1 + GGUF v3 CLI quantize (aa84a66)
