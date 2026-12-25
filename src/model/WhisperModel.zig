@@ -130,8 +130,32 @@ pub const AlignmentHead = struct {
     head: u8,
 };
 
+pub const BackingMemory = union(enum) {
+    none,
+    heap: []u8,
+    mmap: struct {
+        file: std.Io.File,
+        map: std.Io.File.MemoryMap,
+    },
+
+    pub fn deinit(self: *BackingMemory, a: std.mem.Allocator) void {
+        switch (self.*) {
+            .none => {},
+            .heap => |buf| if (buf.len > 0) a.free(buf),
+            .mmap => |*m| {
+                const io = std.Io.Threaded.global_single_threaded.io();
+                m.map.destroy(io);
+                m.file.close(io);
+            },
+        }
+        self.* = .none;
+    }
+};
+
 pub const WhisperModel = struct {
     hparams: HParams,
+    /// Optional zero-copy backing buffer (mmap'd model file or single heap read) borrowed by `WeightMatrix` slices.
+    backing: BackingMemory = .none,
     /// Embedded Mel filterbank `[n_mels, 201]` (optional; computed natively if empty).
     mel_filters: []f32 = &.{},
     tokenizer: Tokenizer,
@@ -176,6 +200,7 @@ pub const WhisperModel = struct {
         if (self.d_ln_w.len > 0) a.free(self.d_ln_w);
         if (self.d_ln_b.len > 0) a.free(self.d_ln_b);
         if (self.alignment_heads.len > 0) a.free(self.alignment_heads);
+        self.backing.deinit(a);
     }
 
     /// Return bitmask of alignment heads for a given decoder layer.
@@ -329,10 +354,11 @@ pub fn initSynthetic(allocator: std.mem.Allocator, h: HParams) !WhisperModel {
     const fillSmall = struct {
         fn run(r: std.Random, wm: *WeightMatrix) void {
             if (wm.qtype == .f32) {
+                const dst = wm.mutableBytes();
                 var off: usize = 0;
-                while (off + 4 <= wm.bytes.len) : (off += 4) {
+                while (off + 4 <= dst.len) : (off += 4) {
                     const val: f32 = (r.float(f32) - 0.5) * 0.05;
-                    std.mem.writeInt(u32, wm.bytes[off..][0..4], @bitCast(val), .little);
+                    std.mem.writeInt(u32, dst[off..][0..4], @bitCast(val), .little);
                 }
             }
         }
