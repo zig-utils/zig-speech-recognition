@@ -372,8 +372,69 @@ pub fn resolveModelUrl(allocator: std.mem.Allocator, spec: []const u8) !struct {
     };
 }
 
-/// Download a model over HTTPS (following redirects) into `dest_dir`, verifying non-empty payload
-/// and returning its SHA-256 hex digest.
+/// Return cached file size in bytes if `preset` exists in `cache_dir`, else `null`.
+pub fn cachedPresetSize(allocator: std.mem.Allocator, io: std.Io, cache_dir: []const u8, preset: ModelPreset) ?u64 {
+    const path = std.fs.path.join(allocator, &.{ cache_dir, preset.filename }) catch return null;
+    defer allocator.free(path);
+    const f = std.Io.Dir.cwd().openFile(io, path, .{ .mode = .read_only }) catch return null;
+    defer f.close(io);
+    const st_info = f.stat(io) catch return null;
+    return st_info.size;
+}
+
+const HashingFileWriter = struct {
+    io: std.Io,
+    file: std.Io.File,
+    hasher: std.crypto.hash.sha2.Sha256,
+    total_bytes: usize = 0,
+    interface: std.Io.Writer,
+
+    const vtable: std.Io.Writer.VTable = .{
+        .drain = drain,
+    };
+
+    fn init(io: std.Io, file: std.Io.File, buf: []u8) HashingFileWriter {
+        return .{
+            .io = io,
+            .file = file,
+            .hasher = std.crypto.hash.sha2.Sha256.init(.{}),
+            .interface = .{
+                .vtable = &vtable,
+                .buffer = buf,
+            },
+        };
+    }
+
+    fn writeChunk(self: *HashingFileWriter, chunk: []const u8) std.Io.Writer.Error!void {
+        if (chunk.len == 0) return;
+        self.file.writeStreamingAll(self.io, chunk) catch return error.WriteFailed;
+        self.hasher.update(chunk);
+        self.total_bytes += chunk.len;
+    }
+
+    fn drain(w: *std.Io.Writer, data: []const []const u8, splat: usize) std.Io.Writer.Error!usize {
+        const self: *HashingFileWriter = @fieldParentPtr("interface", w);
+        if (w.end > 0) {
+            try self.writeChunk(w.buffer[0..w.end]);
+            w.end = 0;
+        }
+        var consumed: usize = 0;
+        for (data[0 .. data.len - 1]) |slice| {
+            try self.writeChunk(slice);
+            consumed += slice.len;
+        }
+        const tail = data[data.len - 1];
+        for (0..splat) |_| {
+            try self.writeChunk(tail);
+            consumed += tail.len;
+        }
+        return consumed;
+    }
+};
+
+/// Stream-download a model over HTTPS (following redirects) into `dest_dir` via a temporary `.part`
+/// file with incremental SHA-256 hashing and atomic rename (constant ~64 KiB RAM even for 3.1 GB
+/// `large-v3`, and never leaves corrupt partial files on interruption!).
 pub fn downloadModel(allocator: std.mem.Allocator, io: std.Io, spec: []const u8, dest_dir: []const u8) !struct { path: []u8, sha256: [64]u8, bytes: usize } {
     const resolved = try resolveModelUrl(allocator, spec);
     defer allocator.free(resolved.url);
@@ -383,29 +444,43 @@ pub fn downloadModel(allocator: std.mem.Allocator, io: std.Io, spec: []const u8,
     const out_path = try std.fs.path.join(allocator, &.{ dest_dir, resolved.filename });
     errdefer allocator.free(out_path);
 
+    const part_path = try std.fmt.allocPrint(allocator, "{s}.part", .{out_path});
+    defer allocator.free(part_path);
+
+    var part_file = try std.Io.Dir.cwd().createFile(io, part_path, .{ .truncate = true });
+    var file_open = true;
+    errdefer {
+        if (file_open) part_file.close(io);
+        std.Io.Dir.cwd().deleteFile(io, part_path) catch {};
+    }
+
+    const io_buf = try allocator.alloc(u8, 64 * 1024);
+    defer allocator.free(io_buf);
+    var hw = HashingFileWriter.init(io, part_file, io_buf);
+
     var client: std.http.Client = .{ .allocator = allocator, .io = io };
     defer client.deinit();
 
-    var body = std.Io.Writer.Allocating.init(allocator);
-    defer body.deinit();
     var redirect_buf: [16 * 1024]u8 = undefined;
     const res = try client.fetch(.{
         .location = .{ .url = resolved.url },
         .method = .GET,
-        .response_writer = &body.writer,
+        .response_writer = &hw.interface,
         .redirect_buffer = &redirect_buf,
     });
     if (@backingInt(res.status) >= 400) return error.DownloadFailed;
+    try hw.interface.flush();
+    if (hw.total_bytes == 0) return error.DownloadFailed;
 
-    const payload = body.written();
-    if (payload.len == 0) return error.DownloadFailed;
+    part_file.close(io);
+    file_open = false;
+
+    try std.Io.Dir.cwd().rename(part_path, std.Io.Dir.cwd(), out_path, io);
 
     var digest: [32]u8 = undefined;
-    std.crypto.hash.sha2.Sha256.hash(payload, &digest, .{});
+    hw.hasher.final(&digest);
     const sha_hex = std.fmt.bytesToHex(digest, .lower);
-
-    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = out_path, .data = payload });
-    return .{ .path = out_path, .sha256 = sha_hex, .bytes = payload.len };
+    return .{ .path = out_path, .sha256 = sha_hex, .bytes = hw.total_bytes };
 }
 
 test "resolveModelUrl resolves built-in Whisper presets" {
