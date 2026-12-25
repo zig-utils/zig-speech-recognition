@@ -1,0 +1,803 @@
+//! `asr` CLI powered by Pantry `zig-cli`, `zig-http`, `zig-mime`, `zig-audio`, and `zig-regex`:
+//! - `asr transcribe <audio> -m <model> [...]`
+//! - `asr translate  <audio> -m <model> [...]`
+//! - `asr detect     <audio> -m <model>`
+//! - `asr stream     -m <model> [--rate 16000 --step-ms 1000]`  (reads raw s16le PCM from stdin)
+//! - `asr serve      -m <model> [--host 127.0.0.1 --port 8080]` (OpenAI HTTP/SSE server)
+//! - `asr train      -m <model> --manifest <tsv> -o <lora.safetensors>`
+//! - `asr eval       --ref <text_or_file> --hyp <text_or_file>` (or `--manifest` + `-m <model>`)
+//! - `asr models     [list | get <preset> -o <dir> | info <file> | quantize <in> <out> --type q8_0]`
+//! - `asr version`
+const std = @import("std");
+const cli = @import("cli");
+const speech = @import("speech");
+const server_mod = @import("server.zig");
+
+const AppContext = struct {
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    stdout: *std.Io.Writer,
+    stderr: *std.Io.Writer,
+};
+
+fn getApp(ctx: *cli.BaseCommand.ParseContext) *AppContext {
+    return @ptrCast(@alignCast(ctx.user_data.?));
+}
+
+fn parseRedactList(a: std.mem.Allocator, spec: ?[]const u8) ![]speech.decode.redact.RedactCategory {
+    var out: std.ArrayList(speech.decode.redact.RedactCategory) = .empty;
+    errdefer out.deinit(a);
+    const s = spec orelse return out.toOwnedSlice(a);
+    var it = std.mem.tokenizeAny(u8, s, ",;");
+    while (it.next()) |tok| {
+        if (speech.decode.redact.RedactCategory.fromName(std.mem.trim(u8, tok, " \t"))) |c| {
+            try out.append(a, c);
+        }
+    }
+    return out.toOwnedSlice(a);
+}
+
+fn parseHotwordList(a: std.mem.Allocator, values: []const []const u8) ![][]const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    errdefer out.deinit(a);
+    for (values) |v| {
+        var it = std.mem.tokenizeAny(u8, v, ",;\n");
+        while (it.next()) |tok| {
+            const tr = std.mem.trim(u8, tok, " \t\r");
+            if (tr.len > 0) try out.append(a, tr);
+        }
+    }
+    return out.toOwnedSlice(a);
+}
+
+fn loadModelWithOptionalLora(
+    a: std.mem.Allocator,
+    io: std.Io,
+    model_path: []const u8,
+    lora_path: ?[]const u8,
+) !speech.WhisperModel {
+    var model = try speech.model.hub.loadFromFile(a, io, model_path);
+    errdefer model.deinit(a);
+    if (lora_path) |lp| {
+        const bytes = try std.Io.Dir.cwd().readFileAlloc(io, lp, a, .limited(256 * 1024 * 1024));
+        defer a.free(bytes);
+        _ = try speech.model.safetensors.loadLoraAdapter(a, &model, bytes);
+    }
+    return model;
+}
+
+fn runTranscribeOrTranslate(ctx: *cli.BaseCommand.ParseContext, task: speech.decode.decoder.Task) !void {
+    const app = getApp(ctx);
+    const a = app.allocator;
+
+    const audio_path = ctx.getArgument(0) orelse {
+        ctx.setDiagnostic("missing required <audio> file path");
+        return error.MissingArgument;
+    };
+    const model_path = ctx.getOption("model") orelse {
+        ctx.setDiagnostic("missing required --model / -m <path>");
+        return error.MissingOption;
+    };
+
+    const fmt_str = ctx.getOption("format") orelse if (ctx.wantsJson()) "verbose_json" else "txt";
+    const out_fmt = speech.OutputFormat.fromName(fmt_str) orelse {
+        ctx.setDiagnostic("unsupported --format (use txt, json, verbose_json, srt, vtt, tsv, lrc, or ass)");
+        return error.InvalidFormat;
+    };
+
+    var model = try loadModelWithOptionalLora(a, app.io, model_path, ctx.getOption("lora"));
+    defer model.deinit(a);
+
+    var draft_opt: ?speech.WhisperModel = null;
+    defer if (draft_opt) |*dm| dm.deinit(a);
+    if (ctx.getOption("draft-model")) |dp| {
+        draft_opt = try speech.model.hub.loadFromFile(a, app.io, dp);
+    }
+
+    var silero_opt: ?speech.audio.silero_vad.SileroVad = null;
+    defer if (silero_opt) |*sv| sv.deinit(a);
+    if (ctx.getOption("silero-vad")) |sp| {
+        const bytes = try std.Io.Dir.cwd().readFileAlloc(app.io, sp, a, .limited(32 * 1024 * 1024));
+        defer a.free(bytes);
+        silero_opt = try speech.audio.silero_vad.SileroVad.loadFromSafetensors(a, bytes);
+    }
+
+    const mono = try speech.audio.ingest.loadMono16kFromFile(a, app.io, audio_path, .{});
+    defer mono.deinit(a);
+
+    const hotwords = try parseHotwordList(a, ctx.getOptionValues("hotword"));
+    defer a.free(hotwords);
+    const redact_cats = try parseRedactList(a, ctx.getOption("redact"));
+    defer a.free(redact_cats);
+
+    const threads: usize = if (ctx.getOption("threads")) |ts|
+        std.fmt.parseInt(usize, ts, 10) catch 4
+    else
+        4;
+    const beam_size: usize = if (ctx.getOption("beam-size")) |bs|
+        std.fmt.parseInt(usize, bs, 10) catch 1
+    else
+        1;
+    const temperature: f32 = if (ctx.getOption("temperature")) |ts|
+        std.fmt.parseFloat(f32, ts) catch 0.0
+    else
+        0.0;
+
+    const opts = speech.TranscribeOptions{
+        .task = task,
+        .language = ctx.getOption("language"),
+        .prompt = ctx.getOption("prompt"),
+        .hotwords = hotwords,
+        .beam_size = beam_size,
+        .temperature = temperature,
+        .use_vad = !ctx.hasOption("no-vad"),
+        .dynamic_audio_ctx = !ctx.hasOption("no-dynamic-ctx"),
+        .word_timestamps = ctx.hasOption("word-timestamps") or out_fmt == .ass,
+        .diarize = ctx.hasOption("diarize"),
+        .redact = redact_cats,
+        .silero_vad = if (silero_opt) |*sv| sv else null,
+        .draft_model = if (draft_opt) |*dm| dm else null,
+        .n_threads = threads,
+    };
+
+    const transcript = try speech.decode.Transcriber.transcribePcm16k(a, &model, mono.samples, opts);
+    defer transcript.deinit(a);
+
+    const rendered = try speech.formats.render(a, transcript, out_fmt);
+    defer a.free(rendered);
+
+    if (ctx.getOption("output")) |out_path| {
+        if (std.fs.path.dirname(out_path)) |dir| {
+            if (dir.len > 0) try std.Io.Dir.cwd().createDirPath(app.io, dir);
+        }
+        try std.Io.Dir.cwd().writeFile(app.io, .{ .sub_path = out_path, .data = rendered });
+    } else {
+        try app.stdout.writeAll(rendered);
+    }
+
+    if (ctx.hasOption("stats")) {
+        try app.stderr.print(
+            "[asr] lang={s} ({d:.1}%) dur={d}ms proc={d}ms rtf={d:.3} segments={d}\n",
+            .{
+                transcript.language,
+                transcript.language_prob * 100.0,
+                transcript.duration_ms,
+                transcript.processing_ms,
+                transcript.rtf,
+                transcript.segments.len,
+            },
+        );
+    }
+}
+
+fn actionTranscribe(ctx: *cli.BaseCommand.ParseContext) !void {
+    return runTranscribeOrTranslate(ctx, .transcribe);
+}
+
+fn actionTranslate(ctx: *cli.BaseCommand.ParseContext) !void {
+    return runTranscribeOrTranslate(ctx, .translate);
+}
+
+fn actionDetect(ctx: *cli.BaseCommand.ParseContext) !void {
+    const app = getApp(ctx);
+    const a = app.allocator;
+    const audio_path = ctx.getArgument(0) orelse {
+        ctx.setDiagnostic("missing required <audio> file path");
+        return error.MissingArgument;
+    };
+    const model_path = ctx.getOption("model") orelse {
+        ctx.setDiagnostic("missing required --model / -m <path>");
+        return error.MissingOption;
+    };
+    const threads: usize = if (ctx.getOption("threads")) |ts| std.fmt.parseInt(usize, ts, 10) catch 4 else 4;
+
+    var model = try speech.model.hub.loadFromFile(a, app.io, model_path);
+    defer model.deinit(a);
+    const mono = try speech.audio.ingest.loadMono16kFromFile(a, app.io, audio_path, .{});
+    defer mono.deinit(a);
+
+    const mel = try speech.audio.mel.computeLogMel(a, mono.samples, model.hparams.n_mels, model.mel_filters, true);
+    defer mel.deinit(a);
+    const enc = try speech.model.Engine.encodeMel(a, &model, mel.data, mel.n_frames, model.hparams.n_audio_ctx, threads);
+    defer enc.deinit(a);
+    var cross_kv = try speech.tensor.kv_cache.CrossKVCache.init(a, model.hparams.n_text_layer, enc.enc_len, model.hparams.n_text_state);
+    defer cross_kv.deinit(a);
+    speech.model.Engine.precomputeCrossKV(&model, &enc, &cross_kv, threads);
+
+    const probs = try speech.model.Engine.detectLanguage(a, &model, &cross_kv, threads);
+    defer a.free(probs);
+
+    const top_k = @min(probs.len, 5);
+    if (ctx.wantsJson()) {
+        try app.stdout.writeAll("{\"languages\":[");
+        for (probs[0..top_k], 0..) |lp, i| {
+            if (i > 0) try app.stdout.writeByte(',');
+            try app.stdout.print("{{\"code\":\"{s}\",\"probability\":{d:.4}}}", .{ lp.code, lp.prob });
+        }
+        try app.stdout.writeAll("]}\n");
+    } else {
+        for (probs[0..top_k]) |lp| {
+            try app.stdout.print("{s}\t{d:.2}%\n", .{ lp.code, lp.prob * 100.0 });
+        }
+    }
+}
+
+fn actionStream(ctx: *cli.BaseCommand.ParseContext) !void {
+    const app = getApp(ctx);
+    const a = app.allocator;
+    const model_path = ctx.getOption("model") orelse {
+        ctx.setDiagnostic("missing required --model / -m <path>");
+        return error.MissingOption;
+    };
+    const sample_rate: u32 = if (ctx.getOption("rate")) |rs| std.fmt.parseInt(u32, rs, 10) catch 16_000 else 16_000;
+    const step_ms: u32 = if (ctx.getOption("step-ms")) |ss| std.fmt.parseInt(u32, ss, 10) catch 1000 else 1000;
+    const threads: usize = if (ctx.getOption("threads")) |ts| std.fmt.parseInt(usize, ts, 10) catch 4 else 4;
+
+    var model = try loadModelWithOptionalLora(a, app.io, model_path, ctx.getOption("lora"));
+    defer model.deinit(a);
+
+    var session = speech.StreamSession.init(a, &model, .{
+        .step_ms = step_ms,
+        .decode = .{
+            .language = ctx.getOption("language"),
+            .without_timestamps = true,
+            .temperature_fallback = false,
+            .n_threads = threads,
+        },
+    });
+    defer session.deinit();
+
+    // Stream raw s16le mono PCM chunks from stdin (or an optional file path argument)
+    const stdin_file = if (ctx.getArgument(0)) |path|
+        try std.Io.Dir.cwd().openFile(app.io, path, .{})
+    else
+        std.Io.File.stdin();
+    defer if (ctx.getArgument(0) != null) stdin_file.close(app.io);
+
+    var rbuf: [16384]u8 = undefined;
+    var reader = stdin_file.reader(app.io, &rbuf);
+    var chunk_buf: [8192]u8 = undefined; // ~256ms of 16kHz s16le PCM per read
+
+    while (true) {
+        const n = reader.interface.readSliceShort(&chunk_buf) catch break;
+        if (n < 2) break;
+        const even = n & ~@as(usize, 1);
+        const mono = try speech.audio.ingest.fromRawS16Le(a, chunk_buf[0..even], sample_rate, 1, .{ .remove_dc = false });
+        defer mono.deinit(a);
+
+        const upd = try session.pushPcm(mono.samples);
+        defer upd.deinit(a);
+
+        if (upd.confirmed_text.len > 0) {
+            if (ctx.wantsJson()) {
+                var jb: std.ArrayList(u8) = .empty;
+                defer jb.deinit(a);
+                try jb.appendSlice(a, "{\"confirmed\":");
+                try speech.formats.appendJsonStr(a, &jb, upd.confirmed_text);
+                try jb.appendSlice(a, ",\"tentative\":");
+                try speech.formats.appendJsonStr(a, &jb, upd.tentative_text);
+                try jb.print(a, ",\"cursor_ms\":{d}}}\n", .{upd.audio_cursor_ms});
+                try app.stdout.writeAll(jb.items);
+            } else {
+                try app.stdout.print("{s} ", .{upd.confirmed_text});
+            }
+            try app.stdout.flush();
+        }
+    }
+
+    const final_upd = try session.flush();
+    defer final_upd.deinit(a);
+    if (final_upd.confirmed_text.len > 0) {
+        if (ctx.wantsJson()) {
+            var jb: std.ArrayList(u8) = .empty;
+            defer jb.deinit(a);
+            try jb.appendSlice(a, "{\"confirmed\":");
+            try speech.formats.appendJsonStr(a, &jb, final_upd.confirmed_text);
+            try jb.print(a, ",\"final\":true,\"cursor_ms\":{d}}}\n", .{final_upd.audio_cursor_ms});
+            try app.stdout.writeAll(jb.items);
+        } else {
+            try app.stdout.print("{s}\n", .{final_upd.confirmed_text});
+        }
+        try app.stdout.flush();
+    } else if (!ctx.wantsJson()) {
+        try app.stdout.writeByte('\n');
+    }
+}
+
+fn actionServe(ctx: *cli.BaseCommand.ParseContext) !void {
+    const app = getApp(ctx);
+    const a = app.allocator;
+    const model_path = ctx.getOption("model") orelse {
+        ctx.setDiagnostic("missing required --model / -m <path>");
+        return error.MissingOption;
+    };
+    const host_str = ctx.getOption("host") orelse "127.0.0.1";
+    const port: u16 = if (ctx.getOption("port")) |ps| std.fmt.parseInt(u16, ps, 10) catch 8080 else 8080;
+    const threads: usize = if (ctx.getOption("threads")) |ts| std.fmt.parseInt(usize, ts, 10) catch 4 else 4;
+    const http_threads: usize = if (ctx.getOption("http-threads")) |ts| std.fmt.parseInt(usize, ts, 10) catch 2 else 2;
+
+    const host_ip = server_mod.parseHostIpv4(host_str) catch {
+        ctx.setDiagnostic("invalid --host IPv4 address");
+        return error.InvalidArgument;
+    };
+
+    var model = try loadModelWithOptionalLora(a, app.io, model_path, ctx.getOption("lora"));
+    defer model.deinit(a);
+
+    var draft_opt: ?speech.WhisperModel = null;
+    defer if (draft_opt) |*dm| dm.deinit(a);
+    if (ctx.getOption("draft-model")) |dp| {
+        draft_opt = try speech.model.hub.loadFromFile(a, app.io, dp);
+    }
+
+    var silero_opt: ?speech.audio.silero_vad.SileroVad = null;
+    defer if (silero_opt) |*sv| sv.deinit(a);
+    if (ctx.getOption("silero-vad")) |sp| {
+        const bytes = try std.Io.Dir.cwd().readFileAlloc(app.io, sp, a, .limited(32 * 1024 * 1024));
+        defer a.free(bytes);
+        silero_opt = try speech.audio.silero_vad.SileroVad.loadFromSafetensors(a, bytes);
+    }
+
+    const model_name = ctx.getOption("model-name") orelse model.modelPresetName();
+    var srv = try server_mod.ServerHandle.start(
+        a,
+        &model,
+        if (draft_opt) |*dm| dm else null,
+        if (silero_opt) |*sv| sv else null,
+        .{
+            .host = host_ip,
+            .port = port,
+            .http_threads = http_threads,
+            .inference_threads = threads,
+            .model_name = model_name,
+            .api_key = ctx.getOption("api-key"),
+        },
+    );
+    defer srv.stop();
+
+    try app.stderr.print(
+        "zig-speech-recognition server listening on http://{d}.{d}.{d}.{d}:{d} (model={s})\n" ++
+            "  POST /v1/audio/transcriptions  (multipart/form-data, supports stream=true SSE)\n" ++
+            "  POST /v1/audio/translations\n" ++
+            "  GET  /v1/models\n" ++
+            "  GET  /health\n",
+        .{ host_ip[0], host_ip[1], host_ip[2], host_ip[3], srv.port(), model_name },
+    );
+    try app.stderr.flush();
+
+    // Sleep until terminated by SIGINT/SIGTERM
+    while (true) {
+        try app.io.sleep(.fromMilliseconds(1000), .awake);
+    }
+}
+
+fn actionTrain(ctx: *cli.BaseCommand.ParseContext) !void {
+    const app = getApp(ctx);
+    const a = app.allocator;
+    const model_path = ctx.getOption("model") orelse {
+        ctx.setDiagnostic("missing required --model / -m <path>");
+        return error.MissingOption;
+    };
+    const manifest_path = ctx.getOption("manifest") orelse {
+        ctx.setDiagnostic("missing required --manifest <tsv> (lines: audio_path<TAB>transcript)");
+        return error.MissingOption;
+    };
+    const out_path = ctx.getOption("output") orelse {
+        ctx.setDiagnostic("missing required --output / -o <adapter.safetensors>");
+        return error.MissingOption;
+    };
+
+    const epochs: usize = if (ctx.getOption("epochs")) |e| std.fmt.parseInt(usize, e, 10) catch 5 else 5;
+    const rank: usize = if (ctx.getOption("rank")) |r| std.fmt.parseInt(usize, r, 10) catch 8 else 8;
+    const alpha: f32 = if (ctx.getOption("alpha")) |al| std.fmt.parseFloat(f32, al) catch 16.0 else 16.0;
+    const lr: f32 = if (ctx.getOption("lr")) |l| std.fmt.parseFloat(f32, l) catch 1e-3 else 1e-3;
+    const threads: usize = if (ctx.getOption("threads")) |t| std.fmt.parseInt(usize, t, 10) catch 2 else 2;
+
+    var model = try speech.model.hub.loadFromFile(a, app.io, model_path);
+    defer model.deinit(a);
+
+    const manifest_bytes = try std.Io.Dir.cwd().readFileAlloc(app.io, manifest_path, a, .limited(16 * 1024 * 1024));
+    defer a.free(manifest_bytes);
+
+    var samples: std.ArrayList(speech.train.Trainer.TrainSample) = .empty;
+    var owned_mels: std.ArrayList([]f32) = .empty;
+    var owned_toks: std.ArrayList([]u32) = .empty;
+    defer {
+        for (owned_mels.items) |m| a.free(m);
+        owned_mels.deinit(a);
+        for (owned_toks.items) |t| a.free(t);
+        owned_toks.deinit(a);
+        samples.deinit(a);
+    }
+
+    const sp = model.tokenizer.special;
+    var lines = std.mem.splitScalar(u8, manifest_bytes, '\n');
+    while (lines.next()) |raw_line| {
+        const line = std.mem.trim(u8, raw_line, " \t\r");
+        if (line.len == 0 or line[0] == '#') continue;
+        const tab = std.mem.indexOfScalar(u8, line, '\t') orelse continue;
+        const apath = std.mem.trim(u8, line[0..tab], " \t");
+        const ref_txt = std.mem.trim(u8, line[tab + 1 ..], " \t");
+        if (apath.len == 0 or ref_txt.len == 0) continue;
+
+        const mono = try speech.audio.ingest.loadMono16kFromFile(a, app.io, apath, .{});
+        defer mono.deinit(a);
+        const mel = try speech.audio.mel.computeLogMel(a, mono.samples, model.hparams.n_mels, model.mel_filters, true);
+        try owned_mels.append(a, mel.data);
+
+        const encoded = try model.tokenizer.encode(a, ref_txt);
+        defer a.free(encoded);
+
+        var toks: std.ArrayList(u32) = .empty;
+        errdefer toks.deinit(a);
+        try toks.append(a, sp.sot);
+        if (sp.is_multilingual) {
+            try toks.append(a, sp.lang_start);
+            try toks.append(a, sp.transcribe);
+        }
+        try toks.append(a, sp.no_timestamps);
+        const loss_start = toks.items.len - 1;
+        try toks.appendSlice(a, encoded);
+        try toks.append(a, sp.eot);
+        const owned_t = try toks.toOwnedSlice(a);
+        try owned_toks.append(a, owned_t);
+
+        try samples.append(a, .{
+            .mel = mel.data,
+            .n_mel_frames = mel.n_frames,
+            .tokens = owned_t,
+            .loss_start_idx = loss_start,
+        });
+    }
+
+    if (samples.items.len == 0) {
+        ctx.setDiagnostic("no valid <audio>\\t<transcript> rows found in manifest");
+        return error.InvalidArgument;
+    }
+
+    const metrics = try speech.train.Trainer.trainLora(a, &model, samples.items, .{
+        .rank = rank,
+        .alpha = alpha,
+        .learning_rate = lr,
+        .epochs = epochs,
+        .n_threads = threads,
+    });
+
+    const blob = try speech.train.Trainer.saveLoraSafetensors(a, &model, alpha);
+    defer a.free(blob);
+    if (std.fs.path.dirname(out_path)) |dir| {
+        if (dir.len > 0) try std.Io.Dir.cwd().createDirPath(app.io, dir);
+    }
+    try std.Io.Dir.cwd().writeFile(app.io, .{ .sub_path = out_path, .data = blob });
+
+    try app.stdout.print(
+        "Trained LoRA adapter (rank={d}, alpha={d:.1}, epochs={d}, samples={d}, final_loss={d:.4}) -> {s} ({d} bytes)\n",
+        .{ rank, alpha, metrics.epoch, samples.items.len, metrics.avg_loss, out_path, blob.len },
+    );
+}
+
+fn actionEval(ctx: *cli.BaseCommand.ParseContext) !void {
+    const app = getApp(ctx);
+    const a = app.allocator;
+    const ref_str = ctx.getOption("ref") orelse {
+        ctx.setDiagnostic("missing required --ref <reference text>");
+        return error.MissingOption;
+    };
+    const hyp_str = ctx.getOption("hyp") orelse {
+        ctx.setDiagnostic("missing required --hyp <hypothesis text>");
+        return error.MissingOption;
+    };
+
+    const s = try speech.eval.evaluate(a, ref_str, hyp_str);
+    if (ctx.wantsJson()) {
+        try app.stdout.print(
+            "{{\"wer\":{d:.6},\"cer\":{d:.6},\"substitutions\":{d},\"insertions\":{d},\"deletions\":{d},\"ref_words\":{d},\"exact_match\":{}}}\n",
+            .{ s.wer, s.cer, s.substitutions, s.insertions, s.deletions, s.ref_words, s.exact_match },
+        );
+    } else {
+        try app.stdout.print(
+            "WER: {d:.2}%  CER: {d:.2}%  (S={d} I={d} D={d} / N={d})\n",
+            .{ s.wer * 100.0, s.cer * 100.0, s.substitutions, s.insertions, s.deletions, s.ref_words },
+        );
+    }
+}
+
+fn actionModelsList(ctx: *cli.BaseCommand.ParseContext) !void {
+    const app = getApp(ctx);
+    if (ctx.wantsJson()) {
+        try app.stdout.writeAll("{\"presets\":[");
+        for (speech.model.hub.presets, 0..) |p, i| {
+            if (i > 0) try app.stdout.writeByte(',');
+            try app.stdout.print(
+                "{{\"alias\":\"{s}\",\"filename\":\"{s}\",\"approx_mb\":{d},\"url\":\"{s}\"}}",
+                .{ p.alias, p.filename, p.approx_mb, p.url },
+            );
+        }
+        try app.stdout.writeAll("]}\n");
+    } else {
+        for (speech.model.hub.presets) |p| {
+            try app.stdout.print("{s:<22} {d:>5} MB  {s}\n", .{ p.alias, p.approx_mb, p.description });
+        }
+    }
+}
+
+fn actionModelsGet(ctx: *cli.BaseCommand.ParseContext) !void {
+    const app = getApp(ctx);
+    const a = app.allocator;
+    const spec = ctx.getArgument(0) orelse {
+        ctx.setDiagnostic("missing model preset name or URL (run `asr models list`)");
+        return error.MissingArgument;
+    };
+    const dest_dir = ctx.getOption("output") orelse ".zsr-models";
+    const dl = try speech.model.hub.downloadModel(a, app.io, spec, dest_dir);
+    defer a.free(dl.path);
+    if (ctx.wantsJson()) {
+        try app.stdout.print(
+            "{{\"path\":\"{s}\",\"bytes\":{d},\"sha256\":\"{s}\"}}\n",
+            .{ dl.path, dl.bytes, dl.sha256 },
+        );
+    } else {
+        try app.stdout.print("Downloaded {s} ({d} bytes, sha256={s})\n", .{ dl.path, dl.bytes, dl.sha256 });
+    }
+}
+
+fn actionModelsInfo(ctx: *cli.BaseCommand.ParseContext) !void {
+    const app = getApp(ctx);
+    const a = app.allocator;
+    const path = ctx.getArgument(0) orelse {
+        ctx.setDiagnostic("missing model file path");
+        return error.MissingArgument;
+    };
+    var model = try speech.model.hub.loadFromFile(a, app.io, path);
+    defer model.deinit(a);
+    const h = model.hparams;
+    if (ctx.wantsJson()) {
+        try app.stdout.print(
+            "{{\"preset\":\"{s}\",\"n_vocab\":{d},\"n_mels\":{d},\"n_audio_ctx\":{d},\"n_audio_state\":{d},\"n_audio_head\":{d},\"n_audio_layer\":{d},\"n_text_ctx\":{d},\"n_text_state\":{d},\"n_text_head\":{d},\"n_text_layer\":{d},\"alignment_heads\":{d}}}\n",
+            .{
+                model.modelPresetName(),
+                h.n_vocab,
+                h.n_mels,
+                h.n_audio_ctx,
+                h.n_audio_state,
+                h.n_audio_head,
+                h.n_audio_layer,
+                h.n_text_ctx,
+                h.n_text_state,
+                h.n_text_head,
+                h.n_text_layer,
+                model.alignment_heads.len,
+            },
+        );
+    } else {
+        try app.stdout.print(
+            "Model: {s}\n  vocab={d} mels={d}\n  encoder: ctx={d} state={d} heads={d} layers={d}\n  decoder: ctx={d} state={d} heads={d} layers={d}\n  alignment heads: {d}\n",
+            .{
+                model.modelPresetName(),
+                h.n_vocab,
+                h.n_mels,
+                h.n_audio_ctx,
+                h.n_audio_state,
+                h.n_audio_head,
+                h.n_audio_layer,
+                h.n_text_ctx,
+                h.n_text_state,
+                h.n_text_head,
+                h.n_text_layer,
+                model.alignment_heads.len,
+            },
+        );
+    }
+}
+
+fn actionModelsQuantize(ctx: *cli.BaseCommand.ParseContext) !void {
+    const app = getApp(ctx);
+    const a = app.allocator;
+    const in_path = ctx.getArgument(0) orelse {
+        ctx.setDiagnostic("missing input model path");
+        return error.MissingArgument;
+    };
+    const out_path = ctx.getArgument(1) orelse {
+        ctx.setDiagnostic("missing output GGML path");
+        return error.MissingArgument;
+    };
+    const q_name = ctx.getOption("type") orelse "q8_0";
+    const qtype: speech.tensor.quant.QuantType = if (std.ascii.eqlIgnoreCase(q_name, "f32"))
+        .f32
+    else if (std.ascii.eqlIgnoreCase(q_name, "f16"))
+        .f16
+    else if (std.ascii.eqlIgnoreCase(q_name, "q8_0"))
+        .q8_0
+    else if (std.ascii.eqlIgnoreCase(q_name, "q4_0"))
+        .q4_0
+    else {
+        ctx.setDiagnostic("unsupported --type (use f32, f16, q8_0, or q4_0)");
+        return error.InvalidArgument;
+    };
+
+    var model = try speech.model.hub.loadFromFile(a, app.io, in_path);
+    defer model.deinit(a);
+    try speech.model.hub.saveGgmlToFile(a, app.io, out_path, &model, qtype);
+    try app.stdout.print("Quantized {s} -> {s} ({s})\n", .{ in_path, out_path, q_name });
+}
+
+fn actionVersion(ctx: *cli.BaseCommand.ParseContext) !void {
+    const app = getApp(ctx);
+    const variant = speech.cpu.detect();
+    try app.stdout.print(
+        "asr {d}.{d}.{d} (cpu={s}, accelerate={}, metal={})\n",
+        .{
+            speech.version.major,
+            speech.version.minor,
+            speech.version.patch,
+            @tagName(variant),
+            speech.use_accelerate,
+            speech.use_metal,
+        },
+    );
+}
+
+fn addCommonTranscribeOptions(cmd: *cli.BaseCommand) !void {
+    _ = try cmd.addArgument(cli.Argument.init("audio", "Audio file (WAV/FLAC/MP3/OGG/Opus/M4A/AAC/WebM/AIFF)", .string));
+    _ = try cmd.addOption(cli.Option.init("model", "model", "Whisper model path (.bin, .gguf, .safetensors)", .string).withShort('m'));
+    _ = try cmd.addOption(cli.Option.init("lora", "lora", "Optional LoRA adapter .safetensors path", .string));
+    _ = try cmd.addOption(cli.Option.init("draft-model", "draft-model", "Optional draft model for lossless speculative decoding", .string));
+    _ = try cmd.addOption(cli.Option.init("silero-vad", "silero-vad", "Optional Silero VAD v5 .safetensors weights", .string));
+    _ = try cmd.addOption(cli.Option.init("language", "language", "ISO-639-1 language code (e.g. en, es, ja) or omit for auto", .string).withShort('l'));
+    _ = try cmd.addOption(cli.Option.init("format", "format", "Output format: txt, json, verbose_json, srt, vtt, tsv, lrc, ass", .string).withShort('f'));
+    _ = try cmd.addOption(cli.Option.init("output", "output", "Write output to file instead of stdout", .string).withShort('o'));
+    _ = try cmd.addOption(cli.Option.init("prompt", "prompt", "Initial context prompt", .string));
+    _ = try cmd.addOption(cli.Option.init("hotword", "hotword", "Domain hotwords to boost (repeatable or comma-separated)", .string).withRepeatable(true));
+    _ = try cmd.addOption(cli.Option.init("redact", "redact", "PII categories to redact: email,phone,ssn,card,ip", .string));
+    _ = try cmd.addOption(cli.Option.init("beam-size", "beam-size", "Beam search width (1 = greedy)", .int));
+    _ = try cmd.addOption(cli.Option.init("temperature", "temperature", "Initial decoding temperature (default 0.0)", .float));
+    _ = try cmd.addOption(cli.Option.init("threads", "threads", "Inference worker threads (default 4)", .int).withShort('t'));
+    _ = try cmd.addOption(cli.Option.init("word-timestamps", "word-timestamps", "Enable cross-attention DTW word-level timestamps", .bool));
+    _ = try cmd.addOption(cli.Option.init("diarize", "diarize", "Enable acoustic speaker diarization", .bool));
+    _ = try cmd.addOption(cli.Option.init("no-vad", "no-vad", "Disable VAD pause-aware chunking", .bool));
+    _ = try cmd.addOption(cli.Option.init("no-dynamic-ctx", "no-dynamic-ctx", "Disable dynamic audio_ctx padding trim", .bool));
+    _ = try cmd.addOption(cli.Option.init("stats", "stats", "Print timing and RTF telemetry to stderr", .bool));
+}
+
+fn buildRootCommand(allocator: std.mem.Allocator) !*cli.BaseCommand {
+    const root = try cli.BaseCommand.init(allocator, "asr", "Pure-Zig speech recognition engine (Whisper/Moonshine, streaming, DTW, diarization, LoRA, OpenAI SSE)");
+    _ = root.enableJson();
+
+    const transcribe = try cli.BaseCommand.init(allocator, "transcribe", "Transcribe an audio file in any format supported by zig-audio");
+    try addCommonTranscribeOptions(transcribe);
+    transcribe.action = actionTranscribe;
+    _ = try root.addCommand(transcribe);
+
+    const translate = try cli.BaseCommand.init(allocator, "translate", "Translate speech from any language into English");
+    try addCommonTranscribeOptions(translate);
+    translate.action = actionTranslate;
+    _ = try root.addCommand(translate);
+
+    const detect = try cli.BaseCommand.init(allocator, "detect", "Detect spoken language with top-5 probabilities");
+    _ = try detect.addArgument(cli.Argument.init("audio", "Audio file path", .string));
+    _ = try detect.addOption(cli.Option.init("model", "model", "Whisper model path", .string).withShort('m'));
+    _ = try detect.addOption(cli.Option.init("threads", "threads", "Worker threads", .int).withShort('t'));
+    detect.action = actionDetect;
+    _ = try root.addCommand(detect);
+
+    const stream = try cli.BaseCommand.init(allocator, "stream", "Real-time LocalAgreement-2 streaming from raw s16le PCM (stdin or file)");
+    _ = try stream.addArgument(cli.Argument.init("pcm", "Optional raw s16le PCM file (defaults to stdin)", .string).withRequired(false));
+    _ = try stream.addOption(cli.Option.init("model", "model", "Whisper model path", .string).withShort('m'));
+    _ = try stream.addOption(cli.Option.init("lora", "lora", "Optional LoRA adapter path", .string));
+    _ = try stream.addOption(cli.Option.init("language", "language", "ISO-639-1 language code", .string).withShort('l'));
+    _ = try stream.addOption(cli.Option.init("rate", "rate", "Input PCM sample rate (default 16000)", .int));
+    _ = try stream.addOption(cli.Option.init("step-ms", "step-ms", "Decode step interval in ms (default 1000)", .int));
+    _ = try stream.addOption(cli.Option.init("threads", "threads", "Worker threads", .int).withShort('t'));
+    stream.action = actionStream;
+    _ = try root.addCommand(stream);
+
+    const serve = try cli.BaseCommand.init(allocator, "serve", "Run OpenAI-compatible HTTP/1.1 + live SSE transcription server");
+    _ = try serve.addOption(cli.Option.init("model", "model", "Whisper model path", .string).withShort('m'));
+    _ = try serve.addOption(cli.Option.init("lora", "lora", "Optional LoRA adapter path", .string));
+    _ = try serve.addOption(cli.Option.init("draft-model", "draft-model", "Optional draft model for speculative decoding", .string));
+    _ = try serve.addOption(cli.Option.init("silero-vad", "silero-vad", "Optional Silero VAD v5 .safetensors weights", .string));
+    _ = try serve.addOption(cli.Option.init("host", "host", "Bind IPv4 address (default 127.0.0.1)", .string));
+    _ = try serve.addOption(cli.Option.init("port", "port", "Bind TCP port (default 8080)", .int).withShort('p'));
+    _ = try serve.addOption(cli.Option.init("threads", "threads", "Inference worker threads (default 4)", .int).withShort('t'));
+    _ = try serve.addOption(cli.Option.init("http-threads", "http-threads", "HTTP event-loop threads (default 2)", .int));
+    _ = try serve.addOption(cli.Option.init("model-name", "model-name", "Advertised model ID for /v1/models", .string));
+    _ = try serve.addOption(cli.Option.init("api-key", "api-key", "Optional Bearer API key for auth", .string));
+    serve.action = actionServe;
+    _ = try root.addCommand(serve);
+
+    const train_cmd = try cli.BaseCommand.init(allocator, "train", "Fine-tune a native LoRA adapter (.safetensors) on custom audio+transcripts");
+    _ = try train_cmd.addOption(cli.Option.init("model", "model", "Base Whisper model path", .string).withShort('m'));
+    _ = try train_cmd.addOption(cli.Option.init("manifest", "manifest", "TSV manifest (<audio_path>\\t<transcript>)", .string));
+    _ = try train_cmd.addOption(cli.Option.init("output", "output", "Output LoRA .safetensors path", .string).withShort('o'));
+    _ = try train_cmd.addOption(cli.Option.init("epochs", "epochs", "Training epochs (default 5)", .int));
+    _ = try train_cmd.addOption(cli.Option.init("rank", "rank", "LoRA rank (default 8)", .int));
+    _ = try train_cmd.addOption(cli.Option.init("alpha", "alpha", "LoRA alpha scaling (default 16.0)", .float));
+    _ = try train_cmd.addOption(cli.Option.init("lr", "lr", "AdamW learning rate (default 1e-3)", .float));
+    _ = try train_cmd.addOption(cli.Option.init("threads", "threads", "Worker threads (default 2)", .int).withShort('t'));
+    train_cmd.action = actionTrain;
+    _ = try root.addCommand(train_cmd);
+
+    const eval_cmd = try cli.BaseCommand.init(allocator, "eval", "Compute OpenAI-normalized WER and CER between reference and hypothesis");
+    _ = try eval_cmd.addOption(cli.Option.init("ref", "ref", "Reference transcript text", .string));
+    _ = try eval_cmd.addOption(cli.Option.init("hyp", "hyp", "Hypothesis transcript text", .string));
+    eval_cmd.action = actionEval;
+    _ = try root.addCommand(eval_cmd);
+
+    const models_cmd = try cli.BaseCommand.init(allocator, "models", "List, download, inspect, or quantize Whisper models");
+    const models_list = try cli.BaseCommand.init(allocator, "list", "List built-in official Whisper model presets");
+    models_list.action = actionModelsList;
+    _ = try models_cmd.addCommand(models_list);
+
+    const models_get = try cli.BaseCommand.init(allocator, "get", "Download a Whisper model preset or URL with SHA-256 verification");
+    _ = try models_get.addArgument(cli.Argument.init("model", "Preset alias (e.g. tiny.en-q8_0, large-v3-turbo-q8_0) or URL", .string));
+    _ = try models_get.addOption(cli.Option.init("output", "output", "Destination directory (default .zsr-models)", .string).withShort('o'));
+    models_get.action = actionModelsGet;
+    _ = try models_cmd.addCommand(models_get);
+
+    const models_info = try cli.BaseCommand.init(allocator, "info", "Inspect hyperparameters and alignment heads of a model file");
+    _ = try models_info.addArgument(cli.Argument.init("path", "Model file path", .string));
+    models_info.action = actionModelsInfo;
+    _ = try models_cmd.addCommand(models_info);
+
+    const models_quant = try cli.BaseCommand.init(allocator, "quantize", "Convert/quantize a model to GGML f32, f16, q8_0, or q4_0");
+    _ = try models_quant.addArgument(cli.Argument.init("input", "Input model path", .string));
+    _ = try models_quant.addArgument(cli.Argument.init("output", "Output GGML path", .string));
+    _ = try models_quant.addOption(cli.Option.init("type", "type", "Target quantization: f32, f16, q8_0, q4_0", .string));
+    models_quant.action = actionModelsQuantize;
+    _ = try models_cmd.addCommand(models_quant);
+    _ = try root.addCommand(models_cmd);
+
+    const ver_cmd = try cli.BaseCommand.init(allocator, "version", "Show version and enabled SIMD/Accelerate/Metal capabilities");
+    ver_cmd.action = actionVersion;
+    _ = try root.addCommand(ver_cmd);
+
+    return root;
+}
+
+pub fn main(init: std.process.Init) !u8 {
+    const gpa = init.gpa;
+    const raw_args = try init.minimal.args.toSlice(init.arena.allocator());
+    const args: []const []const u8 = if (raw_args.len > 1) raw_args[1..] else &.{};
+
+    var out_buf: [8192]u8 = undefined;
+    var err_buf: [4096]u8 = undefined;
+    var stdout_w = std.Io.File.stdout().writer(init.io, &out_buf);
+    var stderr_w = std.Io.File.stderr().writer(init.io, &err_buf);
+
+    var app = AppContext{
+        .allocator = gpa,
+        .io = init.io,
+        .stdout = &stdout_w.interface,
+        .stderr = &stderr_w.interface,
+    };
+
+    const root = try buildRootCommand(gpa);
+    defer {
+        root.deinit();
+        gpa.destroy(root);
+    }
+
+    var ver_buf: [32]u8 = undefined;
+    const ver_str = std.fmt.bufPrint(&ver_buf, "{d}.{d}.{d}", .{
+        speech.version.major,
+        speech.version.minor,
+        speech.version.patch,
+    }) catch "0.1.0";
+
+    return cli.run(gpa, root, args, .{
+        .stdout = &stdout_w.interface,
+        .stderr = &stderr_w.interface,
+        .version = ver_str,
+        .user_data = &app,
+    });
+}
+
+test "buildRootCommand constructs CLI tree cleanly" {
+    const a = std.testing.allocator;
+    const root = try buildRootCommand(a);
+    defer {
+        root.deinit();
+        a.destroy(root);
+    }
+    try std.testing.expect(root.subcommands.items.len >= 9);
+}

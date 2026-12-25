@@ -1,0 +1,699 @@
+//! Versioned C99 ABI (`zsr_*_v1`) with thread-local error messages, zero panics,
+//! explicit memory ownership, offline transcription, language detection, LoRA loading,
+//! and real-time LocalAgreement-2 streaming sessions for C, C++, Rust, Go, Swift, and Bun FFI.
+const std = @import("std");
+const speech = @import("speech");
+
+pub const Status = enum(c_int) {
+    ok = 0,
+    invalid_argument = 1,
+    io_error = 2,
+    invalid_audio = 3,
+    invalid_model = 4,
+    out_of_memory = 5,
+    unsupported = 6,
+};
+
+pub const TranscribeOptionsC = extern struct {
+    size: u32,
+    task: u8, // 0 = transcribe, 1 = translate
+    beam_size: u8,
+    use_vad: u8,
+    dynamic_audio_ctx: u8,
+    word_timestamps: u8,
+    diarize: u8,
+    temperature_fallback: u8,
+    _pad0: u8 = 0,
+    temperature: f32,
+    threads: u32,
+    language: ?[*:0]const u8 = null,
+    prompt: ?[*:0]const u8 = null,
+    hotwords: ?[*:0]const u8 = null,
+    redact: ?[*:0]const u8 = null,
+    draft_model: ?*const ModelHandle = null,
+    _reserved: [4]u64 = @splat(0),
+};
+
+pub const WordC = extern struct {
+    text: [*]const u8,
+    text_len: usize,
+    start_ms: u32,
+    end_ms: u32,
+    probability: f32,
+};
+
+pub const SegmentC = extern struct {
+    id: u32,
+    start_ms: u32,
+    end_ms: u32,
+    speaker: i32, // -1 if unassigned, else >= 0
+    avg_logprob: f32,
+    no_speech_prob: f32,
+    text: [*]const u8,
+    text_len: usize,
+    words: ?[*]const WordC,
+    word_count: usize,
+};
+
+pub const ResultC = extern struct {
+    text: [*]const u8,
+    text_len: usize,
+    language: [*]const u8,
+    language_len: usize,
+    json: [*]const u8,
+    json_len: usize,
+    language_prob: f32,
+    duration_ms: u32,
+    processing_ms: u32,
+    rtf: f32,
+    segments: ?[*]const SegmentC,
+    segment_count: usize,
+};
+
+pub const StreamUpdateC = extern struct {
+    confirmed_text: [*]const u8,
+    confirmed_len: usize,
+    tentative_text: [*]const u8,
+    tentative_len: usize,
+    audio_cursor_ms: u32,
+};
+
+pub const ModelHandle = struct {
+    model: speech.WhisperModel,
+};
+
+pub const StreamHandle = struct {
+    session: speech.StreamSession,
+};
+
+const OwnedResult = struct {
+    c_res: ResultC,
+    text_z: [:0]u8,
+    lang_z: [:0]u8,
+    json_z: [:0]u8,
+    segments: []SegmentC,
+    seg_strs: [][:0]u8,
+    seg_words: [][]WordC,
+    word_strs: [][:0]u8,
+};
+
+const OwnedStreamUpdate = struct {
+    c_upd: StreamUpdateC,
+    confirmed_z: [:0]u8,
+    tentative_z: [:0]u8,
+};
+
+threadlocal var last_err_buf: [256]u8 = @splat(0);
+
+fn setLastError(msg: []const u8) void {
+    const n = @min(msg.len, last_err_buf.len - 1);
+    @memcpy(last_err_buf[0..n], msg[0..n]);
+    last_err_buf[n] = 0;
+}
+
+fn clearLastError() void {
+    last_err_buf[0] = 0;
+}
+
+fn capiAllocator() std.mem.Allocator {
+    return std.heap.smp_allocator;
+}
+
+fn mapError(err: anyerror) Status {
+    setLastError(@errorName(err));
+    return switch (err) {
+        error.OutOfMemory => .out_of_memory,
+        error.InvalidAudio, error.AudioTooShort => .invalid_audio,
+        error.InvalidModel, error.InvalidGgml, error.InvalidGguf, error.InvalidSafetensors => .invalid_model,
+        error.UnsupportedFormat, error.UnsupportedQuantType => .unsupported,
+        error.InvalidArgument => .invalid_argument,
+        else => .io_error,
+    };
+}
+
+fn dupeZ(a: std.mem.Allocator, s: []const u8) ![:0]u8 {
+    const buf = try a.allocSentinel(u8, s.len, 0);
+    @memcpy(buf, s);
+    return buf;
+}
+
+export fn zsr_version_v1() u32 {
+    const v = speech.version;
+    return @intCast(v.major * 10_000 + v.minor * 100 + v.patch);
+}
+
+export fn zsr_last_error_v1() [*:0]const u8 {
+    return @ptrCast(&last_err_buf);
+}
+
+export fn zsr_default_options_v1() TranscribeOptionsC {
+    return .{
+        .size = @sizeOf(TranscribeOptionsC),
+        .task = 0,
+        .beam_size = 1,
+        .use_vad = 1,
+        .dynamic_audio_ctx = 1,
+        .word_timestamps = 0,
+        .diarize = 0,
+        .temperature_fallback = 1,
+        .temperature = 0.0,
+        .threads = 4,
+    };
+}
+
+export fn zsr_model_load_file_v1(path: ?[*]const u8, path_len: usize, out_model: ?*?*ModelHandle) Status {
+    clearLastError();
+    const out = out_model orelse return .invalid_argument;
+    const p = path orelse return .invalid_argument;
+    if (path_len == 0) return .invalid_argument;
+
+    const a = capiAllocator();
+    var threaded = std.Io.Threaded.init(a, .{});
+    defer threaded.deinit();
+
+    const m = speech.model.hub.loadFromFile(a, threaded.io(), p[0..path_len]) catch |err| return mapError(err);
+    const h = a.create(ModelHandle) catch {
+        var tmp = m;
+        tmp.deinit(a);
+        return .out_of_memory;
+    };
+    h.* = .{ .model = m };
+    out.* = h;
+    return .ok;
+}
+
+export fn zsr_model_load_bytes_v1(
+    data: ?[*]const u8,
+    data_len: usize,
+    hint: ?[*]const u8,
+    hint_len: usize,
+    out_model: ?*?*ModelHandle,
+) Status {
+    clearLastError();
+    const out = out_model orelse return .invalid_argument;
+    const d = data orelse return .invalid_argument;
+    if (data_len == 0) return .invalid_argument;
+    const hint_slice = if (hint) |hp| hp[0..hint_len] else "";
+
+    const a = capiAllocator();
+    const m = speech.model.hub.loadFromBytes(a, d[0..data_len], hint_slice) catch |err| return mapError(err);
+    const h = a.create(ModelHandle) catch {
+        var tmp = m;
+        tmp.deinit(a);
+        return .out_of_memory;
+    };
+    h.* = .{ .model = m };
+    out.* = h;
+    return .ok;
+}
+
+export fn zsr_model_new_synthetic_v1(out_model: ?*?*ModelHandle) Status {
+    clearLastError();
+    const out = out_model orelse return .invalid_argument;
+    const a = capiAllocator();
+    const m = speech.model.WhisperModel.initSynthetic(a, .{
+        .n_vocab = 64,
+        .n_audio_ctx = 64,
+        .n_audio_state = 16,
+        .n_audio_head = 2,
+        .n_audio_layer = 1,
+        .n_text_ctx = 32,
+        .n_text_state = 16,
+        .n_text_head = 2,
+        .n_text_layer = 1,
+        .n_mels = 80,
+    }) catch |err| return mapError(err);
+    const h = a.create(ModelHandle) catch {
+        var tmp = m;
+        tmp.deinit(a);
+        return .out_of_memory;
+    };
+    h.* = .{ .model = m };
+    out.* = h;
+    return .ok;
+}
+
+export fn zsr_model_attach_lora_file_v1(model: ?*ModelHandle, path: ?[*]const u8, path_len: usize, out_attached: ?*u32) Status {
+    clearLastError();
+    const h = model orelse return .invalid_argument;
+    const p = path orelse return .invalid_argument;
+    if (path_len == 0) return .invalid_argument;
+
+    const a = capiAllocator();
+    var threaded = std.Io.Threaded.init(a, .{});
+    defer threaded.deinit();
+
+    const bytes = std.Io.Dir.cwd().readFileAlloc(threaded.io(), p[0..path_len], a, .limited(256 * 1024 * 1024)) catch |err| return mapError(err);
+    defer a.free(bytes);
+
+    const n = speech.model.safetensors.loadLoraAdapter(a, &h.model, bytes) catch |err| return mapError(err);
+    if (out_attached) |ptr| ptr.* = @intCast(n);
+    return .ok;
+}
+
+export fn zsr_model_info_v1(model: ?*const ModelHandle, out_json: ?*[*]u8, out_len: ?*usize) Status {
+    clearLastError();
+    const h = model orelse return .invalid_argument;
+    const oj = out_json orelse return .invalid_argument;
+    const ol = out_len orelse return .invalid_argument;
+
+    const a = capiAllocator();
+    const hp = h.model.hparams;
+    var buf: std.ArrayList(u8) = .empty;
+    defer buf.deinit(a);
+    buf.print(
+        a,
+        "{{\"preset\":\"{s}\",\"n_vocab\":{d},\"n_mels\":{d},\"n_audio_ctx\":{d},\"n_audio_state\":{d},\"n_audio_head\":{d},\"n_audio_layer\":{d},\"n_text_ctx\":{d},\"n_text_state\":{d},\"n_text_head\":{d},\"n_text_layer\":{d}}}",
+        .{
+            h.model.modelPresetName(),
+            hp.n_vocab,
+            hp.n_mels,
+            hp.n_audio_ctx,
+            hp.n_audio_state,
+            hp.n_audio_head,
+            hp.n_audio_layer,
+            hp.n_text_ctx,
+            hp.n_text_state,
+            hp.n_text_head,
+            hp.n_text_layer,
+        },
+    ) catch return .out_of_memory;
+    const z = dupeZ(a, buf.items) catch return .out_of_memory;
+    oj.* = z.ptr;
+    ol.* = z.len;
+    return .ok;
+}
+
+export fn zsr_model_free_v1(model: ?*ModelHandle) void {
+    const h = model orelse return;
+    const a = capiAllocator();
+    h.model.deinit(a);
+    a.destroy(h);
+}
+
+fn parseCOpts(
+    a: std.mem.Allocator,
+    opts_ptr: ?*const TranscribeOptionsC,
+    hotwords_out: *std.ArrayList([]const u8),
+    redact_out: *std.ArrayList(speech.decode.redact.RedactCategory),
+) speech.TranscribeOptions {
+    var out = speech.TranscribeOptions{};
+    const c = opts_ptr orelse return out;
+    out.task = if (c.task == 1) .translate else .transcribe;
+    out.beam_size = if (c.beam_size == 0) 1 else c.beam_size;
+    out.use_vad = c.use_vad != 0;
+    out.dynamic_audio_ctx = c.dynamic_audio_ctx != 0;
+    out.word_timestamps = c.word_timestamps != 0;
+    out.diarize = c.diarize != 0;
+    out.temperature_fallback = c.temperature_fallback != 0;
+    out.temperature = c.temperature;
+    out.n_threads = if (c.threads == 0) 4 else c.threads;
+    if (c.language) |l| {
+        const s = std.mem.span(l);
+        if (s.len > 0) out.language = s;
+    }
+    if (c.prompt) |p| {
+        const s = std.mem.span(p);
+        if (s.len > 0) out.prompt = s;
+    }
+    if (c.hotwords) |hw| {
+        var it = std.mem.tokenizeAny(u8, std.mem.span(hw), ",;\n");
+        while (it.next()) |tok| {
+            const tr = std.mem.trim(u8, tok, " \t\r");
+            if (tr.len > 0) hotwords_out.append(a, tr) catch {};
+        }
+        out.hotwords = hotwords_out.items;
+    }
+    if (c.redact) |rc| {
+        var it = std.mem.tokenizeAny(u8, std.mem.span(rc), ",;");
+        while (it.next()) |tok| {
+            if (speech.decode.redact.RedactCategory.fromName(std.mem.trim(u8, tok, " \t"))) |cat| {
+                redact_out.append(a, cat) catch {};
+            }
+        }
+        out.redact = redact_out.items;
+    }
+    if (c.draft_model) |dm| out.draft_model = &dm.model;
+    return out;
+}
+
+fn buildOwnedResult(a: std.mem.Allocator, tr: speech.Transcript) !*OwnedResult {
+    const owned = try a.create(OwnedResult);
+    errdefer a.destroy(owned);
+
+    const text_z = try dupeZ(a, tr.text);
+    errdefer a.free(text_z);
+    const lang_z = try dupeZ(a, tr.language);
+    errdefer a.free(lang_z);
+    const json_raw = try speech.formats.renderVerboseJson(a, tr);
+    defer a.free(json_raw);
+    const json_z = try dupeZ(a, json_raw);
+    errdefer a.free(json_z);
+
+    const segments = try a.alloc(SegmentC, tr.segments.len);
+    errdefer a.free(segments);
+    const seg_strs = try a.alloc([:0]u8, tr.segments.len);
+    errdefer a.free(seg_strs);
+    const seg_words = try a.alloc([]WordC, tr.segments.len);
+    errdefer a.free(seg_words);
+
+    var total_words: usize = 0;
+    for (tr.segments) |s| total_words += s.words.len;
+    const word_strs = try a.alloc([:0]u8, total_words);
+    errdefer a.free(word_strs);
+
+    var wi_global: usize = 0;
+    for (tr.segments, 0..) |s, si| {
+        seg_strs[si] = try dupeZ(a, s.text);
+        if (s.words.len > 0) {
+            const w_arr = try a.alloc(WordC, s.words.len);
+            for (s.words, 0..) |w, wi| {
+                word_strs[wi_global] = try dupeZ(a, w.text);
+                w_arr[wi] = .{
+                    .text = word_strs[wi_global].ptr,
+                    .text_len = word_strs[wi_global].len,
+                    .start_ms = w.start_ms,
+                    .end_ms = w.end_ms,
+                    .probability = w.probability,
+                };
+                wi_global += 1;
+            }
+            seg_words[si] = w_arr;
+        } else {
+            seg_words[si] = &.{};
+        }
+
+        segments[si] = .{
+            .id = s.id,
+            .start_ms = s.start_ms,
+            .end_ms = s.end_ms,
+            .speaker = if (s.speaker) |sp| @intCast(sp) else -1,
+            .avg_logprob = s.avg_logprob,
+            .no_speech_prob = s.no_speech_prob,
+            .text = seg_strs[si].ptr,
+            .text_len = seg_strs[si].len,
+            .words = if (seg_words[si].len > 0) seg_words[si].ptr else null,
+            .word_count = seg_words[si].len,
+        };
+    }
+
+    owned.* = .{
+        .c_res = .{
+            .text = text_z.ptr,
+            .text_len = text_z.len,
+            .language = lang_z.ptr,
+            .language_len = lang_z.len,
+            .json = json_z.ptr,
+            .json_len = json_z.len,
+            .language_prob = tr.language_prob,
+            .duration_ms = tr.duration_ms,
+            .processing_ms = tr.processing_ms,
+            .rtf = tr.rtf,
+            .segments = if (segments.len > 0) segments.ptr else null,
+            .segment_count = segments.len,
+        },
+        .text_z = text_z,
+        .lang_z = lang_z,
+        .json_z = json_z,
+        .segments = segments,
+        .seg_strs = seg_strs,
+        .seg_words = seg_words,
+        .word_strs = word_strs,
+    };
+    return owned;
+}
+
+export fn zsr_transcribe_pcm_f32_v1(
+    model: ?*const ModelHandle,
+    samples: ?[*]const f32,
+    sample_count: usize,
+    sample_rate: u32,
+    channels: u8,
+    opts: ?*const TranscribeOptionsC,
+    out_result: ?*?*ResultC,
+) Status {
+    clearLastError();
+    const h = model orelse return .invalid_argument;
+    const s = samples orelse return .invalid_argument;
+    const out = out_result orelse return .invalid_argument;
+    if (sample_count == 0 or sample_rate == 0 or channels == 0) return .invalid_argument;
+
+    const a = capiAllocator();
+    const mono = speech.audio.ingest.fromPcmF32(a, s[0..sample_count], sample_rate, channels, .{}) catch |err| return mapError(err);
+    defer mono.deinit(a);
+
+    var hw: std.ArrayList([]const u8) = .empty;
+    defer hw.deinit(a);
+    var rc: std.ArrayList(speech.decode.redact.RedactCategory) = .empty;
+    defer rc.deinit(a);
+    const t_opts = parseCOpts(a, opts, &hw, &rc);
+
+    const tr = speech.decode.Transcriber.transcribePcm16k(a, &h.model, mono.samples, t_opts) catch |err| return mapError(err);
+    defer tr.deinit(a);
+
+    const owned = buildOwnedResult(a, tr) catch |err| return mapError(err);
+    out.* = &owned.c_res;
+    return .ok;
+}
+
+export fn zsr_transcribe_bytes_v1(
+    model: ?*const ModelHandle,
+    data: ?[*]const u8,
+    data_len: usize,
+    opts: ?*const TranscribeOptionsC,
+    out_result: ?*?*ResultC,
+) Status {
+    clearLastError();
+    const h = model orelse return .invalid_argument;
+    const d = data orelse return .invalid_argument;
+    const out = out_result orelse return .invalid_argument;
+    if (data_len == 0) return .invalid_argument;
+
+    const a = capiAllocator();
+    const mono = speech.audio.ingest.loadMono16kFromBytes(a, d[0..data_len], .{}) catch |err| return mapError(err);
+    defer mono.deinit(a);
+
+    var hw: std.ArrayList([]const u8) = .empty;
+    defer hw.deinit(a);
+    var rc: std.ArrayList(speech.decode.redact.RedactCategory) = .empty;
+    defer rc.deinit(a);
+    const t_opts = parseCOpts(a, opts, &hw, &rc);
+
+    const tr = speech.decode.Transcriber.transcribePcm16k(a, &h.model, mono.samples, t_opts) catch |err| return mapError(err);
+    defer tr.deinit(a);
+
+    const owned = buildOwnedResult(a, tr) catch |err| return mapError(err);
+    out.* = &owned.c_res;
+    return .ok;
+}
+
+export fn zsr_transcribe_file_v1(
+    model: ?*const ModelHandle,
+    path: ?[*]const u8,
+    path_len: usize,
+    opts: ?*const TranscribeOptionsC,
+    out_result: ?*?*ResultC,
+) Status {
+    clearLastError();
+    const h = model orelse return .invalid_argument;
+    const p = path orelse return .invalid_argument;
+    const out = out_result orelse return .invalid_argument;
+    if (path_len == 0) return .invalid_argument;
+
+    const a = capiAllocator();
+    var threaded = std.Io.Threaded.init(a, .{});
+    defer threaded.deinit();
+
+    const mono = speech.audio.ingest.loadMono16kFromFile(a, threaded.io(), p[0..path_len], .{}) catch |err| return mapError(err);
+    defer mono.deinit(a);
+
+    var hw: std.ArrayList([]const u8) = .empty;
+    defer hw.deinit(a);
+    var rc: std.ArrayList(speech.decode.redact.RedactCategory) = .empty;
+    defer rc.deinit(a);
+    const t_opts = parseCOpts(a, opts, &hw, &rc);
+
+    const tr = speech.decode.Transcriber.transcribePcm16k(a, &h.model, mono.samples, t_opts) catch |err| return mapError(err);
+    defer tr.deinit(a);
+
+    const owned = buildOwnedResult(a, tr) catch |err| return mapError(err);
+    out.* = &owned.c_res;
+    return .ok;
+}
+
+export fn zsr_detect_language_bytes_v1(
+    model: ?*const ModelHandle,
+    data: ?[*]const u8,
+    data_len: usize,
+    out_lang: ?*[*]u8,
+    out_lang_len: ?*usize,
+    out_prob: ?*f32,
+) Status {
+    clearLastError();
+    const h = model orelse return .invalid_argument;
+    const d = data orelse return .invalid_argument;
+    const ol = out_lang orelse return .invalid_argument;
+    const oll = out_lang_len orelse return .invalid_argument;
+    if (data_len == 0) return .invalid_argument;
+
+    const a = capiAllocator();
+    const mono = speech.audio.ingest.loadMono16kFromBytes(a, d[0..data_len], .{}) catch |err| return mapError(err);
+    defer mono.deinit(a);
+
+    const mel = speech.audio.mel.computeLogMel(a, mono.samples, h.model.hparams.n_mels, h.model.mel_filters, true) catch |err| return mapError(err);
+    defer mel.deinit(a);
+    const enc = speech.model.Engine.encodeMel(a, &h.model, mel.data, mel.n_frames, h.model.hparams.n_audio_ctx, 4) catch |err| return mapError(err);
+    defer enc.deinit(a);
+    var cross_kv = speech.tensor.kv_cache.CrossKVCache.init(a, h.model.hparams.n_text_layer, enc.enc_len, h.model.hparams.n_text_state) catch |err| return mapError(err);
+    defer cross_kv.deinit(a);
+    speech.model.Engine.precomputeCrossKV(&h.model, &enc, &cross_kv, 4);
+
+    const probs = speech.model.Engine.detectLanguage(a, &h.model, &cross_kv, 4) catch |err| return mapError(err);
+    defer a.free(probs);
+    const best_code = if (probs.len > 0) probs[0].code else "en";
+    const best_prob: f32 = if (probs.len > 0) probs[0].prob else 1.0;
+
+    const z = dupeZ(a, best_code) catch return .out_of_memory;
+    ol.* = z.ptr;
+    oll.* = z.len;
+    if (out_prob) |p| p.* = best_prob;
+    return .ok;
+}
+
+export fn zsr_result_free_v1(result: ?*ResultC) void {
+    const r = result orelse return;
+    const a = capiAllocator();
+    const owned: *OwnedResult = @fieldParentPtr("c_res", r);
+    a.free(owned.text_z);
+    a.free(owned.lang_z);
+    a.free(owned.json_z);
+    for (owned.seg_strs) |s| a.free(s);
+    a.free(owned.seg_strs);
+    for (owned.seg_words) |w| if (w.len > 0) a.free(w);
+    a.free(owned.seg_words);
+    for (owned.word_strs) |ws| a.free(ws);
+    a.free(owned.word_strs);
+    a.free(owned.segments);
+    a.destroy(owned);
+}
+
+export fn zsr_stream_new_v1(model: ?*const ModelHandle, step_ms: u32, out_stream: ?*?*StreamHandle) Status {
+    clearLastError();
+    const h = model orelse return .invalid_argument;
+    const out = out_stream orelse return .invalid_argument;
+    const a = capiAllocator();
+    const sh = a.create(StreamHandle) catch return .out_of_memory;
+    sh.* = .{
+        .session = speech.StreamSession.init(a, &h.model, .{
+            .step_ms = if (step_ms == 0) 1000 else step_ms,
+        }),
+    };
+    out.* = sh;
+    return .ok;
+}
+
+fn wrapStreamUpdate(a: std.mem.Allocator, upd: speech.StreamUpdate) !*OwnedStreamUpdate {
+    const owned = try a.create(OwnedStreamUpdate);
+    errdefer a.destroy(owned);
+    const cz = try dupeZ(a, upd.confirmed_text);
+    errdefer a.free(cz);
+    const tz = try dupeZ(a, upd.tentative_text);
+    errdefer a.free(tz);
+    owned.* = .{
+        .c_upd = .{
+            .confirmed_text = cz.ptr,
+            .confirmed_len = cz.len,
+            .tentative_text = tz.ptr,
+            .tentative_len = tz.len,
+            .audio_cursor_ms = upd.audio_cursor_ms,
+        },
+        .confirmed_z = cz,
+        .tentative_z = tz,
+    };
+    return owned;
+}
+
+export fn zsr_stream_push_pcm_f32_v1(
+    stream: ?*StreamHandle,
+    samples_16k: ?[*]const f32,
+    sample_count: usize,
+    out_update: ?*?*StreamUpdateC,
+) Status {
+    clearLastError();
+    const sh = stream orelse return .invalid_argument;
+    const s = samples_16k orelse return .invalid_argument;
+    const out = out_update orelse return .invalid_argument;
+    const a = capiAllocator();
+    const upd = sh.session.pushPcm(s[0..sample_count]) catch |err| return mapError(err);
+    defer upd.deinit(a);
+    const owned = wrapStreamUpdate(a, upd) catch |err| return mapError(err);
+    out.* = &owned.c_upd;
+    return .ok;
+}
+
+export fn zsr_stream_flush_v1(stream: ?*StreamHandle, out_update: ?*?*StreamUpdateC) Status {
+    clearLastError();
+    const sh = stream orelse return .invalid_argument;
+    const out = out_update orelse return .invalid_argument;
+    const a = capiAllocator();
+    const upd = sh.session.flush() catch |err| return mapError(err);
+    defer upd.deinit(a);
+    const owned = wrapStreamUpdate(a, upd) catch |err| return mapError(err);
+    out.* = &owned.c_upd;
+    return .ok;
+}
+
+export fn zsr_stream_update_free_v1(update: ?*StreamUpdateC) void {
+    const u = update orelse return;
+    const a = capiAllocator();
+    const owned: *OwnedStreamUpdate = @fieldParentPtr("c_upd", u);
+    a.free(owned.confirmed_z);
+    a.free(owned.tentative_z);
+    a.destroy(owned);
+}
+
+export fn zsr_stream_free_v1(stream: ?*StreamHandle) void {
+    const sh = stream orelse return;
+    const a = capiAllocator();
+    sh.session.deinit();
+    a.destroy(sh);
+}
+
+export fn zsr_string_free_v1(ptr: ?[*]u8, len: usize) void {
+    const p = ptr orelse return;
+    capiAllocator().free(p[0 .. len + 1]);
+}
+
+test "C ABI version, synthetic model, transcribe PCM, and stream lifecycle" {
+    try std.testing.expectEqual(@as(u32, 100), zsr_version_v1());
+
+    var model: ?*ModelHandle = null;
+    try std.testing.expectEqual(Status.ok, zsr_model_new_synthetic_v1(&model));
+    defer zsr_model_free_v1(model);
+
+    var info_ptr: [*]u8 = undefined;
+    var info_len: usize = 0;
+    try std.testing.expectEqual(Status.ok, zsr_model_info_v1(model, &info_ptr, &info_len));
+    defer zsr_string_free_v1(info_ptr, info_len);
+    try std.testing.expect(std.mem.indexOf(u8, info_ptr[0..info_len], "\"n_mels\":80") != null);
+
+    var pcm: [4000]f32 = undefined;
+    for (&pcm, 0..) |*v, i| v.* = 0.2 * @sin(2.0 * std.math.pi * 440.0 * @as(f32, @floatFromInt(i)) / 16000.0);
+
+    var opts = zsr_default_options_v1();
+    opts.use_vad = 0;
+    opts.threads = 1;
+    var res: ?*ResultC = null;
+    try std.testing.expectEqual(Status.ok, zsr_transcribe_pcm_f32_v1(model, &pcm, pcm.len, 16000, 1, &opts, &res));
+    defer zsr_result_free_v1(res);
+    try std.testing.expect(res != null);
+    try std.testing.expect(res.?.json_len > 10);
+
+    var stream: ?*StreamHandle = null;
+    try std.testing.expectEqual(Status.ok, zsr_stream_new_v1(model, 500, &stream));
+    defer zsr_stream_free_v1(stream);
+    var upd: ?*StreamUpdateC = null;
+    try std.testing.expectEqual(Status.ok, zsr_stream_push_pcm_f32_v1(stream, &pcm, pcm.len, &upd));
+    defer zsr_stream_update_free_v1(upd);
+    try std.testing.expect(upd != null);
+}

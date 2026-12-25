@@ -1,0 +1,122 @@
+#ifndef ZIG_SPEECH_RECOGNITION_H
+#define ZIG_SPEECH_RECOGNITION_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef enum zsr_status_t {
+    ZSR_OK = 0,
+    ZSR_INVALID_ARGUMENT = 1,
+    ZSR_IO_ERROR = 2,
+    ZSR_INVALID_AUDIO = 3,
+    ZSR_INVALID_MODEL = 4,
+    ZSR_OUT_OF_MEMORY = 5,
+    ZSR_UNSUPPORTED = 6
+} zsr_status_t;
+
+typedef struct zsr_model zsr_model_t;
+typedef struct zsr_stream zsr_stream_t;
+
+typedef struct zsr_transcribe_options_v1 {
+    uint32_t size;
+    uint8_t task;                 /* 0 = transcribe, 1 = translate */
+    uint8_t beam_size;            /* 1 = greedy, >1 = beam search */
+    uint8_t use_vad;              /* 1 = pause-aware VAD chunking */
+    uint8_t dynamic_audio_ctx;    /* 1 = trim silence padding */
+    uint8_t word_timestamps;      /* 1 = cross-attention DTW word timestamps */
+    uint8_t diarize;              /* 1 = acoustic speaker diarization */
+    uint8_t temperature_fallback; /* 1 = Whisper temperature fallback */
+    uint8_t _pad0;
+    float temperature;
+    uint32_t threads;
+    const char *language;         /* NULL for auto-detect, or ISO code ("en", "es", ...) */
+    const char *prompt;           /* Optional initial prompt */
+    const char *hotwords;         /* Comma-separated hotwords to boost */
+    const char *redact;           /* Comma-separated PII categories: email,phone,ssn,card,ip */
+    const zsr_model_t *draft_model; /* Optional draft model for lossless speculative decoding */
+    uint64_t _reserved[4];
+} zsr_transcribe_options_v1;
+
+typedef struct zsr_word_v1 {
+    const char *text;
+    size_t text_len;
+    uint32_t start_ms;
+    uint32_t end_ms;
+    float probability;
+} zsr_word_v1;
+
+typedef struct zsr_segment_v1 {
+    uint32_t id;
+    uint32_t start_ms;
+    uint32_t end_ms;
+    int32_t speaker;              /* -1 if unassigned, else >= 0 */
+    float avg_logprob;
+    float no_speech_prob;
+    const char *text;
+    size_t text_len;
+    const zsr_word_v1 *words;
+    size_t word_count;
+} zsr_segment_v1;
+
+typedef struct zsr_result_v1 {
+    const char *text;
+    size_t text_len;
+    const char *language;
+    size_t language_len;
+    const char *json;
+    size_t json_len;
+    float language_prob;
+    uint32_t duration_ms;
+    uint32_t processing_ms;
+    float rtf;
+    const zsr_segment_v1 *segments;
+    size_t segment_count;
+} zsr_result_v1;
+
+typedef struct zsr_stream_update_v1 {
+    const char *confirmed_text;
+    size_t confirmed_len;
+    const char *tentative_text;
+    size_t tentative_len;
+    uint32_t audio_cursor_ms;
+} zsr_stream_update_v1;
+
+/* Version (major * 10000 + minor * 100 + patch) and thread-local error text. */
+uint32_t zsr_version_v1(void);
+const char *zsr_last_error_v1(void);
+zsr_transcribe_options_v1 zsr_default_options_v1(void);
+
+/* Model lifecycle (GGML .bin, GGUF .gguf, HuggingFace .safetensors, + LoRA adapters). */
+zsr_status_t zsr_model_load_file_v1(const char *path, size_t path_len, zsr_model_t **out_model);
+zsr_status_t zsr_model_load_bytes_v1(const uint8_t *data, size_t data_len, const char *hint, size_t hint_len, zsr_model_t **out_model);
+zsr_status_t zsr_model_new_synthetic_v1(zsr_model_t **out_model);
+zsr_status_t zsr_model_attach_lora_file_v1(zsr_model_t *model, const char *path, size_t path_len, uint32_t *out_attached);
+zsr_status_t zsr_model_info_v1(const zsr_model_t *model, char **out_json, size_t *out_len);
+void zsr_model_free_v1(zsr_model_t *model);
+
+/* Offline transcription & language detection (any format decoded by zig-audio or raw float32 PCM). */
+zsr_status_t zsr_transcribe_file_v1(const zsr_model_t *model, const char *path, size_t path_len, const zsr_transcribe_options_v1 *opts, zsr_result_v1 **out_result);
+zsr_status_t zsr_transcribe_bytes_v1(const zsr_model_t *model, const uint8_t *data, size_t data_len, const zsr_transcribe_options_v1 *opts, zsr_result_v1 **out_result);
+zsr_status_t zsr_transcribe_pcm_f32_v1(const zsr_model_t *model, const float *samples, size_t sample_count, uint32_t sample_rate, uint8_t channels, const zsr_transcribe_options_v1 *opts, zsr_result_v1 **out_result);
+zsr_status_t zsr_detect_language_bytes_v1(const zsr_model_t *model, const uint8_t *data, size_t data_len, char **out_lang, size_t *out_lang_len, float *out_prob);
+void zsr_result_free_v1(zsr_result_v1 *result);
+
+/* Real-time LocalAgreement-2 streaming sessions (16 kHz mono float32 PCM chunks). */
+zsr_status_t zsr_stream_new_v1(const zsr_model_t *model, uint32_t step_ms, zsr_stream_t **out_stream);
+zsr_status_t zsr_stream_push_pcm_f32_v1(zsr_stream_t *stream, const float *samples_16k, size_t sample_count, zsr_stream_update_v1 **out_update);
+zsr_status_t zsr_stream_flush_v1(zsr_stream_t *stream, zsr_stream_update_v1 **out_update);
+void zsr_stream_update_free_v1(zsr_stream_update_v1 *update);
+void zsr_stream_free_v1(zsr_stream_t *stream);
+
+/* Free strings returned by zsr_model_info_v1 / zsr_detect_language_bytes_v1. */
+void zsr_string_free_v1(char *ptr, size_t len);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* ZIG_SPEECH_RECOGNITION_H */

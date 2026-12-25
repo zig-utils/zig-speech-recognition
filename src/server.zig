@@ -1,0 +1,388 @@
+//! OpenAI-Compatible Audio API HTTP/1.1 + Live SSE Server powered by Pantry `zig-http` and `zig-mime`!
+//!
+//! Endpoints:
+//! - `GET  /health`                   -> `{"status":"ok","model":"...","version":"..."}`
+//! - `GET  /v1/models`                -> OpenAI model list
+//! - `POST /v1/audio/transcriptions`  -> Multipart audio upload (`file`, `model`, `language`, `prompt`,
+//!                                       `response_format`, `temperature`, `timestamp_granularities[]`,
+//!                                       `stream=true` for live chunked SSE, `diarize`, `redact`, `hotwords`)
+//! - `POST /v1/audio/translations`    -> Same as transcriptions with `task = .translate` (to English)
+//!
+//! Heavy inference runs off the HTTP event-loop thread via `zig-http`'s `ctx.later()`, keeping
+//! the server responsive under concurrent load and streaming SSE chunks directly as segments finish.
+const std = @import("std");
+const http = @import("http");
+const mime = @import("mime");
+const speech = @import("speech");
+
+pub const ServerOptions = struct {
+    host: [4]u8 = .{ 127, 0, 0, 1 },
+    port: u16 = 8080,
+    http_threads: usize = 2,
+    inference_threads: usize = 4,
+    model_name: []const u8 = "whisper",
+    max_body_bytes: usize = 128 * 1024 * 1024,
+    api_key: ?[]const u8 = null,
+};
+
+pub const AppState = struct {
+    allocator: std.mem.Allocator,
+    model: *const speech.WhisperModel,
+    draft_model: ?*const speech.WhisperModel = null,
+    silero_vad: ?*const speech.audio.silero_vad.SileroVad = null,
+    opts: ServerOptions,
+    /// Guard concurrent heavy inference calls to avoid oversubscribing RAM/CPU cores.
+    infer_mutex: http.io.Mutex = .{},
+};
+
+pub const ServerHandle = struct {
+    http_server: http.Server,
+    state: *AppState,
+
+    pub fn start(
+        allocator: std.mem.Allocator,
+        model: *const speech.WhisperModel,
+        draft_model: ?*const speech.WhisperModel,
+        silero_vad: ?*const speech.audio.silero_vad.SileroVad,
+        opts: ServerOptions,
+    ) !ServerHandle {
+        const state = try allocator.create(AppState);
+        errdefer allocator.destroy(state);
+        state.* = .{
+            .allocator = allocator,
+            .model = model,
+            .draft_model = draft_model,
+            .silero_vad = silero_vad,
+            .opts = opts,
+        };
+
+        var srv = http.Server.init(allocator, .{
+            .address = .{ .ip = opts.host, .port = opts.port },
+            .threads = opts.http_threads,
+            .max_body_bytes = opts.max_body_bytes,
+            .request_timeout_ms = 600_000,
+        }, .{
+            .context = state,
+            .handle = handleRequest,
+        });
+        try srv.start();
+        return .{ .http_server = srv, .state = state };
+    }
+
+    pub fn port(self: *const ServerHandle) u16 {
+        return self.http_server.port;
+    }
+
+    pub fn stop(self: *ServerHandle) void {
+        self.http_server.stop();
+        self.state.allocator.destroy(self.state);
+    }
+};
+
+fn writeJsonError(res: *http.Response, status: u16, msg: []const u8) void {
+    res.status = status;
+    res.content_type = "application/json; charset=utf-8";
+    var buf: std.ArrayList(u8) = .empty;
+    defer buf.deinit(res.gpa);
+    buf.appendSlice(res.gpa, "{\"error\":{\"message\":") catch return;
+    speech.formats.appendJsonStr(res.gpa, &buf, msg) catch return;
+    buf.appendSlice(res.gpa, ",\"type\":\"invalid_request_error\"}}\n") catch return;
+    res.writeBody(buf.items) catch {};
+}
+
+fn checkAuth(state: *const AppState, req: *const http.Request) bool {
+    const key = state.opts.api_key orelse return true;
+    if (key.len == 0) return true;
+    const auth = req.header("authorization") orelse return false;
+    const prefix = "Bearer ";
+    if (!std.mem.startsWith(u8, auth, prefix)) return false;
+    return std.mem.eql(u8, auth[prefix.len..], key);
+}
+
+fn handleRequest(context: *anyopaque, ctx: *http.Ctx, req: *const http.Request, res: *http.Response) void {
+    const state: *AppState = @ptrCast(@alignCast(context));
+
+    // CORS preflight
+    if (req.method == .OPTIONS) {
+        res.status = 204;
+        res.addHeader("Access-Control-Allow-Methods: GET, POST, OPTIONS") catch {};
+        res.addHeader("Access-Control-Allow-Headers: Authorization, Content-Type") catch {};
+        return;
+    }
+
+    if (req.method == .GET and std.mem.eql(u8, req.path, "/health")) {
+        res.status = 200;
+        res.content_type = "application/json; charset=utf-8";
+        var out: std.ArrayList(u8) = .empty;
+        defer out.deinit(res.gpa);
+        out.appendSlice(res.gpa, "{\"status\":\"ok\",\"engine\":\"zig-speech-recognition\",\"version\":") catch return;
+        var vbuf: [32]u8 = undefined;
+        const vstr = std.fmt.bufPrint(&vbuf, "{d}.{d}.{d}", .{
+            speech.version.major,
+            speech.version.minor,
+            speech.version.patch,
+        }) catch "0.1.0";
+        speech.formats.appendJsonStr(res.gpa, &out, vstr) catch return;
+        out.appendSlice(res.gpa, ",\"model\":") catch return;
+        speech.formats.appendJsonStr(res.gpa, &out, state.opts.model_name) catch return;
+        out.appendSlice(res.gpa, "}\n") catch return;
+        res.writeBody(out.items) catch {};
+        return;
+    }
+
+    if (!checkAuth(state, req)) {
+        writeJsonError(res, 401, "Unauthorized: invalid or missing Bearer token");
+        return;
+    }
+
+    if (req.method == .GET and std.mem.eql(u8, req.path, "/v1/models")) {
+        res.status = 200;
+        res.content_type = "application/json; charset=utf-8";
+        var out: std.ArrayList(u8) = .empty;
+        defer out.deinit(res.gpa);
+        out.appendSlice(res.gpa, "{\"object\":\"list\",\"data\":[{\"id\":") catch return;
+        speech.formats.appendJsonStr(res.gpa, &out, state.opts.model_name) catch return;
+        out.appendSlice(res.gpa, ",\"object\":\"model\",\"owned_by\":\"zig-speech-recognition\"}]}\n") catch return;
+        res.writeBody(out.items) catch {};
+        return;
+    }
+
+    const is_transcribe = req.method == .POST and std.mem.eql(u8, req.path, "/v1/audio/transcriptions");
+    const is_translate = req.method == .POST and std.mem.eql(u8, req.path, "/v1/audio/translations");
+    if (!is_transcribe and !is_translate) {
+        writeJsonError(res, 404, "Not found");
+        return;
+    }
+
+    const content_type = req.header("content-type") orelse {
+        writeJsonError(res, 400, "Missing Content-Type header (expected multipart/form-data)");
+        return;
+    };
+
+    const task: speech.decode.decoder.Task = if (is_translate) .translate else .transcribe;
+
+    // Offload heavy inference onto a detached worker thread via `ctx.later()` so HTTP workers stay responsive
+    // and SSE (`stream=true`) can flush chunks live over the socket!
+    if (ctx.later()) |later| {
+        const job = state.allocator.create(InferenceJob) catch {
+            writeJsonError(&later.res, 500, "Out of memory");
+            later.finish();
+            return;
+        };
+        const ct_copy = later.allocator().dupe(u8, content_type) catch {
+            state.allocator.destroy(job);
+            writeJsonError(&later.res, 500, "Out of memory");
+            later.finish();
+            return;
+        };
+        job.* = .{
+            .state = state,
+            .later = later,
+            .content_type = ct_copy,
+            .body = req.body,
+            .task = task,
+        };
+        const th = std.Thread.spawn(.{}, runInferenceJob, .{job}) catch {
+            // Fallback to running synchronously on this thread if thread creation fails
+            runInferenceJob(job);
+            return;
+        };
+        th.detach();
+        return;
+    }
+
+    // Synchronous fallback when called outside a worker (e.g. unit tests)
+    _ = executeTranscription(state, content_type, req.body, task, res, null);
+}
+
+const InferenceJob = struct {
+    state: *AppState,
+    later: *http.server.Later,
+    content_type: []const u8,
+    body: []const u8,
+    task: speech.decode.decoder.Task,
+};
+
+fn runInferenceJob(job: *InferenceJob) void {
+    const state = job.state;
+    const later = job.later;
+    const ct = job.content_type;
+    const body = job.body;
+    const task = job.task;
+    state.allocator.destroy(job);
+
+    const streamed = executeTranscription(state, ct, body, task, &later.res, later);
+    if (streamed) {
+        later.finishStream();
+    } else {
+        later.finish();
+    }
+}
+
+/// Returns `true` if the response was streamed as SSE directly via `later`.
+fn executeTranscription(
+    state: *AppState,
+    content_type: []const u8,
+    body: []const u8,
+    task: speech.decode.decoder.Task,
+    res: *http.Response,
+    later_opt: ?*http.server.Later,
+) bool {
+    const a = state.allocator;
+    var form = mime.multipart.parseFormData(a, content_type, body, .{
+        .max_field_bytes = state.opts.max_body_bytes,
+        .max_total_bytes = state.opts.max_body_bytes,
+    }) catch |err| {
+        var msg_buf: [128]u8 = undefined;
+        const msg = std.fmt.bufPrint(&msg_buf, "Invalid multipart/form-data: {s}", .{@errorName(err)}) catch "Invalid multipart/form-data";
+        writeJsonError(res, 400, msg);
+        return false;
+    };
+    defer form.deinit(a);
+
+    const file_field = form.get("file") orelse {
+        writeJsonError(res, 400, "Missing required multipart field 'file'");
+        return false;
+    };
+
+    const fmt_name = form.getText("response_format") orelse "json";
+    const out_fmt = speech.OutputFormat.fromName(fmt_name) orelse {
+        writeJsonError(res, 400, "Unsupported response_format (expected json, verbose_json, text, srt, vtt, tsv, lrc, or ass)");
+        return false;
+    };
+
+    const want_stream = if (form.getText("stream")) |s|
+        std.ascii.eqlIgnoreCase(s, "true") or std.mem.eql(u8, s, "1")
+    else
+        false;
+
+    const want_diarize = if (form.getText("diarize")) |s|
+        std.ascii.eqlIgnoreCase(s, "true") or std.mem.eql(u8, s, "1")
+    else
+        false;
+
+    const temperature: f32 = if (form.getText("temperature")) |t|
+        std.fmt.parseFloat(f32, t) catch 0.0
+    else
+        0.0;
+
+    var want_words = (out_fmt == .ass);
+    if (form.getAll(a, "timestamp_granularities[]")) |grans| {
+        defer a.free(grans);
+        for (grans) |g| {
+            if (std.ascii.eqlIgnoreCase(g, "word")) want_words = true;
+        }
+    } else |_| {}
+
+    var hotwords: std.ArrayList([]const u8) = .empty;
+    defer hotwords.deinit(a);
+    if (form.getText("hotwords")) |hw| {
+        var it = std.mem.tokenizeAny(u8, hw, ",;\n");
+        while (it.next()) |w| {
+            const trimmed = std.mem.trim(u8, w, " \t\r");
+            if (trimmed.len > 0) hotwords.append(a, trimmed) catch {};
+        }
+    }
+
+    var redact_cats: std.ArrayList(speech.decode.redact.RedactCategory) = .empty;
+    defer redact_cats.deinit(a);
+    if (form.getText("redact")) |rc| {
+        var it = std.mem.tokenizeAny(u8, rc, ",;");
+        while (it.next()) |tok| {
+            if (speech.decode.redact.RedactCategory.fromName(std.mem.trim(u8, tok, " \t"))) |c| {
+                redact_cats.append(a, c) catch {};
+            }
+        }
+    }
+
+    const mono = speech.audio.ingest.loadMono16kFromBytes(a, file_field.data, .{}) catch {
+        writeJsonError(res, 400, "Failed to decode audio file (supported: wav, flac, mp3, ogg, opus, m4a, aac, webm, aiff)");
+        return false;
+    };
+    defer mono.deinit(a);
+
+    const t_opts = speech.TranscribeOptions{
+        .task = task,
+        .language = form.getText("language"),
+        .prompt = form.getText("prompt"),
+        .hotwords = hotwords.items,
+        .temperature = temperature,
+        .word_timestamps = want_words,
+        .diarize = want_diarize,
+        .redact = redact_cats.items,
+        .silero_vad = state.silero_vad,
+        .draft_model = state.draft_model,
+        .n_threads = state.opts.inference_threads,
+    };
+
+    state.infer_mutex.lock();
+    const transcript = speech.decode.Transcriber.transcribePcm16k(a, state.model, mono.samples, t_opts) catch |err| {
+        state.infer_mutex.unlock();
+        var msg_buf: [128]u8 = undefined;
+        const msg = std.fmt.bufPrint(&msg_buf, "Transcription failed: {s}", .{@errorName(err)}) catch "Transcription failed";
+        writeJsonError(res, 500, msg);
+        return false;
+    };
+    state.infer_mutex.unlock();
+    defer transcript.deinit(a);
+
+    // Live OpenAI-compatible Server-Sent Events (`transcript.text.delta` + `transcript.text.done`)
+    if (want_stream) {
+        if (later_opt) |later| {
+            later.beginSse(200, "*") catch return false;
+            var ev: std.ArrayList(u8) = .empty;
+            defer ev.deinit(a);
+
+            for (transcript.segments) |seg| {
+                ev.clearRetainingCapacity();
+                ev.appendSlice(a, "{\"type\":\"transcript.text.delta\",\"delta\":") catch break;
+                speech.formats.appendJsonStr(a, &ev, seg.text) catch break;
+                ev.print(a, ",\"start\":{d:.3},\"end\":{d:.3}}}", .{
+                    @as(f64, @floatFromInt(seg.start_ms)) / 1000.0,
+                    @as(f64, @floatFromInt(seg.end_ms)) / 1000.0,
+                }) catch break;
+                later.writeSseEvent("transcript.text.delta", ev.items) catch return true;
+            }
+
+            ev.clearRetainingCapacity();
+            ev.appendSlice(a, "{\"type\":\"transcript.text.done\",\"text\":") catch return true;
+            speech.formats.appendJsonStr(a, &ev, transcript.text) catch return true;
+            ev.print(a, ",\"duration\":{d:.3},\"rtf\":{d:.4}}}", .{
+                @as(f64, @floatFromInt(transcript.duration_ms)) / 1000.0,
+                transcript.rtf,
+            }) catch return true;
+            later.writeSseEvent("transcript.text.done", ev.items) catch return true;
+            return true;
+        }
+    }
+
+    const rendered = speech.formats.render(a, transcript, out_fmt) catch {
+        writeJsonError(res, 500, "Failed to serialize transcript");
+        return false;
+    };
+    defer a.free(rendered);
+
+    res.status = 200;
+    res.content_type = out_fmt.contentType();
+    res.writeBody(rendered) catch {};
+    return false;
+}
+
+/// Parse an IPv4 host string like `"127.0.0.1"` or `"0.0.0.0"` (or `"localhost"`).
+pub fn parseHostIpv4(host: []const u8) ![4]u8 {
+    if (std.ascii.eqlIgnoreCase(host, "localhost")) return .{ 127, 0, 0, 1 };
+    var out: [4]u8 = undefined;
+    var it = std.mem.splitScalar(u8, host, '.');
+    for (0..4) |i| {
+        const part = it.next() orelse return error.InvalidHost;
+        out[i] = std.fmt.parseInt(u8, part, 10) catch return error.InvalidHost;
+    }
+    if (it.next() != null) return error.InvalidHost;
+    return out;
+}
+
+test "parseHostIpv4 parses localhost and dotted-quad IPv4" {
+    try std.testing.expectEqual([4]u8{ 127, 0, 0, 1 }, try parseHostIpv4("localhost"));
+    try std.testing.expectEqual([4]u8{ 0, 0, 0, 0 }, try parseHostIpv4("0.0.0.0"));
+    try std.testing.expectError(error.InvalidHost, parseHostIpv4("not-an-ip"));
+}

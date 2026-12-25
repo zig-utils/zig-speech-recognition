@@ -1,0 +1,34 @@
+import { describe, expect, test } from 'bun:test'
+import { SpeechModel, version } from './index.ts'
+
+describe('zig-speech-recognition Bun FFI', () => {
+  test('reports library version >= 0.1.0', () => {
+    expect(version()).toBeGreaterThanOrEqual(100)
+  })
+
+  test('loads synthetic model, transcribes PCM, and runs streaming session', () => {
+    using model = SpeechModel.synthetic()
+    const info = model.info()
+    expect(info.n_mels).toBe(80)
+    expect(info.n_audio_layer).toBe(1)
+
+    const pcm = new Float32Array(4000)
+    for (let i = 0; i < pcm.length; i++) {
+      pcm[i] = 0.2 * Math.sin((2 * Math.PI * 440 * i) / 16000)
+    }
+
+    const tr = model.transcribePcm(pcm, 16000, 1, {
+      useVad: false,
+      threads: 1,
+      wordTimestamps: true,
+    })
+    expect(tr.duration).toBeCloseTo(0.25, 2)
+    expect(Array.isArray(tr.segments)).toBe(true)
+
+    using stream = model.createStream(500)
+    const u1 = stream.pushPcm(pcm)
+    expect(u1.audioCursorMs).toBe(250)
+    const u2 = stream.flush()
+    expect(typeof u2.confirmedText).toBe('string')
+  })
+})

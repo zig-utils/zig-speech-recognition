@@ -1,0 +1,413 @@
+/**
+ * Bun FFI binding for `zig-speech-recognition` (`libzig-speech-recognition`).
+ *
+ * Looks up the local Zig build (`zig-out/lib`) first, then `prebuilt/<platform>/`,
+ * keeping Whisper models and streaming sessions resident in native memory with zero
+ * subprocess or Python overhead.
+ */
+import { existsSync } from 'node:fs'
+import { arch, platform } from 'node:os'
+import { join } from 'node:path'
+import { CString, dlopen, FFIType, ptr, read, suffix } from 'bun:ffi'
+
+const NAME = 'zig-speech-recognition'
+const LIB_FILE = suffix === 'dll' ? `${NAME}.dll` : `lib${NAME}.${suffix}`
+const BIN_FILE = platform() === 'win32' ? 'asr.exe' : 'asr'
+
+export function platformSlug(): string | null {
+  const key = `${platform()}-${arch()}`
+  const slugs: Record<string, string> = {
+    'darwin-arm64': 'darwin-arm64',
+    'darwin-x64': 'darwin-x64',
+    'linux-arm64': 'linux-arm64',
+    'linux-x64': 'linux-x64',
+    'win32-x64': 'windows-x64',
+    'win32-arm64': 'windows-arm64',
+    'freebsd-x64': 'freebsd-x64',
+  }
+  return slugs[key] ?? null
+}
+
+export function candidatePaths(root = join(import.meta.dir, '..')): string[] {
+  const slug = platformSlug()
+  const paths = [join(root, 'zig-out', 'lib', LIB_FILE), join(root, 'zig-out', 'bin', LIB_FILE)]
+  if (slug) paths.push(join(root, 'prebuilt', slug, LIB_FILE))
+  return paths
+}
+
+/** Locate the standalone native `asr` CLI binary shipped with this package. */
+export function asrBinaryPath(root = join(import.meta.dir, '..')): string | null {
+  const slug = platformSlug()
+  const paths = [join(root, 'zig-out', 'bin', BIN_FILE)]
+  if (slug) paths.push(join(root, 'prebuilt', slug, BIN_FILE))
+  return paths.find(p => existsSync(p)) ?? null
+}
+
+const symbols = {
+  zsr_version_v1: { args: [], returns: FFIType.u32 },
+  zsr_last_error_v1: { args: [], returns: FFIType.ptr },
+  zsr_model_load_file_v1: { args: [FFIType.ptr, FFIType.u64, FFIType.ptr], returns: FFIType.i32 },
+  zsr_model_load_bytes_v1: { args: [FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.u64, FFIType.ptr], returns: FFIType.i32 },
+  zsr_model_new_synthetic_v1: { args: [FFIType.ptr], returns: FFIType.i32 },
+  zsr_model_attach_lora_file_v1: { args: [FFIType.ptr, FFIType.ptr, FFIType.u64, FFIType.ptr], returns: FFIType.i32 },
+  zsr_model_info_v1: { args: [FFIType.ptr, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
+  zsr_model_free_v1: { args: [FFIType.ptr], returns: FFIType.void },
+  zsr_transcribe_file_v1: { args: [FFIType.ptr, FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
+  zsr_transcribe_bytes_v1: { args: [FFIType.ptr, FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
+  zsr_transcribe_pcm_f32_v1: { args: [FFIType.ptr, FFIType.ptr, FFIType.u64, FFIType.u32, FFIType.u8, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
+  zsr_detect_language_bytes_v1: { args: [FFIType.ptr, FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
+  zsr_result_free_v1: { args: [FFIType.ptr], returns: FFIType.void },
+  zsr_stream_new_v1: { args: [FFIType.ptr, FFIType.u32, FFIType.ptr], returns: FFIType.i32 },
+  zsr_stream_push_pcm_f32_v1: { args: [FFIType.ptr, FFIType.ptr, FFIType.u64, FFIType.ptr], returns: FFIType.i32 },
+  zsr_stream_flush_v1: { args: [FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
+  zsr_stream_update_free_v1: { args: [FFIType.ptr], returns: FFIType.void },
+  zsr_stream_free_v1: { args: [FFIType.ptr], returns: FFIType.void },
+  zsr_string_free_v1: { args: [FFIType.ptr, FFIType.u64], returns: FFIType.void },
+} as const
+
+function load() {
+  const paths = candidatePaths()
+  const found = paths.find(p => existsSync(p))
+  if (!found) {
+    throw new Error(
+      `zig-speech-recognition: no native library for ${platform()}-${arch()}. Looked in:\n${paths.map(p => `  ${p}`).join('\n')}\nRun \`zig build lib\` or install a release with prebuilt/${platformSlug() ?? '<unsupported>'}.`,
+    )
+  }
+  return dlopen(found, symbols)
+}
+
+const lib = load()
+const encoder = new TextEncoder()
+
+export const Status = {
+  ok: 0,
+  invalidArgument: 1,
+  ioError: 2,
+  invalidAudio: 3,
+  invalidModel: 4,
+  outOfMemory: 5,
+  unsupported: 6,
+} as const
+
+export class SpeechError extends Error {
+  constructor(public readonly status: number, detail?: string) {
+    super(`zig-speech-recognition failed (status ${status})${detail ? `: ${detail}` : ''}`)
+  }
+}
+
+function lastError(): string {
+  const p = lib.symbols.zsr_last_error_v1()
+  if (!p) return ''
+  return new CString(p).toString()
+}
+
+function checkStatus(status: number): void {
+  if (status !== Status.ok) {
+    throw new SpeechError(status, lastError())
+  }
+}
+
+function takeOwnedString(outPtr: BigUint64Array, outLen: BigUint64Array): string {
+  const handle = outPtr[0]!
+  const p = Number(handle)
+  const len = Number(outLen[0]!)
+  try {
+    return p ? new CString(p as any, 0, len).toString() : ''
+  }
+  finally {
+    if (handle !== 0n) lib.symbols.zsr_string_free_v1(handle as any, len)
+  }
+}
+
+/** Library version encoded as major * 10000 + minor * 100 + patch. */
+export function version(): number {
+  return lib.symbols.zsr_version_v1()
+}
+
+export interface ModelInfo {
+  preset: string
+  n_vocab: number
+  n_mels: number
+  n_audio_ctx: number
+  n_audio_state: number
+  n_audio_head: number
+  n_audio_layer: number
+  n_text_ctx: number
+  n_text_state: number
+  n_text_head: number
+  n_text_layer: number
+}
+
+export interface TranscribeOptions {
+  task?: 'transcribe' | 'translate'
+  beamSize?: number
+  useVad?: boolean
+  dynamicAudioCtx?: boolean
+  wordTimestamps?: boolean
+  diarize?: boolean
+  temperatureFallback?: boolean
+  temperature?: number
+  threads?: number
+  language?: string
+  prompt?: string
+  hotwords?: string[]
+  redact?: string[]
+  draftModel?: SpeechModel
+}
+
+export interface WordTiming {
+  word: string
+  start: number
+  end: number
+  probability: number
+}
+
+export interface TranscriptSegment {
+  id: number
+  start: number
+  end: number
+  text: string
+  speaker?: string
+  avg_logprob: number
+  compression_ratio: number
+  no_speech_prob: number
+  words?: WordTiming[]
+}
+
+export interface Transcript {
+  task: string
+  language: string
+  language_probability: number
+  duration: number
+  processing_ms: number
+  rtf: number
+  text: string
+  segments: TranscriptSegment[]
+}
+
+export interface StreamUpdate {
+  confirmedText: string
+  tentativeText: string
+  audioCursorMs: number
+}
+
+// Layout of zsr_transcribe_options_v1 on 64-bit platforms (96 bytes):
+// 0:  u32 size (96)
+// 4:  u8 task, beam_size, use_vad, dynamic_audio_ctx, word_timestamps, diarize, temperature_fallback, _pad0
+// 12: f32 temperature
+// 16: u32 threads
+// 24: ptr language
+// 32: ptr prompt
+// 40: ptr hotwords
+// 48: ptr redact
+// 56: ptr draft_model
+// 64..96: u64 _reserved[4]
+function packOptions(opts?: TranscribeOptions): { buf: Uint8Array, refs: Uint8Array[] } {
+  const buf = new Uint8Array(96)
+  const view = new DataView(buf.buffer)
+  const refs: Uint8Array[] = []
+
+  view.setUint32(0, 96, true)
+  buf[4] = opts?.task === 'translate' ? 1 : 0
+  buf[5] = opts?.beamSize ?? 1
+  buf[6] = (opts?.useVad ?? true) ? 1 : 0
+  buf[7] = (opts?.dynamicAudioCtx ?? true) ? 1 : 0
+  buf[8] = (opts?.wordTimestamps ?? false) ? 1 : 0
+  buf[9] = (opts?.diarize ?? false) ? 1 : 0
+  buf[10] = (opts?.temperatureFallback ?? true) ? 1 : 0
+  buf[11] = 0
+  view.setFloat32(12, opts?.temperature ?? 0.0, true)
+  view.setUint32(16, opts?.threads ?? 4, true)
+
+  const setCStr = (offset: number, s?: string) => {
+    if (!s) return
+    const bytes = encoder.encode(`${s}\0`)
+    refs.push(bytes)
+    view.setBigUint64(offset, BigInt(ptr(bytes)), true)
+  }
+
+  setCStr(24, opts?.language)
+  setCStr(32, opts?.prompt)
+  if (opts?.hotwords && opts.hotwords.length > 0) setCStr(40, opts.hotwords.join(','))
+  if (opts?.redact && opts.redact.length > 0) setCStr(48, opts.redact.join(','))
+  if (opts?.draftModel) {
+    view.setBigUint64(56, opts.draftModel.rawHandle, true)
+  }
+  return { buf, refs }
+}
+
+function readResult(resPtr: bigint): Transcript {
+  try {
+    // ResultC layout:
+    // 0: text ptr, 8: text_len, 16: lang ptr, 24: lang_len, 32: json ptr, 40: json_len
+    const p = Number(resPtr) as any
+    const jsonPtr = read.ptr(p, 32)
+    const jsonLen = Number(read.u64(p, 40))
+    const rawJson = new CString(jsonPtr, 0, jsonLen).toString()
+    return JSON.parse(rawJson) as Transcript
+  }
+  finally {
+    lib.symbols.zsr_result_free_v1(Number(resPtr) as any)
+  }
+}
+
+function readStreamUpdate(updPtr: bigint): StreamUpdate {
+  try {
+    // StreamUpdateC layout:
+    // 0: confirmed ptr, 8: confirmed_len, 16: tentative ptr, 24: tentative_len, 32: audio_cursor_ms
+    const p = Number(updPtr) as any
+    const cPtr = read.ptr(p, 0)
+    const cLen = Number(read.u64(p, 8))
+    const tPtr = read.ptr(p, 16)
+    const tLen = Number(read.u64(p, 24))
+    const cursor = read.u32(p, 32)
+    return {
+      confirmedText: cLen > 0 ? new CString(cPtr, 0, cLen).toString() : '',
+      tentativeText: tLen > 0 ? new CString(tPtr, 0, tLen).toString() : '',
+      audioCursorMs: cursor,
+    }
+  }
+  finally {
+    lib.symbols.zsr_stream_update_free_v1(Number(updPtr) as any)
+  }
+}
+
+export class SpeechModel {
+  private handle: bigint
+
+  private constructor(handle: bigint) {
+    this.handle = handle
+  }
+
+  get rawHandle(): bigint {
+    if (this.handle === 0n) throw new Error('SpeechModel has already been freed')
+    return this.handle
+  }
+
+  /** Load a Whisper model from disk (`.bin` GGML, `.gguf` GGUF, or `.safetensors`). */
+  static loadFile(path: string): SpeechModel {
+    const pBytes = encoder.encode(path)
+    const out = new BigUint64Array(1)
+    checkStatus(lib.symbols.zsr_model_load_file_v1(ptr(pBytes), pBytes.byteLength, ptr(out)))
+    return new SpeechModel(out[0]!)
+  }
+
+  /** Load a Whisper model from an in-memory buffer. */
+  static loadBytes(bytes: Uint8Array, pathHint = 'model.bin'): SpeechModel {
+    const hintBytes = encoder.encode(pathHint)
+    const out = new BigUint64Array(1)
+    checkStatus(lib.symbols.zsr_model_load_bytes_v1(ptr(bytes), bytes.byteLength, ptr(hintBytes), hintBytes.byteLength, ptr(out)))
+    return new SpeechModel(out[0]!)
+  }
+
+  /** Create a tiny synthetic Whisper model for fast testing & CI without external weights. */
+  static synthetic(): SpeechModel {
+    const out = new BigUint64Array(1)
+    checkStatus(lib.symbols.zsr_model_new_synthetic_v1(ptr(out)))
+    return new SpeechModel(out[0]!)
+  }
+
+  /** Attach a trained LoRA `.safetensors` adapter onto this model; returns attached adapter count. */
+  attachLoraFile(path: string): number {
+    const pBytes = encoder.encode(path)
+    const outCount = new Uint32Array(1)
+    checkStatus(lib.symbols.zsr_model_attach_lora_file_v1(Number(this.rawHandle) as any, ptr(pBytes), pBytes.byteLength, ptr(outCount)))
+    return outCount[0]!
+  }
+
+  /** Return model hyperparameters & detected Whisper preset name. */
+  info(): ModelInfo {
+    const outPtr = new BigUint64Array(1)
+    const outLen = new BigUint64Array(1)
+    checkStatus(lib.symbols.zsr_model_info_v1(Number(this.rawHandle) as any, ptr(outPtr), ptr(outLen)))
+    return JSON.parse(takeOwnedString(outPtr, outLen)) as ModelInfo
+  }
+
+  /** Transcribe any audio file on disk (WAV, FLAC, MP3, OGG, Opus, M4A, AAC, WebM, AIFF). */
+  transcribeFile(path: string, opts?: TranscribeOptions): Transcript {
+    const pBytes = encoder.encode(path)
+    const { buf, refs } = packOptions(opts)
+    const out = new BigUint64Array(1)
+    checkStatus(lib.symbols.zsr_transcribe_file_v1(Number(this.rawHandle) as any, ptr(pBytes), pBytes.byteLength, ptr(buf), ptr(out)))
+    void refs
+    return readResult(out[0]!)
+  }
+
+  /** Transcribe any in-memory audio file bytes. */
+  transcribeBytes(bytes: Uint8Array, opts?: TranscribeOptions): Transcript {
+    const { buf, refs } = packOptions(opts)
+    const out = new BigUint64Array(1)
+    checkStatus(lib.symbols.zsr_transcribe_bytes_v1(Number(this.rawHandle) as any, ptr(bytes), bytes.byteLength, ptr(buf), ptr(out)))
+    void refs
+    return readResult(out[0]!)
+  }
+
+  /** Transcribe raw float32 PCM samples at arbitrary sample rate and channel count. */
+  transcribePcm(samples: Float32Array, sampleRate = 16000, channels = 1, opts?: TranscribeOptions): Transcript {
+    const { buf, refs } = packOptions(opts)
+    const out = new BigUint64Array(1)
+    checkStatus(lib.symbols.zsr_transcribe_pcm_f32_v1(Number(this.rawHandle) as any, ptr(samples), samples.length, sampleRate, channels, ptr(buf), ptr(out)))
+    void refs
+    return readResult(out[0]!)
+  }
+
+  /** Detect the spoken language of encoded audio bytes. */
+  detectLanguage(bytes: Uint8Array): { language: string, probability: number } {
+    const outPtr = new BigUint64Array(1)
+    const outLen = new BigUint64Array(1)
+    const outProb = new Float32Array(1)
+    checkStatus(lib.symbols.zsr_detect_language_bytes_v1(Number(this.rawHandle) as any, ptr(bytes), bytes.byteLength, ptr(outPtr), ptr(outLen), ptr(outProb)))
+    return { language: takeOwnedString(outPtr, outLen), probability: outProb[0]! }
+  }
+
+  /** Create a real-time LocalAgreement-2 streaming session backed by this model. */
+  createStream(stepMs = 1000): StreamSession {
+    const out = new BigUint64Array(1)
+    checkStatus(lib.symbols.zsr_stream_new_v1(Number(this.rawHandle) as any, stepMs, ptr(out)))
+    return new StreamSession(out[0]!)
+  }
+
+  free(): void {
+    if (this.handle !== 0n) {
+      lib.symbols.zsr_model_free_v1(Number(this.handle) as any)
+      this.handle = 0n
+    }
+  }
+
+  [Symbol.dispose](): void {
+    this.free()
+  }
+}
+
+export class StreamSession {
+  private handle: bigint
+
+  constructor(handle: bigint) {
+    this.handle = handle
+  }
+
+  pushPcm(samples16k: Float32Array): StreamUpdate {
+    if (this.handle === 0n) throw new Error('StreamSession has already been freed')
+    const out = new BigUint64Array(1)
+    checkStatus(lib.symbols.zsr_stream_push_pcm_f32_v1(Number(this.handle) as any, ptr(samples16k), samples16k.length, ptr(out)))
+    return readStreamUpdate(out[0]!)
+  }
+
+  flush(): StreamUpdate {
+    if (this.handle === 0n) throw new Error('StreamSession has already been freed')
+    const out = new BigUint64Array(1)
+    checkStatus(lib.symbols.zsr_stream_flush_v1(Number(this.handle) as any, ptr(out)))
+    return readStreamUpdate(out[0]!)
+  }
+
+  free(): void {
+    if (this.handle !== 0n) {
+      lib.symbols.zsr_stream_free_v1(Number(this.handle) as any)
+      this.handle = 0n
+    }
+  }
+
+  [Symbol.dispose](): void {
+    this.free()
+  }
+}
