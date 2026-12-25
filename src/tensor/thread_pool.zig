@@ -45,7 +45,7 @@ const Pool = struct {
     next_item: std.atomic.Value(usize) = .init(0),
 
     const WorkerSpinIters: usize = 256;
-    const MainSpinIters: usize = 2048;
+    const MainSpinIters: usize = 512;
 
     fn io() std.Io {
         return std.Io.Threaded.global_single_threaded.io();
@@ -102,12 +102,11 @@ const Pool = struct {
             const f = self.work_fn;
             const ctx = self.work_ctx;
             const total = self.total_items;
-            const max_chunk = self.chunk_size;
-            const active_total = self.active_bg + 1;
+            const chunk = self.chunk_size;
 
             if (f) |func| {
                 if (ctx) |c| {
-                    self.drainItems(func, c, total, max_chunk, active_total);
+                    self.drainItems(func, c, total, chunk);
                 }
             }
 
@@ -121,33 +120,14 @@ const Pool = struct {
         }
     }
 
-    /// Guided self-scheduling work stealer: starts with large chunks (`max_chunk`) for minimal
-    /// atomic contention and decays smoothly down to `1` item near the tail so slow E-cores on
-    /// heterogeneous CPUs (Apple Silicon M1-M4 / Intel hybrid) never stall fast P-cores!
-    inline fn drainItems(self: *Pool, func: WorkFn, ctx: *anyopaque, total: usize, max_chunk: usize, active_total: usize) void {
-        if (max_chunk <= 1) {
-            while (true) {
-                const idx = self.next_item.fetchAdd(1, .monotonic);
-                if (idx >= total) break;
-                func(ctx, idx);
-            }
-            return;
-        }
-        const denom = active_total * 3;
+    /// Single-instruction hardware atomic (`ldadd`/`lock xadd`) work stealer: zero CAS retry storms
+    /// under 8+ threads while keeping tail chunks small enough to prevent E-core stragglers!
+    inline fn drainItems(self: *Pool, func: WorkFn, ctx: *anyopaque, total: usize, chunk: usize) void {
         while (true) {
-            var cur = self.next_item.load(.monotonic);
-            while (true) {
-                if (cur >= total) return;
-                const rem = total - cur;
-                const take = @min(max_chunk, @max(@as(usize, 1), rem / denom));
-                const next = cur + take;
-                if (self.next_item.cmpxchgWeak(cur, next, .monotonic, .monotonic)) |actual| {
-                    cur = actual;
-                } else {
-                    for (cur..next) |idx| func(ctx, idx);
-                    break;
-                }
-            }
+            const start = self.next_item.fetchAdd(chunk, .monotonic);
+            if (start >= total) break;
+            const end = @min(total, start + chunk);
+            for (start..end) |idx| func(ctx, idx);
         }
     }
 };
@@ -203,7 +183,7 @@ pub fn parallelFor(
     }
 
     // Main thread immediately participates in stealing work!
-    global_pool.drainItems(func, ctx, total_items, chunk, active_bg + 1);
+    global_pool.drainItems(func, ctx, total_items, chunk);
 
     // Lock-free short spin for active workers to finish, falling back to cond_done if a worker takes longer
     if (active_bg > 0) {

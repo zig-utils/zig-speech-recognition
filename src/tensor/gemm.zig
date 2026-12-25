@@ -372,10 +372,11 @@ pub fn linearForward(
     if (eff_workers <= 1) {
         linearQuantSlice(0, n, m, w, x, x_q8_all, q_row_bytes, bias, y);
     } else {
-        // Tile N in blocks of 16 rows (aligned to 4x4 & 8-row SIMD microkernels) with low-contention chunking!
+        // Tile N in blocks of 16 rows (aligned to 4x4 & 8-row SIMD microkernels).
+        // Cap chunk size to 16 tiles (256 rows) so slow E-cores never create tail stragglers on 51k-row vocab!
         const tile_rows: usize = 16;
         const n_tiles = (n + tile_rows - 1) / tile_rows;
-        const steal_chunk = @max(@as(usize, 1), n_tiles / (eff_workers * 6));
+        const steal_chunk = @min(@as(usize, 16), @max(@as(usize, 1), n_tiles / (eff_workers * 12)));
         const Ctx = struct {
             m: usize,
             w: *const WeightMatrix,
@@ -513,7 +514,7 @@ pub fn linearForwardMulti(
             linearQuantSlice(0, t.w.rows, m, t.w, x, x_q8_all, q_row_bytes, t.bias, t.y);
         }
     } else {
-        const steal_chunk = @max(@as(usize, 1), total_tiles / (eff_workers * 6));
+        const steal_chunk = @min(@as(usize, 16), @max(@as(usize, 1), total_tiles / (eff_workers * 12)));
         const Ctx = struct {
             m: usize,
             x: []const f32,
