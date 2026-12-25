@@ -51,6 +51,11 @@ pub const Transcript = struct {
     }
 };
 
+pub const SegmentCallback = struct {
+    ctx: *anyopaque,
+    on_segment: *const fn (ctx: *anyopaque, seg: *const Segment) void,
+};
+
 pub const TranscribeOptions = struct {
     task: decoder.Task = .transcribe,
     language: ?[]const u8 = null,
@@ -60,6 +65,7 @@ pub const TranscribeOptions = struct {
     beam_size: usize = 1,
     temperature: f32 = 0.0,
     temperature_fallback: bool = true,
+    without_timestamps: bool = false,
     use_vad: bool = true,
     vad: vad_mod.VadOptions = .{},
     silero_vad: ?*const silero_mod.SileroVad = null,
@@ -71,6 +77,8 @@ pub const TranscribeOptions = struct {
     diarize_opts: diarize_mod.DiarizeOptions = .{},
     redact: []const redact_mod.RedactCategory = &.{},
     draft_model: ?*const wm_mod.WhisperModel = null,
+    /// Optional real-time callback fired as each segment finishes decoding (powers live SSE!).
+    segment_cb: ?SegmentCallback = null,
     n_threads: usize = 4,
 };
 
@@ -131,6 +139,8 @@ pub fn transcribePcm16k(
         const chunk_pcm = pcm_16k[span.start_sample..span.end_sample];
         if (chunk_pcm.len < 400) continue;
         const chunk_dur_ms: u32 = @intCast((chunk_pcm.len * 1000) / 16_000);
+        // Skip tiny trailing noise/breath bursts (< 350ms) when multiple VAD spans exist
+        if (spans.len > 1 and chunk_dur_ms < 350) continue;
 
         // Compute exact 400-pt Log-Mel spectrogram
         const mel = try mel_mod.computeLogMel(allocator, chunk_pcm, h.n_mels, model.mel_filters, true);
@@ -169,6 +179,7 @@ pub fn transcribePcm16k(
             .beam_size = opts.beam_size,
             .temperature = opts.temperature,
             .temperature_fallback = opts.temperature_fallback,
+            .without_timestamps = opts.without_timestamps,
             .prompt_tokens = if (opts.condition_on_previous_text) prev_tokens.items else &.{},
             .hotwords = if (hw_trie) |*t| t else null,
             .draft_model = opts.draft_model,
@@ -203,10 +214,10 @@ pub fn transcribePcm16k(
         const trimmed = std.mem.trim(u8, decoded.text, " \t\r\n");
         if (trimmed.len == 0) continue;
 
-        // Optional exact Cross-Attention DTW word-level timestamps!
-        var words: []align_mod.WordTiming = &.{};
+        // Optional exact Cross-Attention DTW word-level timestamps across the chunk!
+        var chunk_words: []align_mod.WordTiming = &.{};
         if (opts.word_timestamps and decoded.tokens.len > 0) {
-            words = try computeChunkWordTimings(
+            chunk_words = try computeChunkWordTimings(
                 allocator,
                 model,
                 &cross_kv,
@@ -218,29 +229,69 @@ pub fn transcribePcm16k(
                 opts.n_threads,
             );
         }
-        errdefer {
-            for (words) |w| w.deinit(allocator);
-            if (words.len > 0) allocator.free(words);
+        defer {
+            // Free any remaining words not moved into emitted sub-segments
+            for (chunk_words) |w| w.deinit(allocator);
+            if (chunk_words.len > 0) allocator.free(chunk_words);
         }
 
-        const seg_text = if (opts.redact.len > 0)
-            try redact_mod.redactText(allocator, trimmed, opts.redact)
-        else
-            try allocator.dupe(u8, trimmed);
+        // Split Whisper's emitted `<|ts_start|> ... <|ts_end|>` pairs into crisp sentence-level sub-segments!
+        const sub_ranges = try splitTimestampSubSegments(allocator, model, decoded.tokens, span.startMs(), span.endMs());
+        defer allocator.free(sub_ranges);
 
-        // Extract sub-segment timestamps from Whisper's emitted timestamp tokens if present
-        const bounds = extractChunkTimestampBounds(model, decoded.tokens, span.startMs(), span.endMs());
+        for (sub_ranges) |sr| {
+            const sub_raw = try model.tokenizer.decode(allocator, decoded.tokens[sr.tok_start..sr.tok_end]);
+            defer allocator.free(sub_raw);
+            const sub_trim = std.mem.trim(u8, sub_raw, " \t\r\n");
+            if (sub_trim.len == 0) continue;
 
-        try segments.append(allocator, .{
-            .id = @intCast(segments.items.len),
-            .start_ms = bounds.start_ms,
-            .end_ms = bounds.end_ms,
-            .text = seg_text,
-            .avg_logprob = decoded.avg_logprob,
-            .no_speech_prob = decoded.no_speech_prob,
-            .compression_ratio = decoded.compression_ratio,
-            .words = words,
-        });
+            // Suppress consecutive identical sub-segment echoes (common Whisper tail hallucination)
+            if (segments.items.len > 0 and std.mem.eql(u8, segments.items[segments.items.len - 1].text, sub_trim)) {
+                continue;
+            }
+
+            const seg_text = if (opts.redact.len > 0)
+                try redact_mod.redactText(allocator, sub_trim, opts.redact)
+            else
+                try allocator.dupe(u8, sub_trim);
+            errdefer allocator.free(seg_text);
+
+            // Slice words belonging to this sub-segment's time window
+            var seg_words: []align_mod.WordTiming = &.{};
+            if (chunk_words.len > 0) {
+                var wlist: std.ArrayList(align_mod.WordTiming) = .empty;
+                errdefer {
+                    for (wlist.items) |w| w.deinit(allocator);
+                    wlist.deinit(allocator);
+                }
+                for (chunk_words) |w| {
+                    const mid = (w.start_ms + w.end_ms) / 2;
+                    if (sub_ranges.len == 1 or (mid >= sr.start_ms and mid <= sr.end_ms + 40)) {
+                        try wlist.append(allocator, .{
+                            .text = try allocator.dupe(u8, w.text),
+                            .start_ms = w.start_ms,
+                            .end_ms = w.end_ms,
+                            .probability = w.probability,
+                        });
+                    }
+                }
+                seg_words = try wlist.toOwnedSlice(allocator);
+            }
+
+            try segments.append(allocator, .{
+                .id = @intCast(segments.items.len),
+                .start_ms = sr.start_ms,
+                .end_ms = sr.end_ms,
+                .text = seg_text,
+                .avg_logprob = decoded.avg_logprob,
+                .no_speech_prob = decoded.no_speech_prob,
+                .compression_ratio = decoded.compression_ratio,
+                .words = seg_words,
+            });
+            if (opts.segment_cb) |cb| {
+                cb.on_segment(cb.ctx, &segments.items[segments.items.len - 1]);
+            }
+        }
     }
 
     // 3. Optional Acoustic Speaker Diarization
@@ -364,20 +415,71 @@ fn computeChunkWordTimings(
     );
 }
 
-fn extractChunkTimestampBounds(model: *const wm_mod.WhisperModel, tokens: []const u32, span_start_ms: u32, span_end_ms: u32) struct { start_ms: u32, end_ms: u32 } {
+const SubSegmentRange = struct {
+    tok_start: usize,
+    tok_end: usize,
+    start_ms: u32,
+    end_ms: u32,
+};
+
+/// Split Whisper's emitted `<|ts_start|> text... <|ts_end|>` pairs into individual timed segments.
+/// Falls back to a single chunk-bounded segment when `without_timestamps` or no closing pairs exist.
+fn splitTimestampSubSegments(
+    allocator: std.mem.Allocator,
+    model: *const wm_mod.WhisperModel,
+    tokens: []const u32,
+    span_start_ms: u32,
+    span_end_ms: u32,
+) ![]SubSegmentRange {
     const sp = model.tokenizer.special;
-    var first_ts: ?u32 = null;
-    var last_ts: ?u32 = null;
-    for (tokens) |tid| {
+    var out: std.ArrayList(SubSegmentRange) = .empty;
+    errdefer out.deinit(allocator);
+
+    var seg_start_ms: u32 = span_start_ms;
+    var tok_start: usize = 0;
+    var has_text = false;
+
+    for (tokens, 0..) |tid, i| {
         if (sp.isTimestamp(tid)) {
-            const ms = sp.timestampMs(tid);
-            if (first_ts == null) first_ts = ms;
-            last_ts = ms;
+            const ts_ms = @min(span_end_ms, span_start_ms + sp.timestampMs(tid));
+            if (!has_text) {
+                seg_start_ms = ts_ms;
+                tok_start = i + 1;
+            } else {
+                const end_ms = @max(seg_start_ms, ts_ms);
+                try out.append(allocator, .{
+                    .tok_start = tok_start,
+                    .tok_end = i,
+                    .start_ms = seg_start_ms,
+                    .end_ms = end_ms,
+                });
+                seg_start_ms = end_ms;
+                tok_start = i + 1;
+                has_text = false;
+            }
+        } else if (tid < sp.eot) {
+            has_text = true;
         }
     }
-    const s = span_start_ms + (first_ts orelse 0);
-    const e = if (last_ts) |lt| @min(span_end_ms, span_start_ms + lt) else span_end_ms;
-    return .{ .start_ms = s, .end_ms = @max(s, e) };
+
+    if (has_text and tok_start < tokens.len) {
+        try out.append(allocator, .{
+            .tok_start = tok_start,
+            .tok_end = tokens.len,
+            .start_ms = seg_start_ms,
+            .end_ms = @max(seg_start_ms, span_end_ms),
+        });
+    }
+
+    if (out.items.len == 0 and tokens.len > 0) {
+        try out.append(allocator, .{
+            .tok_start = 0,
+            .tok_end = tokens.len,
+            .start_ms = span_start_ms,
+            .end_ms = span_end_ms,
+        });
+    }
+    return out.toOwnedSlice(allocator);
 }
 
 fn fixedWindowSpans(allocator: std.mem.Allocator, total_samples: usize, window_samples: usize) ![]vad_mod.SpeechSpan {

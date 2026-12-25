@@ -7,13 +7,13 @@ const std = @import("std");
 const math = std.math;
 const audio = @import("audio");
 
-pub const EMBED_DIM: usize = 42; // 20 MFCC means + 20 MFCC stds + spectral centroid mean + pitch/ZCR mean
+pub const EMBED_DIM: usize = 44; // 20 MFCC means + 20 MFCC stds + centroid + ZCR + F0 pitch mean & std
 
 pub const DiarizeOptions = struct {
     /// Fixed number of speakers (0 = automatic clustering via cosine similarity threshold).
     num_speakers: usize = 0,
     /// Cosine similarity merge threshold when `num_speakers == 0` (higher -> more speakers).
-    merge_threshold: f32 = 0.82,
+    merge_threshold: f32 = 0.86,
     max_speakers: usize = 12,
 };
 
@@ -49,6 +49,9 @@ pub fn extractSpeakerEmbedding(allocator: std.mem.Allocator, pcm_16k: []const f3
     var mfcc_sq: [n_mfcc]f64 = @splat(0.0);
     var centroid_sum: f64 = 0.0;
     var zcr_sum: f64 = 0.0;
+    var f0_sum: f64 = 0.0;
+    var f0_sq: f64 = 0.0;
+    var f0_count: usize = 0;
     var voiced_frames: usize = 0;
 
     var re: [n_fft]f32 = undefined;
@@ -83,6 +86,29 @@ pub fn extractSpeakerEmbedding(allocator: std.mem.Allocator, pcm_16k: []const f3
         if (p_total > 1e-9) centroid_sum += (weighted_f / p_total) / @as(f64, @floatFromInt(n_bins));
         zcr_sum += @as(f64, @floatFromInt(zc)) / @as(f64, @floatFromInt(n_fft));
 
+        // Autocorrelation F0 pitch estimation over human vocal range [75 Hz .. 350 Hz] (lags 46..213 at 16kHz)
+        if (energy > 1e-3) {
+            var best_corr: f64 = 0.0;
+            var best_lag: usize = 0;
+            var lag: usize = 46;
+            while (lag <= 213) : (lag += 2) {
+                var c_sum: f64 = 0.0;
+                const lim = n_fft - lag;
+                for (0..lim) |idx| c_sum += @as(f64, frame[idx]) * @as(f64, frame[idx + lag]);
+                if (c_sum > best_corr) {
+                    best_corr = c_sum;
+                    best_lag = lag;
+                }
+            }
+            if (best_lag > 0 and best_corr > 0.35 * energy) {
+                const hz = 16000.0 / @as(f64, @floatFromInt(best_lag));
+                const log_f0 = @log(hz / 150.0); // centered around 150 Hz
+                f0_sum += log_f0;
+                f0_sq += log_f0 * log_f0;
+                f0_count += 1;
+            }
+        }
+
         const bin_hz: f32 = 16000.0 / @as(f32, @floatFromInt(n_fft));
         for (0..n_mels) |m| {
             const fl = mel_centers[m];
@@ -114,16 +140,36 @@ pub fn extractSpeakerEmbedding(allocator: std.mem.Allocator, pcm_16k: []const f3
 
     if (voiced_frames == 0) return out;
     const inv_n: f64 = 1.0 / @as(f64, @floatFromInt(voiced_frames));
-    for (0..n_mfcc) |c| {
+    // Skip MFCC c0 (overall loudness, which dominates L2 norm across studio recordings)
+    // and emphasize vocal-tract timbre (c1..c19) + spectral centroid + F0 fundamental pitch!
+    out[0] = 0.0;
+    out[n_mfcc] = 0.0;
+    for (1..n_mfcc) |c| {
         const mean = mfcc_sum[c] * inv_n;
         const std_dev = @sqrt(@max(0.0, mfcc_sq[c] * inv_n - mean * mean));
         out[c] = @floatCast(mean);
         out[n_mfcc + c] = @floatCast(std_dev);
     }
-    out[40] = @floatCast(centroid_sum * inv_n * 10.0);
-    out[41] = @floatCast(zcr_sum * inv_n * 10.0);
+    // L2-normalize MFCC timbre block (c1..c19 mean+std) first so F0 pitch & spectral centroid
+    // contribute on a balanced, channel-invariant scale!
+    var mfcc_norm_sq: f64 = 0.0;
+    for (0..40) |i| mfcc_norm_sq += @as(f64, out[i]) * @as(f64, out[i]);
+    if (mfcc_norm_sq > 1e-12) {
+        const inv_m: f32 = @floatCast(1.0 / @sqrt(mfcc_norm_sq));
+        for (0..40) |i| out[i] *= inv_m;
+    }
 
-    // L2 normalize
+    out[40] = @floatCast((centroid_sum * inv_n - 0.15) * 3.0);
+    out[41] = @floatCast((zcr_sum * inv_n - 0.10) * 2.0);
+    if (f0_count > 0) {
+        const inv_f0: f64 = 1.0 / @as(f64, @floatFromInt(f0_count));
+        const f0_mean = f0_sum * inv_f0;
+        const f0_std = @sqrt(@max(0.0, f0_sq * inv_f0 - f0_mean * f0_mean));
+        out[42] = @floatCast(f0_mean * 2.5);
+        out[43] = @floatCast(f0_std * 0.8);
+    }
+
+    // Final L2 normalize
     var norm_sq: f64 = 0.0;
     for (out) |v| norm_sq += @as(f64, v) * @as(f64, v);
     if (norm_sq > 1e-12) {

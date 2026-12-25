@@ -173,6 +173,29 @@ fn formatTimestamp(buf: []u8, ms: u32, sep: u8) []const u8 {
     return std.fmt.bufPrint(buf, "{d:0>2}:{d:0>2}:{d:0>2}{c}{d:0>3}", .{ h, m, s, sep, rem }) catch "00:00:00,000";
 }
 
+fn appendWrappedCaption(a: std.mem.Allocator, out: *std.ArrayList(u8), text: []const u8, max_cols: usize) !void {
+    if (text.len <= max_cols or max_cols == 0) {
+        try out.appendSlice(a, text);
+        return;
+    }
+    var col: usize = 0;
+    var it = std.mem.tokenizeScalar(u8, text, ' ');
+    while (it.next()) |word| {
+        if (col == 0) {
+            try out.appendSlice(a, word);
+            col = word.len;
+        } else if (col + 1 + word.len <= max_cols) {
+            try out.append(a, ' ');
+            try out.appendSlice(a, word);
+            col += 1 + word.len;
+        } else {
+            try out.append(a, '\n');
+            try out.appendSlice(a, word);
+            col = word.len;
+        }
+    }
+}
+
 pub fn renderSrt(allocator: std.mem.Allocator, t: Transcript) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(allocator);
@@ -188,7 +211,7 @@ pub fn renderSrt(allocator: std.mem.Allocator, t: Transcript) ![]u8 {
         if (seg.speaker) |spk| {
             try out.print(allocator, "[SPEAKER_{d:0>2}] ", .{spk});
         }
-        try out.appendSlice(allocator, seg.text);
+        try appendWrappedCaption(allocator, &out, seg.text, 42);
         try out.appendSlice(allocator, "\n\n");
     }
     return out.toOwnedSlice(allocator);
@@ -207,9 +230,12 @@ pub fn renderVtt(allocator: std.mem.Allocator, t: Transcript) ![]u8 {
             formatTimestamp(&ebuf, seg.end_ms, '.'),
         });
         if (seg.speaker) |spk| {
-            try out.print(allocator, "<v SPEAKER_{d:0>2}>{s}</v>\n\n", .{ spk, seg.text });
+            try out.print(allocator, "<v SPEAKER_{d:0>2}>", .{spk});
+            try appendWrappedCaption(allocator, &out, seg.text, 42);
+            try out.appendSlice(allocator, "</v>\n\n");
         } else {
-            try out.print(allocator, "{s}\n\n", .{seg.text});
+            try appendWrappedCaption(allocator, &out, seg.text, 42);
+            try out.appendSlice(allocator, "\n\n");
         }
     }
     return out.toOwnedSlice(allocator);
