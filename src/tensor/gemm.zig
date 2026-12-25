@@ -169,7 +169,83 @@ fn sgemmNN(m: usize, n: usize, k: usize, alpha: f32, a: []const f32, lda: usize,
 }
 
 fn sgemmNT(m: usize, n: usize, k: usize, alpha: f32, a: []const f32, lda: usize, b: []const f32, ldb: usize, c: []f32, ldc: usize) void {
-    for (0..m) |i| {
+    sgemmNTRows(0, m, n, k, alpha, a, lda, b, ldb, c, ldc);
+}
+
+/// 4x4 register-blocked SIMD `C[row_start..row_end, 0..n] += alpha * A @ B^T`:
+/// Shares each loaded B row across 4 A rows AND each A row across 4 B rows (4x lower memory traffic!).
+fn sgemmNTRows(row_start: usize, row_end: usize, n: usize, k: usize, alpha: f32, a: []const f32, lda: usize, b: []const f32, ldb: usize, c: []f32, ldc: usize) void {
+    var i = row_start;
+    while (i + 4 <= row_end) : (i += 4) {
+        const a0 = a[(i + 0) * lda .. (i + 0) * lda + k];
+        const a1 = a[(i + 1) * lda .. (i + 1) * lda + k];
+        const a2 = a[(i + 2) * lda .. (i + 2) * lda + k];
+        const a3 = a[(i + 3) * lda .. (i + 3) * lda + k];
+        var j: usize = 0;
+        while (j + 4 <= n) : (j += 4) {
+            const b0 = b[(j + 0) * ldb .. (j + 0) * ldb + k];
+            const b1 = b[(j + 1) * ldb .. (j + 1) * ldb + k];
+            const b2 = b[(j + 2) * ldb .. (j + 2) * ldb + k];
+            const b3 = b[(j + 3) * ldb .. (j + 3) * ldb + k];
+            var v: [4][4]Vec = @splat(@splat(@as(Vec, @splat(0.0))));
+            var p: usize = 0;
+            while (p + VecLen <= k) : (p += VecLen) {
+                const av = [4]Vec{ a0[p..][0..VecLen].*, a1[p..][0..VecLen].*, a2[p..][0..VecLen].*, a3[p..][0..VecLen].* };
+                const bv = [4]Vec{ b0[p..][0..VecLen].*, b1[p..][0..VecLen].*, b2[p..][0..VecLen].*, b3[p..][0..VecLen].* };
+                inline for (0..4) |mi| {
+                    inline for (0..4) |ni| {
+                        v[mi][ni] = @mulAdd(Vec, av[mi], bv[ni], v[mi][ni]);
+                    }
+                }
+            }
+            var s: [4][4]f32 = undefined;
+            inline for (0..4) |mi| {
+                inline for (0..4) |ni| s[mi][ni] = @reduce(.Add, v[mi][ni]);
+            }
+            while (p < k) : (p += 1) {
+                const as_s = [4]f32{ a0[p], a1[p], a2[p], a3[p] };
+                const bs_s = [4]f32{ b0[p], b1[p], b2[p], b3[p] };
+                inline for (0..4) |mi| {
+                    inline for (0..4) |ni| s[mi][ni] += as_s[mi] * bs_s[ni];
+                }
+            }
+            inline for (0..4) |mi| {
+                const crow = c[(i + mi) * ldc + j ..][0..4];
+                inline for (0..4) |ni| crow[ni] += alpha * s[mi][ni];
+            }
+        }
+        while (j < n) : (j += 1) {
+            const brow = b[j * ldb .. j * ldb + k];
+            var v0: Vec = @splat(0.0);
+            var v1: Vec = @splat(0.0);
+            var v2: Vec = @splat(0.0);
+            var v3: Vec = @splat(0.0);
+            var p: usize = 0;
+            while (p + VecLen <= k) : (p += VecLen) {
+                const bv: Vec = brow[p..][0..VecLen].*;
+                v0 = @mulAdd(Vec, a0[p..][0..VecLen].*, bv, v0);
+                v1 = @mulAdd(Vec, a1[p..][0..VecLen].*, bv, v1);
+                v2 = @mulAdd(Vec, a2[p..][0..VecLen].*, bv, v2);
+                v3 = @mulAdd(Vec, a3[p..][0..VecLen].*, bv, v3);
+            }
+            var s0 = @reduce(.Add, v0);
+            var s1 = @reduce(.Add, v1);
+            var s2 = @reduce(.Add, v2);
+            var s3 = @reduce(.Add, v3);
+            while (p < k) : (p += 1) {
+                const bv = brow[p];
+                s0 += a0[p] * bv;
+                s1 += a1[p] * bv;
+                s2 += a2[p] * bv;
+                s3 += a3[p] * bv;
+            }
+            c[(i + 0) * ldc + j] += alpha * s0;
+            c[(i + 1) * ldc + j] += alpha * s1;
+            c[(i + 2) * ldc + j] += alpha * s2;
+            c[(i + 3) * ldc + j] += alpha * s3;
+        }
+    }
+    while (i < row_end) : (i += 1) {
         const arow = a[i * lda .. i * lda + k];
         var j: usize = 0;
         while (j + 4 <= n) : (j += 4) {
@@ -285,11 +361,53 @@ pub fn linearForwardEx(
         return;
     }
 
-    // Tier 2: FP32 fast path (uses Apple Accelerate AMX when enabled, else cache-blocked SIMD SGEMM)
+    // Tier 2: FP32 fast path (uses Apple Accelerate AMX when enabled, else multi-threaded 4x4 SIMD SGEMM!)
     if (full_range and w.qtype == .f32) {
         const wf = w.asF32().?;
-        sgemm(false, true, m, n, k, 1.0, x, k, wf, k, 0.0, y, n);
-        addBiasSimd(m, n, bias, y);
+        const f32_workers = @min(@max(n_threads, 1), thread_pool.MaxWorkers);
+        const use_amx = (comptime build_options.use_accelerate and builtin.os.tag == .macos) and (m * n * k >= 16_384);
+        if (!use_amx and f32_workers > 1 and m >= 8 and m * n * k >= 262_144) {
+            const tile_m: usize = 8;
+            const n_tiles = (m + tile_m - 1) / tile_m;
+            const F32Ctx = struct { m: usize, n: usize, k: usize, x: []const f32, wf: []const f32, bias: ?[]const f32, y: []f32 };
+            var fctx = F32Ctx{ .m = m, .n = n, .k = k, .x = x, .wf = wf, .bias = bias, .y = y };
+            thread_pool.parallelFor(n_tiles, 1, f32_workers, @ptrCast(&fctx), struct {
+                fn run(raw: *anyopaque, ti: usize) void {
+                    const c: *const F32Ctx = @ptrCast(@alignCast(raw));
+                    const r0 = ti * tile_m;
+                    const r1 = @min(c.m, r0 + tile_m);
+                    @memset(c.y[r0 * c.n .. r1 * c.n], 0.0);
+                    sgemmNTRows(r0, r1, c.n, c.k, 1.0, c.x, c.k, c.wf, c.k, c.y, c.n);
+                    if (c.bias) |b| addBiasSimd(r1 - r0, c.n, b, c.y[r0 * c.n .. r1 * c.n]);
+                }
+            }.run);
+        } else if (!use_amx and f32_workers > 1 and m < 8 and m * n * k >= 262_144) {
+            // M=1..7 wide-N (e.g. 51,865-row FP32 vocab head!): shard N across cores!
+            const tile_n: usize = 32;
+            const n_tiles = (n + tile_n - 1) / tile_n;
+            const steal_chunk = @min(@as(usize, 16), @max(@as(usize, 1), n_tiles / (f32_workers * 8)));
+            const F32NCtx = struct { m: usize, n: usize, k: usize, x: []const f32, wf: []const f32, bias: ?[]const f32, y: []f32 };
+            var fctx = F32NCtx{ .m = m, .n = n, .k = k, .x = x, .wf = wf, .bias = bias, .y = y };
+            thread_pool.parallelFor(n_tiles, steal_chunk, f32_workers, @ptrCast(&fctx), struct {
+                fn run(raw: *anyopaque, ti: usize) void {
+                    const c: *const F32NCtx = @ptrCast(@alignCast(raw));
+                    const j0 = ti * tile_n;
+                    const j1 = @min(c.n, j0 + tile_n);
+                    const cols = j1 - j0;
+                    for (0..c.m) |ri| @memset(c.y[ri * c.n + j0 .. ri * c.n + j1], 0.0);
+                    sgemmNTRows(0, c.m, cols, c.k, 1.0, c.x, c.k, c.wf[j0 * c.k .. j1 * c.k], c.k, c.y[j0..], c.n);
+                    if (c.bias) |b| {
+                        for (0..c.m) |ri| {
+                            const yrow = c.y[ri * c.n + j0 .. ri * c.n + j1];
+                            for (0..cols) |o| yrow[o] += b[j0 + o];
+                        }
+                    }
+                }
+            }.run);
+        } else {
+            sgemm(false, true, m, n, k, 1.0, x, k, wf, k, 0.0, y, n);
+            addBiasSimd(m, n, bias, y);
+        }
         applyLoraResidual(m, w, x, y);
         return;
     }
@@ -612,18 +730,27 @@ fn linearQuantSlice(
     // Fast 8-row GEMV specialization for M=1 autoregressive decoding & 51,865-row vocab head!
     if (m == 1) {
         var j = n_start;
-        if (w.qtype == .q8_0 and x_q8_all != null) {
+        if (x_q8_all != null and (w.qtype == .q8_0 or w.qtype == .q4_0 or w.qtype == .q5_0 or w.qtype == .q5_1)) {
             const rb = w.rowBytes();
             const xq = x_q8_all.?;
+            const V8 = @Vector(8, f32);
             while (j + 8 <= n_end) : (j += 8) {
-                const dots = quant.vecDot8Q8_0Stride(w.bytes.ptr + j * rb, rb, xq, k, j + 16 <= n_end);
+                const pref = j + 16 <= n_end;
+                const dots = switch (w.qtype) {
+                    .q8_0 => quant.vecDot8Q8_0Stride(w.bytes.ptr + j * rb, rb, xq, k, pref),
+                    .q4_0 => quant.vecDot8Q4_0Stride(w.bytes.ptr + j * rb, rb, xq, k, pref),
+                    .q5_0 => quant.vecDot8Q5_0Stride(w.bytes.ptr + j * rb, rb, xq, k, pref),
+                    .q5_1 => quant.vecDot8Q5_1Stride(w.bytes.ptr + j * rb, rb, xq, k, pref),
+                    else => unreachable,
+                };
                 if (bias) |b| {
-                    inline for (0..8) |o| y[j + o] = dots[o] + b[j + o];
+                    y[j..][0..8].* = @as(V8, dots) + @as(V8, b[j..][0..8].*);
                 } else {
-                    inline for (0..8) |o| y[j + o] = dots[o];
+                    y[j..][0..8].* = dots;
                 }
             }
         } else {
+            const V8 = @Vector(8, f32);
             while (j + 8 <= n_end) : (j += 8) {
                 const ws = [8][]const u8{
                     w.rowSlice(j + 0), w.rowSlice(j + 1), w.rowSlice(j + 2), w.rowSlice(j + 3),
@@ -631,9 +758,9 @@ fn linearQuantSlice(
                 };
                 const dots = quant.vecDot8(w.qtype, ws, x, x_q8_all);
                 if (bias) |b| {
-                    inline for (0..8) |o| y[j + o] = dots[o] + b[j + o];
+                    y[j..][0..8].* = @as(V8, dots) + @as(V8, b[j..][0..8].*);
                 } else {
-                    inline for (0..8) |o| y[j + o] = dots[o];
+                    y[j..][0..8].* = dots;
                 }
             }
         }

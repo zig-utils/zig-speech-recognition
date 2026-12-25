@@ -337,7 +337,21 @@ pub fn applyRoPE(
             }
             for (0..n_heads) |h| {
                 const base = t * d_model + h * head_dim;
-                for (0..half) |i| {
+                var i: usize = 0;
+                const V4 = @Vector(4, f32);
+                while (i + 4 <= half) : (i += 4) {
+                    const p0: V4 = x[base + 2 * i ..][0..4].*;
+                    const p1: V4 = x[base + 2 * i + 4 ..][0..4].*;
+                    const x0 = @shuffle(f32, p0, p1, [4]i32{ 0, 2, -1, -3 });
+                    const x1 = @shuffle(f32, p0, p1, [4]i32{ 1, 3, -2, -4 });
+                    const cv: V4 = cos_buf[i..][0..4].*;
+                    const sv: V4 = sin_buf[i..][0..4].*;
+                    const y0 = @mulAdd(V4, x0, cv, -(x1 * sv));
+                    const y1 = @mulAdd(V4, x0, sv, x1 * cv);
+                    x[base + 2 * i ..][0..4].* = @shuffle(f32, y0, y1, [4]i32{ 0, -1, 1, -2 });
+                    x[base + 2 * i + 4 ..][0..4].* = @shuffle(f32, y0, y1, [4]i32{ 2, -3, 3, -4 });
+                }
+                while (i < half) : (i += 1) {
                     const c = cos_buf[i];
                     const s = sin_buf[i];
                     const x0 = x[base + 2 * i];
