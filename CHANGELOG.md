@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.1.14 - 2026-12-25
+
+- feat(app): fast dynamic-ctx language detection, CLI/server --patience, --agreement-n, --silence-commit-ms, CSV & max_line_width (a0bc504)
+- feat(eval,formats,model,train): OpenAI compound English number normalizer, CSV exporter, HTML speaker filter & TXT/SRT download, zero-copy mmap safetensors & SIMD AdamW (3d8f70b)
+- perf(decode,align,stream): beam patience & vocab pruning, 13-op median7 & O(F) strided DTW, 1/2-gram loop guard, reusable stream CrossKVCache & agreement_n (1f4ea5c)
+- perf(tensor,engine,audio): zero-alloc decoder Q8 scratch, SIMD Q4_1/Q5 dequant, causal 4-row FlashAttn, hoisted RoPE & comptime Mel Hann (771b674)
+
 ## v0.1.13 - 2026-12-25
 
 - feat(app): expose --hotword-boost, --vad-min-silence-ms, --vad-speech-pad-ms, redact=all, and Moonshine rmsNormMT (cc23988)
