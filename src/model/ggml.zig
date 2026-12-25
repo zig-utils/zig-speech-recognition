@@ -5,6 +5,7 @@
 const std = @import("std");
 const quant = @import("../tensor/quant.zig");
 const tensor_mod = @import("../tensor/Tensor.zig");
+const thread_pool = @import("../tensor/thread_pool.zig");
 const wm_mod = @import("WhisperModel.zig");
 const tok_mod = @import("tokenizer.zig");
 
@@ -472,13 +473,46 @@ fn writeTensorMatrix(a: std.mem.Allocator, out: *std.ArrayList(u8), name: []cons
         return;
     }
 
+    const rb = use_q.rowBytes(w.cols);
+    switch (use_q) {
+        .f32, .f16, .q8_0, .q5_0, .q4_0 => {},
+        else => return error.UnsupportedQuantType,
+    }
+    const dst_all = try out.addManyAsSlice(a, w.rows * rb);
+
+    if (w.cols <= 8192 and w.rows >= 64) {
+        const QCtx = struct {
+            w: *const WeightMatrix,
+            use_q: quant.QuantType,
+            rb: usize,
+            dst_all: []u8,
+        };
+        var qctx = QCtx{ .w = w, .use_q = use_q, .rb = rb, .dst_all = dst_all };
+        const n_workers = @min(thread_pool.MaxWorkers, 4);
+        thread_pool.parallelFor(w.rows, 32, n_workers, @ptrCast(&qctx), struct {
+            fn run(raw: *anyopaque, r: usize) void {
+                const c: *const QCtx = @ptrCast(@alignCast(raw));
+                var row_buf: [8192]f32 = undefined;
+                const row_f32 = row_buf[0..c.w.cols];
+                const row_dst = c.dst_all[r * c.rb .. (r + 1) * c.rb];
+                quant.dequantizeRow(c.w.qtype, c.w.rowSlice(r), row_f32);
+                switch (c.use_q) {
+                    .f32 => @memcpy(row_dst, std.mem.sliceAsBytes(row_f32)),
+                    .f16 => quant.quantizeRowF16(row_f32, row_dst),
+                    .q8_0 => quant.quantizeRowQ8_0(row_f32, row_dst),
+                    .q5_0 => quant.quantizeRowQ5_0(row_f32, row_dst),
+                    .q4_0 => quant.quantizeRowQ4_0(row_f32, row_dst),
+                    else => unreachable,
+                }
+            }
+        }.run);
+        return;
+    }
+
     const row_f32 = try a.alloc(f32, w.cols);
     defer a.free(row_f32);
-    const rb = use_q.rowBytes(w.cols);
-    const row_dst = try a.alloc(u8, rb);
-    defer a.free(row_dst);
-
     for (0..w.rows) |r| {
+        const row_dst = dst_all[r * rb .. (r + 1) * rb];
         quant.dequantizeRow(w.qtype, w.rowSlice(r), row_f32);
         switch (use_q) {
             .f32 => @memcpy(row_dst, std.mem.sliceAsBytes(row_f32)),
@@ -486,9 +520,8 @@ fn writeTensorMatrix(a: std.mem.Allocator, out: *std.ArrayList(u8), name: []cons
             .q8_0 => quant.quantizeRowQ8_0(row_f32, row_dst),
             .q5_0 => quant.quantizeRowQ5_0(row_f32, row_dst),
             .q4_0 => quant.quantizeRowQ4_0(row_f32, row_dst),
-            else => return error.UnsupportedQuantType,
+            else => unreachable,
         }
-        try out.appendSlice(a, row_dst);
     }
 }
 

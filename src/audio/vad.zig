@@ -94,12 +94,35 @@ pub fn detectSpeechSpans(
         speech_flags[fi] = (rms >= opts.min_rms) and (zcr <= 0.55);
     }
 
-    // 2. Estimate noise floor from the 15th percentile of frame energy
-    const sorted_db = try allocator.dupe(f32, frame_db);
-    defer allocator.free(sorted_db);
-    std.mem.sort(f32, sorted_db, {}, std.sort.asc(f32));
-    const p15_db = sorted_db[n_frames * 15 / 100];
-    const p95_db = sorted_db[n_frames * 95 / 100];
+    // 2. Estimate noise floor (15th percentile) & speech peak (95th percentile) via zero-alloc
+    //    O(N) 256-bin histogram over [-120 dB, 0 dB] (eliminates O(N log N) sort & multi-MB dupe!)
+    var hist: [256]usize = @splat(0);
+    const db_min: f32 = -120.0;
+    const db_span: f32 = 120.0;
+    const inv_bin: f32 = 255.0 / db_span;
+    for (frame_db) |db| {
+        const clamped = std.math.clamp(db, db_min, 0.0);
+        const bin: usize = @intFromFloat((clamped - db_min) * inv_bin);
+        hist[@min(bin, 255)] += 1;
+    }
+    const target_p15 = n_frames * 15 / 100;
+    const target_p95 = n_frames * 95 / 100;
+    var p15_db: f32 = db_min;
+    var p95_db: f32 = 0.0;
+    var cum: usize = 0;
+    var found_p15 = false;
+    for (hist, 0..) |cnt, b| {
+        cum += cnt;
+        const bin_db = db_min + (@as(f32, @floatFromInt(b)) + 0.5) * (db_span / 256.0);
+        if (!found_p15 and cum > target_p15) {
+            p15_db = bin_db;
+            found_p15 = true;
+        }
+        if (cum > target_p95) {
+            p95_db = bin_db;
+            break;
+        }
+    }
 
     // Adaptive threshold: stays well above noise floor without discarding quiet speech
     const dynamic_thresh_db = @min(p15_db + opts.snr_threshold_db, p95_db - 12.0);
