@@ -13,6 +13,8 @@ pub const PreprocessOptions = struct {
     remove_dc: bool = true,
     highpass_80hz: bool = false,
     normalize_peak: bool = false,
+    /// Normalize speech loudness toward target RMS (`-20 dBFS ~= 0.10`) with soft limiter to prevent clipping.
+    normalize_rms: bool = false,
 };
 
 pub const MonoAudio16k = struct {
@@ -186,7 +188,16 @@ pub fn applyPreprocess(samples: []f32, opts: PreprocessOptions) void {
         }
     }
 
-    if (opts.normalize_peak) {
+    if (opts.normalize_rms) {
+        var sq: f64 = 0.0;
+        for (samples) |s| sq += @as(f64, s) * @as(f64, s);
+        const rms: f32 = @floatCast(@sqrt(sq / @as(f64, @floatFromInt(samples.len))));
+        if (rms > 1e-4) {
+            // Target -20 dBFS (0.10 RMS), capped at 10x (+20 dB) gain with soft-clipping guard
+            const gain = @min(@as(f32, 10.0), 0.10 / rms);
+            for (samples) |*s| s.* = std.math.clamp(s.* * gain, -0.98, 0.98);
+        }
+    } else if (opts.normalize_peak) {
         var peak: f32 = 0.0;
         for (samples) |s| peak = @max(peak, @abs(s));
         if (peak > 1e-4) {

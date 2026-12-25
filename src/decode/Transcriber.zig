@@ -34,6 +34,16 @@ pub const Segment = struct {
     }
 };
 
+pub const StageTimings = struct {
+    vad_ms: f32 = 0.0,
+    mel_ms: f32 = 0.0,
+    encode_ms: f32 = 0.0,
+    cross_kv_ms: f32 = 0.0,
+    decode_ms: f32 = 0.0,
+    align_ms: f32 = 0.0,
+    diarize_ms: f32 = 0.0,
+};
+
 pub const Transcript = struct {
     text: []u8,
     language: []u8,
@@ -41,6 +51,7 @@ pub const Transcript = struct {
     duration_ms: u32,
     processing_ms: u32,
     rtf: f32,
+    timings: StageTimings = .{},
     segments: []Segment,
 
     pub fn deinit(self: *const Transcript, allocator: std.mem.Allocator) void {
@@ -103,6 +114,15 @@ pub fn transcribePcm16k(
     }
 
     // 2. VAD pause-aware segmentation (or fixed 30s chunking if --no-vad)
+    var t_vad_ns: u64 = 0;
+    var t_mel_ns: u64 = 0;
+    var t_enc_ns: u64 = 0;
+    var t_ckv_ns: u64 = 0;
+    var t_dec_ns: u64 = 0;
+    var t_align_ns: u64 = 0;
+    var t_diar_ns: u64 = 0;
+
+    const tv0 = monotonicNs();
     var vad_opts = opts.vad;
     if (opts.diarize) {
         vad_opts.merge_gap_ms = @min(vad_opts.merge_gap_ms, 250);
@@ -118,6 +138,7 @@ pub fn transcribePcm16k(
     } else {
         spans = try fixedWindowSpans(allocator, pcm_16k.len, 30 * 16_000);
     }
+    t_vad_ns += monotonicNs() -| tv0;
     defer allocator.free(spans);
 
     // Initial user prompt tokens
@@ -153,15 +174,21 @@ pub fn transcribePcm16k(
             h.n_audio_ctx;
 
         // Compute exact 400-pt Log-Mel spectrogram ONLY for needed `enc_ctx * 2` frames (skips wasted 30s FFTs!)
+        const tm0 = monotonicNs();
         const mel = try mel_mod.computeLogMelEx(allocator, chunk_pcm, h.n_mels, model.mel_filters, enc_ctx * 2, opts.n_threads);
+        t_mel_ns += monotonicNs() -| tm0;
         defer mel.deinit(allocator);
 
+        const te0 = monotonicNs();
         const enc = try engine.encodeMel(allocator, model, mel.data, mel.n_frames, enc_ctx, opts.n_threads);
+        t_enc_ns += monotonicNs() -| te0;
         defer enc.deinit(allocator);
 
+        const tc0 = monotonicNs();
         var cross_kv = try kv_mod.CrossKVCache.init(allocator, h.n_text_layer, enc.enc_len, h.n_text_state);
         defer cross_kv.deinit(allocator);
         engine.precomputeCrossKV(model, &enc, &cross_kv, opts.n_threads);
+        t_ckv_ns += monotonicNs() -| tc0;
 
         // Optional draft model cross-KV for speculative decoding!
         var draft_cross_opt: ?kv_mod.CrossKVCache = null;
@@ -195,7 +222,9 @@ pub fn transcribePcm16k(
             .n_threads = opts.n_threads,
         };
 
+        const td0 = monotonicNs();
         const decoded = try decoder.decodeChunk(allocator, model, &cross_kv, chunk_dur_ms, dec_opts);
+        t_dec_ns += monotonicNs() -| td0;
         defer decoded.deinit(allocator);
 
         if (segments.items.len == 0) {
@@ -225,6 +254,7 @@ pub fn transcribePcm16k(
         // Optional exact Cross-Attention DTW word-level timestamps across the chunk!
         var chunk_words: []align_mod.WordTiming = &.{};
         if (opts.word_timestamps and decoded.tokens.len > 0) {
+            const ta0 = monotonicNs();
             chunk_words = try computeChunkWordTimings(
                 allocator,
                 model,
@@ -236,6 +266,7 @@ pub fn transcribePcm16k(
                 detected_lang,
                 opts.n_threads,
             );
+            t_align_ns += monotonicNs() -| ta0;
         }
         defer {
             // Free any remaining words not moved into emitted sub-segments
@@ -304,12 +335,14 @@ pub fn transcribePcm16k(
 
     // 3. Optional Acoustic Speaker Diarization
     if (opts.diarize and segments.items.len > 0) {
+        const tdia0 = monotonicNs();
         const seg_spans = try allocator.alloc(diarize_mod.SegmentSpan, segments.items.len);
         defer allocator.free(seg_spans);
         for (segments.items, 0..) |s, i| seg_spans[i] = .{ .start_ms = s.start_ms, .end_ms = s.end_ms };
         const labels = try diarize_mod.diarizeSegments(allocator, pcm_16k, seg_spans, opts.diarize_opts);
         defer allocator.free(labels);
         for (segments.items, 0..) |*s, i| s.speaker = labels[i];
+        t_diar_ns += monotonicNs() -| tdia0;
     }
 
     // 4. Join full transcript text
@@ -333,6 +366,15 @@ pub fn transcribePcm16k(
         .duration_ms = duration_ms,
         .processing_ms = elapsed_ms,
         .rtf = rtf,
+        .timings = .{
+            .vad_ms = @as(f32, @floatFromInt(t_vad_ns)) / 1_000_000.0,
+            .mel_ms = @as(f32, @floatFromInt(t_mel_ns)) / 1_000_000.0,
+            .encode_ms = @as(f32, @floatFromInt(t_enc_ns)) / 1_000_000.0,
+            .cross_kv_ms = @as(f32, @floatFromInt(t_ckv_ns)) / 1_000_000.0,
+            .decode_ms = @as(f32, @floatFromInt(t_dec_ns)) / 1_000_000.0,
+            .align_ms = @as(f32, @floatFromInt(t_align_ns)) / 1_000_000.0,
+            .diarize_ms = @as(f32, @floatFromInt(t_diar_ns)) / 1_000_000.0,
+        },
         .segments = try segments.toOwnedSlice(allocator),
     };
 }

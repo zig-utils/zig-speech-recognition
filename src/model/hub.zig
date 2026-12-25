@@ -62,6 +62,13 @@ pub const presets = [_]ModelPreset{
         .description = "Whisper base.en (74M params, FP16, English-only)",
     },
     .{
+        .alias = "base.en-q8_0",
+        .filename = "ggml-base.en-q8_0.bin",
+        .url = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en-q8_0.bin",
+        .approx_mb = 78,
+        .description = "Whisper base.en quantized Q8_0 (78 MB, English-only)",
+    },
+    .{
         .alias = "base.en-q5_1",
         .filename = "ggml-base.en-q5_1.bin",
         .url = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en-q5_1.bin",
@@ -81,6 +88,13 @@ pub const presets = [_]ModelPreset{
         .url = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.en.bin",
         .approx_mb = 466,
         .description = "Whisper small.en (244M params, English-only)",
+    },
+    .{
+        .alias = "small.en-q8_0",
+        .filename = "ggml-small.en-q8_0.bin",
+        .url = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.en-q8_0.bin",
+        .approx_mb = 264,
+        .description = "Whisper small.en quantized Q8_0 (264 MB, English-only)",
     },
     .{
         .alias = "small.en-q5_1",
@@ -104,11 +118,39 @@ pub const presets = [_]ModelPreset{
         .description = "Whisper medium.en (769M params, English-only)",
     },
     .{
+        .alias = "medium.en-q5_0",
+        .filename = "ggml-medium.en-q5_0.bin",
+        .url = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-medium.en-q5_0.bin",
+        .approx_mb = 539,
+        .description = "Whisper medium.en quantized Q5_0 (539 MB)",
+    },
+    .{
         .alias = "medium",
         .filename = "ggml-medium.bin",
         .url = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-medium.bin",
         .approx_mb = 1500,
         .description = "Whisper medium multilingual (769M params, 99 languages)",
+    },
+    .{
+        .alias = "distil-small.en",
+        .filename = "ggml-distil-small.en.bin",
+        .url = "https://huggingface.co/distil-whisper/distil-small.en/resolve/main/ggml-distil-small.en.bin",
+        .approx_mb = 336,
+        .description = "Distil-Whisper small.en (166M params, 4 dec layers, English-only)",
+    },
+    .{
+        .alias = "distil-medium.en",
+        .filename = "ggml-distil-medium.en.bin",
+        .url = "https://huggingface.co/distil-whisper/distil-medium.en/resolve/main/ggml-distil-medium.en.bin",
+        .approx_mb = 789,
+        .description = "Distil-Whisper medium.en (394M params, 2 dec layers, ultra-fast English)",
+    },
+    .{
+        .alias = "distil-large-v3",
+        .filename = "ggml-distil-large-v3.bin",
+        .url = "https://huggingface.co/distil-whisper/distil-large-v3-ggml/resolve/main/ggml-distil-large-v3.bin",
+        .approx_mb = 1520,
+        .description = "Distil-Whisper large-v3 (756M params, 2 dec layers, 6x faster than large-v3)",
     },
     .{
         .alias = "large-v3-turbo",

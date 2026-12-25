@@ -108,11 +108,14 @@ pub fn encodeMel(
     defer allocator.free(mlp_h);
 
     for (model.e_layers) |*layer| {
-        // Pre-LN Self-Attention
+        // Pre-LN Self-Attention (fused Q/K/V: 1 activation quant + 1 thread-pool barrier!)
         ops.layerNormMT(x, layer.attn_ln_w, layer.attn_ln_b, norm, enc_len, d_model, 1e-5, n_threads);
-        gemm.linearForward(enc_len, &layer.attn_q_w, norm, layer.attn_q_b, q, n_threads);
-        gemm.linearForward(enc_len, &layer.attn_k_w, norm, null, k, n_threads);
-        gemm.linearForward(enc_len, &layer.attn_v_w, norm, layer.attn_v_b, v, n_threads);
+        const qkv_targets = [_]gemm.LinearTarget{
+            .{ .w = &layer.attn_q_w, .bias = layer.attn_q_b, .y = q },
+            .{ .w = &layer.attn_k_w, .bias = null, .y = k },
+            .{ .w = &layer.attn_v_w, .bias = layer.attn_v_b, .y = v },
+        };
+        gemm.linearForwardMulti(enc_len, norm, &qkv_targets, n_threads);
 
         ops.flashAttentionMT(q, k, v, attn_out, enc_len, enc_len, n_heads, head_dim, false, 0, null, n_threads);
         gemm.linearForward(enc_len, &layer.attn_out_w, attn_out, layer.attn_out_b, proj, n_threads);
@@ -131,6 +134,8 @@ pub fn encodeMel(
 }
 
 /// Precompute all decoder layers' cross-attention Keys and Values once per encoded chunk.
+/// Fuses ALL layers' Cross-K and Cross-V projections into ONE `linearForwardMulti` call
+/// (1 activation Q8_0 quantization + 1 thread-pool barrier instead of `2 * n_text_layer`!).
 pub fn precomputeCrossKV(
     model: *const WhisperModel,
     enc: *const EncodeResult,
@@ -138,11 +143,20 @@ pub fn precomputeCrossKV(
     n_threads: usize,
 ) void {
     cross_kv.enc_len = enc.enc_len;
+    var targets_buf: [64]gemm.LinearTarget = undefined;
+    var n_t: usize = 0;
     for (model.d_layers, 0..) |*layer, li| {
-        const k_dst = cross_kv.layerK(li);
-        const v_dst = cross_kv.layerV(li);
-        gemm.linearForward(enc.enc_len, &layer.cross_k_w, enc.hidden, null, k_dst, n_threads);
-        gemm.linearForward(enc.enc_len, &layer.cross_v_w, enc.hidden, layer.cross_v_b, v_dst, n_threads);
+        if (n_t + 2 <= targets_buf.len) {
+            targets_buf[n_t] = .{ .w = &layer.cross_k_w, .bias = null, .y = cross_kv.layerK(li) };
+            targets_buf[n_t + 1] = .{ .w = &layer.cross_v_w, .bias = layer.cross_v_b, .y = cross_kv.layerV(li) };
+            n_t += 2;
+        } else {
+            gemm.linearForward(enc.enc_len, &layer.cross_k_w, enc.hidden, null, cross_kv.layerK(li), n_threads);
+            gemm.linearForward(enc.enc_len, &layer.cross_v_w, enc.hidden, layer.cross_v_b, cross_kv.layerV(li), n_threads);
+        }
+    }
+    if (n_t > 0) {
+        gemm.linearForwardMulti(enc.enc_len, enc.hidden, targets_buf[0..n_t], n_threads);
     }
 }
 
@@ -276,11 +290,14 @@ pub fn decodeTokensWithWorkspace(
     var align_head_cursor: usize = 0;
 
     for (model.d_layers, 0..) |*layer, li| {
-        // 1. Causal Self-Attention with KV-Cache
+        // 1. Causal Self-Attention with KV-Cache (fused Q/K/V: 1 activation quant + 1 barrier!)
         ops.layerNorm(x, layer.attn_ln_w, layer.attn_ln_b, norm, q_len, d_model, 1e-5);
-        gemm.linearForward(q_len, &layer.attn_q_w, norm, layer.attn_q_b, q, n_threads);
-        gemm.linearForward(q_len, &layer.attn_k_w, norm, null, k_new, n_threads);
-        gemm.linearForward(q_len, &layer.attn_v_w, norm, layer.attn_v_b, v_new, n_threads);
+        const self_qkv = [_]gemm.LinearTarget{
+            .{ .w = &layer.attn_q_w, .bias = layer.attn_q_b, .y = q },
+            .{ .w = &layer.attn_k_w, .bias = null, .y = k_new },
+            .{ .w = &layer.attn_v_w, .bias = layer.attn_v_b, .y = v_new },
+        };
+        gemm.linearForwardMulti(q_len, norm, &self_qkv, n_threads);
 
         // Append K, V into self KV cache
         for (0..q_len) |ti| {
