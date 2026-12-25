@@ -366,7 +366,7 @@ pub fn applyRoPE(
 }
 
 /// 1D Convolution writing directly into sequence-first `[out_len, out_channels]` layout!
-/// Eliminates the double transpose + extra buffer allocation on Whisper's Conv2 stem!
+/// Eliminates the double transpose + extra buffer allocation on Whisper's Conv1/Conv2 stem!
 pub fn conv1dSeqFirst(
     allocator: std.mem.Allocator,
     input: []const f32,
@@ -378,6 +378,23 @@ pub fn conv1dSeqFirst(
     stride: usize,
     padding: usize,
     output_seq_first: []f32,
+    n_threads: usize,
+) !void {
+    return conv1dSeqFirstEx(allocator, input, in_channels, in_len, weight, bias, kernel_size, stride, padding, output_seq_first, null, n_threads);
+}
+
+pub fn conv1dSeqFirstEx(
+    allocator: std.mem.Allocator,
+    input: []const f32,
+    in_channels: usize,
+    in_len: usize,
+    weight: *const WeightMatrix,
+    bias: ?[]const f32,
+    kernel_size: usize,
+    stride: usize,
+    padding: usize,
+    output_seq_first: []f32,
+    q8_scratch: ?[]u8,
     n_threads: usize,
 ) !void {
     const out_len = (in_len + 2 * padding - kernel_size) / stride + 1;
@@ -428,7 +445,100 @@ pub fn conv1dSeqFirst(
     } else {
         for (0..out_len) |t| runIm2Col(@ptrCast(&i2c_ctx), t);
     }
-    gemm.linearForward(out_len, weight, cols, bias, output_seq_first, n_threads);
+    gemm.linearForwardEx(out_len, weight, cols, bias, output_seq_first, 0, weight.rows, q8_scratch, n_threads);
+}
+
+/// 1D Convolution reading sequence-first `[in_len, in_channels]` AND writing sequence-first
+/// `[out_len, out_channels]`! Keeps Whisper's Conv1 -> GELU -> Conv2 stem 100% transpose-free
+/// and L1-cache resident (each output frame reads only `kernel_size` contiguous rows!).
+pub fn conv1dSeqToSeqEx(
+    allocator: std.mem.Allocator,
+    input_seq_first: []const f32,
+    in_channels: usize,
+    in_len: usize,
+    weight: *const WeightMatrix,
+    bias: ?[]const f32,
+    kernel_size: usize,
+    stride: usize,
+    padding: usize,
+    output_seq_first: []f32,
+    q8_scratch: ?[]u8,
+    n_threads: usize,
+) !void {
+    const out_len = (in_len + 2 * padding - kernel_size) / stride + 1;
+    const col_k = in_channels * kernel_size;
+    const cols = try allocator.alloc(f32, out_len * col_k);
+    defer allocator.free(cols);
+
+    const workers = @min(@max(n_threads, 1), thread_pool.MaxWorkers);
+    const Im2ColCtx = struct {
+        input: []const f32,
+        cols: []f32,
+        in_channels: usize,
+        in_len: usize,
+        kernel_size: usize,
+        stride: usize,
+        padding: usize,
+        col_k: usize,
+    };
+    const runIm2Col = struct {
+        fn exec(raw: *anyopaque, t: usize) void {
+            const c: *const Im2ColCtx = @ptrCast(@alignCast(raw));
+            const dst_row = c.cols[t * c.col_k .. (t + 1) * c.col_k];
+            const center: isize = @as(isize, @intCast(t * c.stride)) - @as(isize, @intCast(c.padding));
+            const in_len_i: isize = @intCast(c.in_len);
+            if (c.kernel_size == 3) {
+                const p0 = center;
+                const p1 = center + 1;
+                const p2 = center + 2;
+                const r0: ?[]const f32 = if (p0 >= 0 and p0 < in_len_i) c.input[@as(usize, @intCast(p0)) * c.in_channels ..][0..c.in_channels] else null;
+                const r1: ?[]const f32 = if (p1 >= 0 and p1 < in_len_i) c.input[@as(usize, @intCast(p1)) * c.in_channels ..][0..c.in_channels] else null;
+                const r2: ?[]const f32 = if (p2 >= 0 and p2 < in_len_i) c.input[@as(usize, @intCast(p2)) * c.in_channels ..][0..c.in_channels] else null;
+                if (r0 != null and r1 != null and r2 != null) {
+                    const s0 = r0.?;
+                    const s1 = r1.?;
+                    const s2 = r2.?;
+                    for (0..c.in_channels) |ch| {
+                        dst_row[ch * 3 + 0] = s0[ch];
+                        dst_row[ch * 3 + 1] = s1[ch];
+                        dst_row[ch * 3 + 2] = s2[ch];
+                    }
+                } else {
+                    for (0..c.in_channels) |ch| {
+                        dst_row[ch * 3 + 0] = if (r0) |s| s[ch] else 0.0;
+                        dst_row[ch * 3 + 1] = if (r1) |s| s[ch] else 0.0;
+                        dst_row[ch * 3 + 2] = if (r2) |s| s[ch] else 0.0;
+                    }
+                }
+                return;
+            }
+            for (0..c.kernel_size) |ki| {
+                const pos = center + @as(isize, @intCast(ki));
+                if (pos >= 0 and pos < in_len_i) {
+                    const src_row = c.input[@as(usize, @intCast(pos)) * c.in_channels ..][0..c.in_channels];
+                    for (0..c.in_channels) |ch| dst_row[ch * c.kernel_size + ki] = src_row[ch];
+                } else {
+                    for (0..c.in_channels) |ch| dst_row[ch * c.kernel_size + ki] = 0.0;
+                }
+            }
+        }
+    }.exec;
+    var i2c_ctx = Im2ColCtx{
+        .input = input_seq_first,
+        .cols = cols,
+        .in_channels = in_channels,
+        .in_len = in_len,
+        .kernel_size = kernel_size,
+        .stride = stride,
+        .padding = padding,
+        .col_k = col_k,
+    };
+    if (workers > 1 and out_len >= 64) {
+        thread_pool.parallelFor(out_len, 16, workers, @ptrCast(&i2c_ctx), runIm2Col);
+    } else {
+        for (0..out_len) |t| runIm2Col(@ptrCast(&i2c_ctx), t);
+    }
+    gemm.linearForwardEx(out_len, weight, cols, bias, output_seq_first, 0, weight.rows, q8_scratch, n_threads);
 }
 
 /// 1D Convolution for Whisper's frontend stem and Silero VAD v5.
@@ -1039,4 +1149,28 @@ test "flashAttention matches naive dense attention to 1e-5 (bidirectional and ca
     for (0..6) |ki| psum += cap_probs[ki];
     try std.testing.expectApproxEqAbs(@as(f32, 1.0), psum, 1e-5);
     for (6..KLen) |ki| try std.testing.expectEqual(@as(f32, 0.0), cap_probs[ki]);
+
+    // Verify conv1dSeqToSeqEx matches conv1dSeqFirst on transposed input to 1e-5!
+    const InCh = 8;
+    const OutCh = 6;
+    const InLen = 10;
+    const OutLen = (InLen + 2 - 3) / 2 + 1;
+    var in_cf: [InCh * InLen]f32 = undefined;
+    var in_sf: [InLen * InCh]f32 = undefined;
+    for (0..InCh) |ch| {
+        for (0..InLen) |t| {
+            const val = rng.float(f32) * 2.0 - 1.0;
+            in_cf[ch * InLen + t] = val;
+            in_sf[t * InCh + ch] = val;
+        }
+    }
+    var w_f32: [OutCh * InCh * 3]f32 = undefined;
+    for (&w_f32) |*x| x.* = rng.float(f32) - 0.5;
+    var wm = try WeightMatrix.fromF32(a, OutCh, InCh * 3, &w_f32);
+    defer wm.deinit(a);
+    var y_ref: [OutLen * OutCh]f32 = undefined;
+    var y_s2s: [OutLen * OutCh]f32 = undefined;
+    try conv1dSeqFirst(a, &in_cf, InCh, InLen, &wm, null, 3, 2, 1, &y_ref, 1);
+    try conv1dSeqToSeqEx(a, &in_sf, InCh, InLen, &wm, null, 3, 2, 1, &y_s2s, null, 1);
+    for (y_ref, y_s2s) |r, s| try std.testing.expectApproxEqAbs(r, s, 1e-5);
 }

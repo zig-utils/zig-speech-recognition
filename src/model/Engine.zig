@@ -74,24 +74,30 @@ pub fn encodeMel(
         break :blk buf;
     };
 
-    // Conv1: [n_mels, T] -> [d_model, T] (k=3, s=1, p=1) + GELU
-    const c1 = try allocator.alloc(f32, d_model * use_mel_frames);
+    const enc_len = (use_mel_frames + 2 - 3) / 2 + 1;
+    const ff_dim = if (model.e_layers.len > 0) model.e_layers[0].mlp_0_w.rows else d_model * 4;
+    // Reusable Q8_0 activation scratch shared across Conv1, Conv2, AND all encoder layers!
+    const q8_conv1_bytes = use_mel_frames * ((n_mels * 3 + 31) / 32) * 34;
+    const q8_layer_bytes = enc_len * ((@max(@max(d_model * 3, d_model), ff_dim) + 31) / 32) * 34;
+    const q8_scratch = try allocator.alloc(u8, @max(q8_conv1_bytes, q8_layer_bytes));
+    defer allocator.free(q8_scratch);
+
+    // Zero-transpose seq-first Conv1 -> GELU -> Conv2 stem:
+    // Conv1 writes `[use_mel_frames, d_model]` directly (zero temporary `yt` alloc + zero transpose!),
+    // and Conv2 reads only 3 contiguous L1-resident rows per output frame!
+    const c1 = try allocator.alloc(f32, use_mel_frames * d_model);
     defer allocator.free(c1);
-    try ops.conv1d(allocator, mel_in, n_mels, use_mel_frames, &model.e_conv1_w, model.e_conv1_b, 3, 1, 1, c1, n_threads);
+    try ops.conv1dSeqFirstEx(allocator, mel_in, n_mels, use_mel_frames, &model.e_conv1_w, model.e_conv1_b, 3, 1, 1, c1, q8_scratch, n_threads);
     ops.geluInplaceMT(c1, n_threads);
 
-    // Conv2 directly in sequence-first `[enc_len, d_model]` layout + GELU + SIMD positional embedding!
-    // Eliminates two full `[d_model, enc_len]` transposes and one large heap allocation!
-    const enc_len = (use_mel_frames + 2 - 3) / 2 + 1;
     const x = try allocator.alloc(f32, enc_len * d_model);
     errdefer allocator.free(x);
-    try ops.conv1dSeqFirst(allocator, c1, d_model, use_mel_frames, &model.e_conv2_w, model.e_conv2_b, 3, 2, 1, x, n_threads);
+    try ops.conv1dSeqToSeqEx(allocator, c1, d_model, use_mel_frames, &model.e_conv2_w, model.e_conv2_b, 3, 2, 1, x, q8_scratch, n_threads);
     ops.geluInplaceMT(x, n_threads);
     const pe_len = @min(x.len, model.e_pe.len);
     ops.addInplace(x[0..pe_len], model.e_pe[0..pe_len]);
 
     // Reusable layer scratch buffers
-    const ff_dim = if (model.e_layers.len > 0) model.e_layers[0].mlp_0_w.rows else d_model * 4;
     const norm = try allocator.alloc(f32, enc_len * d_model);
     defer allocator.free(norm);
     const q = try allocator.alloc(f32, enc_len * d_model);
@@ -106,10 +112,6 @@ pub fn encodeMel(
     defer allocator.free(proj);
     const mlp_h = try allocator.alloc(f32, enc_len * ff_dim);
     defer allocator.free(mlp_h);
-    // Reusable Q8_0 activation scratch shared across ALL encoder layers (eliminates 24-192 heap allocs/frees!)
-    const max_q_k = @max(d_model, ff_dim);
-    const q8_scratch = try allocator.alloc(u8, enc_len * ((max_q_k + 31) / 32) * 34);
-    defer allocator.free(q8_scratch);
 
     for (model.e_layers) |*layer| {
         // Pre-LN Self-Attention (fused Q/K/V: 1 activation quant + 1 thread-pool barrier!)
