@@ -276,17 +276,29 @@ pub fn linearForward(
     }
 
     // Tier 2b: Apple Accelerate AMX tiled dequant-SGEMM for large-M encoder/prefill projections!
-    // Dequantizes 256 weight rows at a time in parallel into L2 scratch and fires Apple AMX (~2 TFLOPS).
+    // Parallel-dequantizes 256 weight rows at a time into L2 scratch and fires Apple AMX (~2 TFLOPS).
     if (comptime build_options.use_accelerate and builtin.os.tag == .macos) {
         if (m >= 32 and m * n * k >= 262_144) {
             const tile_n: usize = @min(n, 256);
             if (std.heap.smp_allocator.alloc(f32, tile_n * k)) |w_tile| {
                 defer std.heap.smp_allocator.free(w_tile);
+                const DeqCtx = struct { w: *const WeightMatrix, j0: usize, k: usize, dst: []f32 };
+                const amx_workers = @min(@max(n_threads, 1), thread_pool.MaxWorkers);
                 var j0: usize = 0;
                 while (j0 < n) : (j0 += tile_n) {
                     const rows = @min(tile_n, n - j0);
-                    for (0..rows) |r| {
-                        quant.dequantizeRow(w.qtype, w.rowSlice(j0 + r), w_tile[r * k .. (r + 1) * k]);
+                    if (amx_workers > 1 and rows >= 32) {
+                        var dctx = DeqCtx{ .w = w, .j0 = j0, .k = k, .dst = w_tile };
+                        thread_pool.parallelFor(rows, 16, amx_workers, @ptrCast(&dctx), struct {
+                            fn run(raw: *anyopaque, r: usize) void {
+                                const c: *const DeqCtx = @ptrCast(@alignCast(raw));
+                                quant.dequantizeRow(c.w.qtype, c.w.rowSlice(c.j0 + r), c.dst[r * c.k .. (r + 1) * c.k]);
+                            }
+                        }.run);
+                    } else {
+                        for (0..rows) |r| {
+                            quant.dequantizeRow(w.qtype, w.rowSlice(j0 + r), w_tile[r * k .. (r + 1) * k]);
+                        }
                     }
                     cblas_sgemm(
                         CblasRowMajor,
@@ -313,7 +325,7 @@ pub fn linearForward(
     }
 
     // Tier 1: Quantized/F16/BF16 fused 4x4 weight-reusing SIMD linear projection via persistent worker pool!
-    // Pre-quantize all M activation rows into Q8_0 ONCE (used by Q8_0, Q4_0, Q4_1, Q5_0, Q5_1).
+    // Pre-quantize all M activation rows into Q8_0 ONCE (parallelized for large encoder M!).
     const use_q8_act = switch (w.qtype) {
         .q8_0, .q4_0, .q4_1, .q5_0, .q5_1 => (k % 32 == 0) and (k <= 8192),
         else => false,
@@ -325,6 +337,7 @@ pub fn linearForward(
     var heap_q8: ?[]u8 = null;
     defer if (heap_q8) |hb| std.heap.smp_allocator.free(hb);
 
+    const workers = @min(@max(n_threads, 1), thread_pool.MaxWorkers);
     const x_q8_all: ?[]const u8 = if (use_q8_act) blk: {
         const dst: []u8 = if (total_q_bytes <= stack_q8.len)
             stack_q8[0..total_q_bytes]
@@ -333,14 +346,24 @@ pub fn linearForward(
             heap_q8 = hb;
             break :alloc_blk hb;
         };
-        for (0..m) |i| {
-            quant.quantizeRowQ8_0(x[i * k .. (i + 1) * k], dst[i * q_row_bytes .. (i + 1) * q_row_bytes]);
+        if (workers > 1 and m >= 64) {
+            const QCtx = struct { x: []const f32, dst: []u8, k: usize, q_row_bytes: usize };
+            var qctx = QCtx{ .x = x, .dst = dst, .k = k, .q_row_bytes = q_row_bytes };
+            thread_pool.parallelFor(m, 16, workers, @ptrCast(&qctx), struct {
+                fn run(raw: *anyopaque, i: usize) void {
+                    const c: *const QCtx = @ptrCast(@alignCast(raw));
+                    quant.quantizeRowQ8_0(c.x[i * c.k .. (i + 1) * c.k], c.dst[i * c.q_row_bytes .. (i + 1) * c.q_row_bytes]);
+                }
+            }.run);
+        } else {
+            for (0..m) |i| {
+                quant.quantizeRowQ8_0(x[i * k .. (i + 1) * k], dst[i * q_row_bytes .. (i + 1) * q_row_bytes]);
+            }
         }
         break :blk dst;
     } else null;
 
     const work_items = m * n;
-    const workers = @min(@max(n_threads, 1), thread_pool.MaxWorkers);
     if (workers <= 1 or work_items * k < 32_768) {
         linearQuantSlice(0, n, m, w, x, x_q8_all, q_row_bytes, bias, y);
     } else {

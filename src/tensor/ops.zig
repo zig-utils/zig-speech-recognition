@@ -323,23 +323,52 @@ pub fn conv1d(
     const out_len = (in_len + 2 * padding - kernel_size) / stride + 1;
     const col_k = in_channels * kernel_size;
 
-    // Build im2col matrix [out_len, in_channels * kernel_size]
+    // Build im2col matrix [out_len, in_channels * kernel_size] (parallelized across worker pool!)
     const cols = try allocator.alloc(f32, out_len * col_k);
     defer allocator.free(cols);
 
-    for (0..out_len) |t| {
-        const dst_row = cols[t * col_k .. (t + 1) * col_k];
-        const center: isize = @as(isize, @intCast(t * stride)) - @as(isize, @intCast(padding));
-        for (0..in_channels) |c| {
-            const in_c = input[c * in_len .. (c + 1) * in_len];
-            for (0..kernel_size) |ki| {
-                const pos = center + @as(isize, @intCast(ki));
-                dst_row[c * kernel_size + ki] = if (pos >= 0 and pos < @as(isize, @intCast(in_len)))
-                    in_c[@intCast(pos)]
-                else
-                    0.0;
+    const workers = @min(@max(n_threads, 1), thread_pool.MaxWorkers);
+    const Im2ColCtx = struct {
+        input: []const f32,
+        cols: []f32,
+        in_channels: usize,
+        in_len: usize,
+        kernel_size: usize,
+        stride: usize,
+        padding: usize,
+        col_k: usize,
+    };
+    const runIm2Col = struct {
+        fn exec(raw: *anyopaque, t: usize) void {
+            const c: *const Im2ColCtx = @ptrCast(@alignCast(raw));
+            const dst_row = c.cols[t * c.col_k .. (t + 1) * c.col_k];
+            const center: isize = @as(isize, @intCast(t * c.stride)) - @as(isize, @intCast(c.padding));
+            for (0..c.in_channels) |ch| {
+                const in_c = c.input[ch * c.in_len .. (ch + 1) * c.in_len];
+                for (0..c.kernel_size) |ki| {
+                    const pos = center + @as(isize, @intCast(ki));
+                    dst_row[ch * c.kernel_size + ki] = if (pos >= 0 and pos < @as(isize, @intCast(c.in_len)))
+                        in_c[@intCast(pos)]
+                    else
+                        0.0;
+                }
             }
         }
+    }.exec;
+    var i2c_ctx = Im2ColCtx{
+        .input = input,
+        .cols = cols,
+        .in_channels = in_channels,
+        .in_len = in_len,
+        .kernel_size = kernel_size,
+        .stride = stride,
+        .padding = padding,
+        .col_k = col_k,
+    };
+    if (workers > 1 and out_len >= 64) {
+        thread_pool.parallelFor(out_len, 16, workers, @ptrCast(&i2c_ctx), runIm2Col);
+    } else {
+        for (0..out_len) |t| runIm2Col(@ptrCast(&i2c_ctx), t);
     }
 
     // Compute Y_t[out_len, out_channels] = cols @ W^T + bias
@@ -347,12 +376,20 @@ pub fn conv1d(
     defer allocator.free(yt);
     gemm.linearForward(out_len, weight, cols, bias, yt, n_threads);
 
-    // Transpose [out_len, out_channels] -> [out_channels, out_len]
-    for (0..out_channels) |oc| {
-        const out_c = output[oc * out_len .. (oc + 1) * out_len];
-        for (0..out_len) |t| {
-            out_c[t] = yt[t * out_channels + oc];
+    // Parallel transpose [out_len, out_channels] -> [out_channels, out_len]
+    const TrCtx = struct { yt: []const f32, output: []f32, out_channels: usize, out_len: usize };
+    const runTr = struct {
+        fn exec(raw: *anyopaque, oc: usize) void {
+            const c: *const TrCtx = @ptrCast(@alignCast(raw));
+            const out_c = c.output[oc * c.out_len .. (oc + 1) * c.out_len];
+            for (0..c.out_len) |t| out_c[t] = c.yt[t * c.out_channels + oc];
         }
+    }.exec;
+    var tr_ctx = TrCtx{ .yt = yt, .output = output, .out_channels = out_channels, .out_len = out_len };
+    if (workers > 1 and out_channels >= 64 and out_len >= 64) {
+        thread_pool.parallelFor(out_channels, 16, workers, @ptrCast(&tr_ctx), runTr);
+    } else {
+        for (0..out_channels) |oc| runTr(@ptrCast(&tr_ctx), oc);
     }
 }
 
