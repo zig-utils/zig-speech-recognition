@@ -450,6 +450,16 @@ fn executeDetect(state: *AppState, content_type: []const u8, body: []const u8, r
     res.writeBody(out.items) catch {};
 }
 
+fn containsIgnoreCase(haystack: []const u8, needle: []const u8) bool {
+    if (needle.len == 0) return true;
+    if (needle.len > haystack.len) return false;
+    var i: usize = 0;
+    while (i + needle.len <= haystack.len) : (i += 1) {
+        if (std.ascii.eqlIgnoreCase(haystack[i .. i + needle.len], needle)) return true;
+    }
+    return false;
+}
+
 /// Returns `true` if the response was streamed as SSE directly via `later`.
 fn executeTranscription(
     state: *AppState,
@@ -464,15 +474,15 @@ fn executeTranscription(
 
     // Direct raw audio / PCM upload path (`audio/pcm`, `audio/l16`, `audio/*`, `application/octet-stream`)
     // eliminates multipart framing overhead for WebRTC/telephony/edge gateways!
-    const is_multipart = std.ascii.indexOfIgnoreCase(content_type, "multipart/form-data") != null;
+    const is_multipart = containsIgnoreCase(content_type, "multipart/form-data");
     if (!is_multipart) {
         const fmt_name = raw_q.response_format orelse "json";
         const out_fmt = speech.OutputFormat.fromName(fmt_name) orelse {
             writeJsonError(res, 400, "Unsupported response_format");
             return false;
         };
-        const is_raw_pcm = std.ascii.indexOfIgnoreCase(content_type, "audio/pcm") != null or
-            std.ascii.indexOfIgnoreCase(content_type, "audio/l16") != null;
+        const is_raw_pcm = containsIgnoreCase(content_type, "audio/pcm") or
+            containsIgnoreCase(content_type, "audio/l16");
         const mono = if (is_raw_pcm)
             speech.audio.ingest.fromRawS16Le(a, body, raw_q.sample_rate, raw_q.channels, .{ .remove_dc = true }) catch {
                 writeJsonError(res, 400, "Failed to decode raw s16le PCM body");

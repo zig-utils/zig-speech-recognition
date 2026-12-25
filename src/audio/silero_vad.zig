@@ -157,7 +157,8 @@ pub const SileroVad = struct {
             while (kb + 4 <= 129) : (kb += 4) {
                 const rv: V4 = re[kb..][0..4].*;
                 const iv: V4 = im[kb..][0..4].*;
-                const mag: [4]f32 = @sqrt(@mulAdd(V4, rv, rv, iv * iv));
+                const mag_v: V4 = @sqrt(@mulAdd(V4, rv, rv, iv * iv));
+                const mag: [4]f32 = mag_v;
                 inline for (0..4) |o| stft_mag[(kb + o) * 4 + t] = mag[o];
             }
             while (kb < 129) : (kb += 1) {
@@ -205,7 +206,8 @@ pub const SileroVad = struct {
                             acc = @mulAdd(V4, wv, sv, acc);
                         }
                     }
-                    const relu: [4]f32 = @max(zero_v4, acc);
+                    const relu_v: V4 = @max(zero_v4, acc);
+                    const relu: [4]f32 = relu_v;
                     inline for (0..4) |o| dst[(oc + o) * next_t + t] = relu[o];
                 }
             }
