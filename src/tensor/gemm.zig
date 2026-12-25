@@ -730,7 +730,7 @@ fn linearQuantSlice(
     // Fast 8-row GEMV specialization for M=1 autoregressive decoding & 51,865-row vocab head!
     if (m == 1) {
         var j = n_start;
-        if (x_q8_all != null and (w.qtype == .q8_0 or w.qtype == .q4_0 or w.qtype == .q5_0 or w.qtype == .q5_1)) {
+        if (x_q8_all != null and (w.qtype == .q8_0 or w.qtype == .q4_0 or w.qtype == .q4_1 or w.qtype == .q5_0 or w.qtype == .q5_1)) {
             const rb = w.rowBytes();
             const xq = x_q8_all.?;
             const V8 = @Vector(8, f32);
@@ -739,6 +739,7 @@ fn linearQuantSlice(
                 const dots = switch (w.qtype) {
                     .q8_0 => quant.vecDot8Q8_0Stride(w.bytes.ptr + j * rb, rb, xq, k, pref),
                     .q4_0 => quant.vecDot8Q4_0Stride(w.bytes.ptr + j * rb, rb, xq, k, pref),
+                    .q4_1 => quant.vecDot8Q4_1Stride(w.bytes.ptr + j * rb, rb, xq, k, pref),
                     .q5_0 => quant.vecDot8Q5_0Stride(w.bytes.ptr + j * rb, rb, xq, k, pref),
                     .q5_1 => quant.vecDot8Q5_1Stride(w.bytes.ptr + j * rb, rb, xq, k, pref),
                     else => unreachable,

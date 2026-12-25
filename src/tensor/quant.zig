@@ -1947,6 +1947,61 @@ pub fn vecDot8Q5_0Stride(w_base: [*]const u8, row_bytes: usize, x_q8: []const u8
     return .{ lo[0], lo[1], lo[2], lo[3], hi[0], hi[1], hi[2], hi[3] };
 }
 
+/// Ultra-fast stride-direct 8-row `Q4_1 × Q8_0` GEMV kernel with hardware software prefetch!
+pub fn vecDot8Q4_1Stride(w_base: [*]const u8, row_bytes: usize, x_q8: []const u8, k: usize, prefetch_next: bool) [8]f32 {
+    const V4 = @Vector(4, f32);
+    const mask: @Vector(16, u8) = @splat(0x0F);
+    const nb = k / 32;
+    const p = [8][*]const u8{
+        w_base,
+        w_base + row_bytes,
+        w_base + row_bytes * 2,
+        w_base + row_bytes * 3,
+        w_base + row_bytes * 4,
+        w_base + row_bytes * 5,
+        w_base + row_bytes * 6,
+        w_base + row_bytes * 7,
+    };
+    if (prefetch_next) {
+        const next_base = w_base + row_bytes * 8;
+        @prefetch(next_base, .{ .rw = .read, .locality = 1, .cache = .data });
+        @prefetch(next_base + row_bytes * 2, .{ .rw = .read, .locality = 1, .cache = .data });
+        @prefetch(next_base + row_bytes * 4, .{ .rw = .read, .locality = 1, .cache = .data });
+        @prefetch(next_base + row_bytes * 6, .{ .rw = .read, .locality = 1, .cache = .data });
+    }
+    var acc_lo: V4 = @splat(0.0);
+    var acc_hi: V4 = @splat(0.0);
+    for (0..nb) |b| {
+        const xb = x_q8[b * 34 ..][0..34];
+        const dx: V4 = @splat(readF16(xb[0..2]));
+        const xp: *const [32]i8 = @ptrCast(xb[2..34]);
+        const x0 = loadI8x16(xp[0..16]);
+        const x1 = loadI8x16(xp[16..32]);
+        const xsum_v: V4 = @splat(@floatFromInt(sum32I8(x0, x1)));
+        const woff = b * 20;
+        inline for (.{ 0, 4 }, .{ &acc_lo, &acc_hi }) |base, acc_ptr| {
+            var dw_arr: [4]f32 = undefined;
+            var mw_arr: [4]f32 = undefined;
+            var wl: [4]@Vector(16, i8) = undefined;
+            var wh: [4]@Vector(16, i8) = undefined;
+            inline for (0..4) |wi| {
+                const wb = (p[base + wi] + woff)[0..20];
+                dw_arr[wi] = readF16(wb[0..2]);
+                mw_arr[wi] = readF16(wb[2..4]);
+                const raw: @Vector(16, u8) = wb[4..20].*;
+                wl[wi] = @bitCast(raw & mask);
+                wh[wi] = @bitCast(raw >> @splat(4));
+            }
+            const isums = dot32I8x4(wl[0], wh[0], wl[1], wh[1], wl[2], wh[2], wl[3], wh[3], x0, x1);
+            const term = @mulAdd(V4, @as(V4, @floatFromInt(isums)), @as(V4, dw_arr), xsum_v * @as(V4, mw_arr));
+            acc_ptr.* = @mulAdd(V4, term, dx, acc_ptr.*);
+        }
+    }
+    const lo: [4]f32 = acc_lo;
+    const hi: [4]f32 = acc_hi;
+    return .{ lo[0], lo[1], lo[2], lo[3], hi[0], hi[1], hi[2], hi[3] };
+}
+
 /// Ultra-fast stride-direct 8-row `Q5_1 × Q8_0` GEMV kernel with hardware software prefetch!
 pub fn vecDot8Q5_1Stride(w_base: [*]const u8, row_bytes: usize, x_q8: []const u8, k: usize, prefetch_next: bool) [8]f32 {
     const V4 = @Vector(4, f32);
@@ -2338,6 +2393,289 @@ pub fn matMul4x4(
             }
             return out;
         },
+        .bf16 => {
+            const us = [4][]align(1) const u16{
+                std.mem.bytesAsSlice(u16, w0[0 .. k * 2]),
+                std.mem.bytesAsSlice(u16, w1[0 .. k * 2]),
+                std.mem.bytesAsSlice(u16, w2[0 .. k * 2]),
+                std.mem.bytesAsSlice(u16, w3[0 .. k * 2]),
+            };
+            const xs = [4][]const f32{ x0, x1, x2, x3 };
+            const sh: @Vector(VecLen, u5) = @splat(16);
+            var v: [4][4]Vec = @splat(@splat(@as(Vec, @splat(0.0))));
+            var i: usize = 0;
+            while (i + VecLen <= k) : (i += VecLen) {
+                var xv: [4]Vec = undefined;
+                inline for (0..4) |mi| xv[mi] = xs[mi][i..][0..VecLen].*;
+                inline for (0..4) |ni| {
+                    const wv: Vec = @bitCast(@as(@Vector(VecLen, u32), @as(@Vector(VecLen, u16), us[ni][i..][0..VecLen].*)) << sh);
+                    inline for (0..4) |mi| {
+                        v[mi][ni] = @mulAdd(Vec, wv, xv[mi], v[mi][ni]);
+                    }
+                }
+            }
+            var out: [4][4]f32 = undefined;
+            inline for (0..4) |mi| {
+                inline for (0..4) |ni| out[mi][ni] = @reduce(.Add, v[mi][ni]);
+            }
+            const ws = [4][]const u8{ w0, w1, w2, w3 };
+            while (i < k) : (i += 1) {
+                inline for (0..4) |ni| {
+                    const wf = readBF16(ws[ni][i * 2 ..][0..2]);
+                    inline for (0..4) |mi| out[mi][ni] += wf * xs[mi][i];
+                }
+            }
+            return out;
+        },
+        .q4_k => {
+            if (xq0 != null and xq1 != null and xq2 != null and xq3 != null) {
+                const xqs = [4][]const u8{ xq0.?, xq1.?, xq2.?, xq3.? };
+                const ws = [4][]const u8{ w0, w1, w2, w3 };
+                const mask: @Vector(16, u8) = @splat(0x0F);
+                const nb = k / 256;
+                var acc: [4]V4 = @splat(@splat(0.0));
+                for (0..nb) |b| {
+                    var ds: [4]f32 = undefined;
+                    var dmins: [4]f32 = undefined;
+                    inline for (0..4) |ni| {
+                        const blk = ws[ni][b * 144 ..][0..144];
+                        ds[ni] = readF16(blk[0..2]);
+                        dmins[ni] = readF16(blk[2..4]);
+                    }
+                    var is: usize = 0;
+                    var q_off: usize = 0;
+                    var xb_idx: usize = b * 8;
+                    for (0..4) |_| {
+                        var d1_arr: [4]f32 = undefined;
+                        var m1_arr: [4]f32 = undefined;
+                        var d2_arr: [4]f32 = undefined;
+                        var m2_arr: [4]f32 = undefined;
+                        var w_lo0: [4]@Vector(16, i8) = undefined;
+                        var w_lo1: [4]@Vector(16, i8) = undefined;
+                        var w_hi0: [4]@Vector(16, i8) = undefined;
+                        var w_hi1: [4]@Vector(16, i8) = undefined;
+                        inline for (0..4) |ni| {
+                            const blk = ws[ni][b * 144 ..][0..144];
+                            const scales = blk[4..16];
+                            const sm0 = getScaleMinK4(is, scales);
+                            const sm1 = getScaleMinK4(is + 1, scales);
+                            d1_arr[ni] = ds[ni] * @as(f32, @floatFromInt(sm0.sc));
+                            m1_arr[ni] = dmins[ni] * @as(f32, @floatFromInt(sm0.m));
+                            d2_arr[ni] = ds[ni] * @as(f32, @floatFromInt(sm1.sc));
+                            m2_arr[ni] = dmins[ni] * @as(f32, @floatFromInt(sm1.m));
+                            const qs = blk[16..144];
+                            const r0: @Vector(16, u8) = qs[q_off..][0..16].*;
+                            const r1: @Vector(16, u8) = qs[q_off + 16 ..][0..16].*;
+                            w_lo0[ni] = @bitCast(r0 & mask);
+                            w_lo1[ni] = @bitCast(r1 & mask);
+                            w_hi0[ni] = @bitCast(r0 >> @splat(4));
+                            w_hi1[ni] = @bitCast(r1 >> @splat(4));
+                        }
+                        const d1_v: V4 = d1_arr;
+                        const m1_v: V4 = m1_arr;
+                        const d2_v: V4 = d2_arr;
+                        const m2_v: V4 = m2_arr;
+                        inline for (0..4) |mi| {
+                            const xb0 = xqs[mi][xb_idx * 34 ..][0..34];
+                            const dx0: V4 = @splat(readF16(xb0[0..2]));
+                            const xq0_p: *const [32]i8 = @ptrCast(xb0[2..34]);
+                            const x0_lo = loadI8x16(xq0_p[0..16]);
+                            const x0_hi = loadI8x16(xq0_p[16..32]);
+                            const xsum0: V4 = @splat(-@as(f32, @floatFromInt(sum32I8(x0_lo, x0_hi))));
+
+                            const xb1 = xqs[mi][(xb_idx + 1) * 34 ..][0..34];
+                            const dx1: V4 = @splat(readF16(xb1[0..2]));
+                            const xq1_p: *const [32]i8 = @ptrCast(xb1[2..34]);
+                            const x1_lo = loadI8x16(xq1_p[0..16]);
+                            const x1_hi = loadI8x16(xq1_p[16..32]);
+                            const xsum1: V4 = @splat(-@as(f32, @floatFromInt(sum32I8(x1_lo, x1_hi))));
+
+                            const isums0 = dot32I8x4(w_lo0[0], w_lo1[0], w_lo0[1], w_lo1[1], w_lo0[2], w_lo1[2], w_lo0[3], w_lo1[3], x0_lo, x0_hi);
+                            const isums1 = dot32I8x4(w_hi0[0], w_hi1[0], w_hi0[1], w_hi1[1], w_hi0[2], w_hi1[2], w_hi0[3], w_hi1[3], x1_lo, x1_hi);
+                            const t0 = @mulAdd(V4, @as(V4, @floatFromInt(isums0)), d1_v, xsum0 * m1_v);
+                            const t1 = @mulAdd(V4, @as(V4, @floatFromInt(isums1)), d2_v, xsum1 * m2_v);
+                            acc[mi] = @mulAdd(V4, t0, dx0, acc[mi]);
+                            acc[mi] = @mulAdd(V4, t1, dx1, acc[mi]);
+                        }
+                        is += 2;
+                        q_off += 32;
+                        xb_idx += 2;
+                    }
+                }
+                return .{ acc[0], acc[1], acc[2], acc[3] };
+            }
+        },
+        .q5_k => {
+            if (xq0 != null and xq1 != null and xq2 != null and xq3 != null) {
+                const xqs = [4][]const u8{ xq0.?, xq1.?, xq2.?, xq3.? };
+                const ws = [4][]const u8{ w0, w1, w2, w3 };
+                const mask: @Vector(16, u8) = @splat(0x0F);
+                const zero_u8: @Vector(16, u8) = @splat(0);
+                const zero_i8: @Vector(16, i8) = @splat(0);
+                const bit16: @Vector(16, i8) = @splat(16);
+                const nb = k / 256;
+                var acc: [4]V4 = @splat(@splat(0.0));
+                for (0..nb) |b| {
+                    var ds: [4]f32 = undefined;
+                    var dmins: [4]f32 = undefined;
+                    var qh0s: [4]@Vector(16, u8) = undefined;
+                    var qh1s: [4]@Vector(16, u8) = undefined;
+                    inline for (0..4) |ni| {
+                        const blk = ws[ni][b * 176 ..][0..176];
+                        ds[ni] = readF16(blk[0..2]);
+                        dmins[ni] = readF16(blk[2..4]);
+                        qh0s[ni] = blk[16..32].*;
+                        qh1s[ni] = blk[32..48].*;
+                    }
+                    var is: usize = 0;
+                    var q_off: usize = 0;
+                    var xb_idx: usize = b * 8;
+                    var m1_bit: u8 = 1;
+                    var m2_bit: u8 = 2;
+                    for (0..4) |_| {
+                        const m1v: @Vector(16, u8) = @splat(m1_bit);
+                        const m2v: @Vector(16, u8) = @splat(m2_bit);
+                        var d1_arr: [4]f32 = undefined;
+                        var m1_arr: [4]f32 = undefined;
+                        var d2_arr: [4]f32 = undefined;
+                        var m2_arr: [4]f32 = undefined;
+                        var w_lo0: [4]@Vector(16, i8) = undefined;
+                        var w_lo1: [4]@Vector(16, i8) = undefined;
+                        var w_hi0: [4]@Vector(16, i8) = undefined;
+                        var w_hi1: [4]@Vector(16, i8) = undefined;
+                        inline for (0..4) |ni| {
+                            const blk = ws[ni][b * 176 ..][0..176];
+                            const scales = blk[4..16];
+                            const sm0 = getScaleMinK4(is, scales);
+                            const sm1 = getScaleMinK4(is + 1, scales);
+                            d1_arr[ni] = ds[ni] * @as(f32, @floatFromInt(sm0.sc));
+                            m1_arr[ni] = dmins[ni] * @as(f32, @floatFromInt(sm0.m));
+                            d2_arr[ni] = ds[ni] * @as(f32, @floatFromInt(sm1.sc));
+                            m2_arr[ni] = dmins[ni] * @as(f32, @floatFromInt(sm1.m));
+                            const qs = blk[48..176];
+                            const r0: @Vector(16, u8) = qs[q_off..][0..16].*;
+                            const r1: @Vector(16, u8) = qs[q_off + 16 ..][0..16].*;
+                            w_lo0[ni] = @as(@Vector(16, i8), @bitCast(r0 & mask)) + @select(i8, (qh0s[ni] & m1v) != zero_u8, bit16, zero_i8);
+                            w_lo1[ni] = @as(@Vector(16, i8), @bitCast(r1 & mask)) + @select(i8, (qh1s[ni] & m1v) != zero_u8, bit16, zero_i8);
+                            w_hi0[ni] = @as(@Vector(16, i8), @bitCast(r0 >> @splat(4))) + @select(i8, (qh0s[ni] & m2v) != zero_u8, bit16, zero_i8);
+                            w_hi1[ni] = @as(@Vector(16, i8), @bitCast(r1 >> @splat(4))) + @select(i8, (qh1s[ni] & m2v) != zero_u8, bit16, zero_i8);
+                        }
+                        const d1_v: V4 = d1_arr;
+                        const m1_v: V4 = m1_arr;
+                        const d2_v: V4 = d2_arr;
+                        const m2_v: V4 = m2_arr;
+                        inline for (0..4) |mi| {
+                            const xb0 = xqs[mi][xb_idx * 34 ..][0..34];
+                            const dx0: V4 = @splat(readF16(xb0[0..2]));
+                            const xq0_p: *const [32]i8 = @ptrCast(xb0[2..34]);
+                            const x0_lo = loadI8x16(xq0_p[0..16]);
+                            const x0_hi = loadI8x16(xq0_p[16..32]);
+                            const xsum0: V4 = @splat(-@as(f32, @floatFromInt(sum32I8(x0_lo, x0_hi))));
+
+                            const xb1 = xqs[mi][(xb_idx + 1) * 34 ..][0..34];
+                            const dx1: V4 = @splat(readF16(xb1[0..2]));
+                            const xq1_p: *const [32]i8 = @ptrCast(xb1[2..34]);
+                            const x1_lo = loadI8x16(xq1_p[0..16]);
+                            const x1_hi = loadI8x16(xq1_p[16..32]);
+                            const xsum1: V4 = @splat(-@as(f32, @floatFromInt(sum32I8(x1_lo, x1_hi))));
+
+                            const isums0 = dot32I8x4(w_lo0[0], w_lo1[0], w_lo0[1], w_lo1[1], w_lo0[2], w_lo1[2], w_lo0[3], w_lo1[3], x0_lo, x0_hi);
+                            const isums1 = dot32I8x4(w_hi0[0], w_hi1[0], w_hi0[1], w_hi1[1], w_hi0[2], w_hi1[2], w_hi0[3], w_hi1[3], x1_lo, x1_hi);
+                            const t0 = @mulAdd(V4, @as(V4, @floatFromInt(isums0)), d1_v, xsum0 * m1_v);
+                            const t1 = @mulAdd(V4, @as(V4, @floatFromInt(isums1)), d2_v, xsum1 * m2_v);
+                            acc[mi] = @mulAdd(V4, t0, dx0, acc[mi]);
+                            acc[mi] = @mulAdd(V4, t1, dx1, acc[mi]);
+                        }
+                        is += 2;
+                        q_off += 32;
+                        xb_idx += 2;
+                        m1_bit <<= 2;
+                        m2_bit <<= 2;
+                    }
+                }
+                return .{ acc[0], acc[1], acc[2], acc[3] };
+            }
+        },
+        .q6_k => {
+            if (xq0 != null and xq1 != null and xq2 != null and xq3 != null) {
+                const xqs = [4][]const u8{ xq0.?, xq1.?, xq2.?, xq3.? };
+                const ws = [4][]const u8{ w0, w1, w2, w3 };
+                const mask4: @Vector(16, u8) = @splat(0x0F);
+                const mask2: @Vector(16, u8) = @splat(0x03);
+                const thirty2: @Vector(16, i8) = @splat(32);
+                const nb = k / 256;
+                var acc: [4]V4 = @splat(@splat(0.0));
+                for (0..nb) |b| {
+                    var ds: [4]f32 = undefined;
+                    inline for (0..4) |ni| ds[ni] = readF16(ws[ni][b * 210 + 208 ..][0..2]);
+                    const d_v: V4 = ds;
+                    var ql_off: usize = 0;
+                    var qh_off: usize = 0;
+                    var sc_off: usize = 0;
+                    var xb_base: usize = b * 8;
+                    for (0..2) |_| {
+                        var qa_rows: [4][4]@Vector(16, i8) = undefined;
+                        var qb_rows: [4][4]@Vector(16, i8) = undefined;
+                        inline for (0..4) |ni| {
+                            const blk = ws[ni][b * 210 ..][0..210];
+                            const ql = blk[0..128];
+                            const qh = blk[128..192];
+                            const ql0a: @Vector(16, u8) = ql[ql_off..][0..16].*;
+                            const ql0b: @Vector(16, u8) = ql[ql_off + 16 ..][0..16].*;
+                            const ql1a: @Vector(16, u8) = ql[ql_off + 32 ..][0..16].*;
+                            const ql1b: @Vector(16, u8) = ql[ql_off + 48 ..][0..16].*;
+                            const qha: @Vector(16, u8) = qh[qh_off..][0..16].*;
+                            const qhb: @Vector(16, u8) = qh[qh_off + 16 ..][0..16].*;
+                            qa_rows[ni] = .{
+                                @as(@Vector(16, i8), @bitCast((ql0a & mask4) | ((qha & mask2) << @splat(4)))) - thirty2,
+                                @as(@Vector(16, i8), @bitCast((ql1a & mask4) | (((qha >> @splat(2)) & mask2) << @splat(4)))) - thirty2,
+                                @as(@Vector(16, i8), @bitCast((ql0a >> @splat(4)) | (((qha >> @splat(4)) & mask2) << @splat(4)))) - thirty2,
+                                @as(@Vector(16, i8), @bitCast((ql1a >> @splat(4)) | (((qha >> @splat(6)) & mask2) << @splat(4)))) - thirty2,
+                            };
+                            qb_rows[ni] = .{
+                                @as(@Vector(16, i8), @bitCast((ql0b & mask4) | ((qhb & mask2) << @splat(4)))) - thirty2,
+                                @as(@Vector(16, i8), @bitCast((ql1b & mask4) | (((qhb >> @splat(2)) & mask2) << @splat(4)))) - thirty2,
+                                @as(@Vector(16, i8), @bitCast((ql0b >> @splat(4)) | (((qhb >> @splat(4)) & mask2) << @splat(4)))) - thirty2,
+                                @as(@Vector(16, i8), @bitCast((ql1b >> @splat(4)) | (((qhb >> @splat(6)) & mask2) << @splat(4)))) - thirty2,
+                            };
+                        }
+                        var half_sums: [4]V4 = @splat(@splat(0.0));
+                        inline for (0..4) |g| {
+                            var sa_arr: [4]f32 = undefined;
+                            var sb_arr: [4]f32 = undefined;
+                            inline for (0..4) |ni| {
+                                const sc = ws[ni][b * 210 + 192 ..][0..16];
+                                sa_arr[ni] = @floatFromInt(@as(i8, @bitCast(sc[sc_off + g * 2])));
+                                sb_arr[ni] = @floatFromInt(@as(i8, @bitCast(sc[sc_off + g * 2 + 1])));
+                            }
+                            const sa_v: V4 = sa_arr;
+                            const sb_v: V4 = sb_arr;
+                            inline for (0..4) |mi| {
+                                const xb = xqs[mi][(xb_base + g) * 34 ..][0..34];
+                                const dx_v: V4 = @splat(readF16(xb[0..2]));
+                                const xq_ptr: *const [32]i8 = @ptrCast(xb[2..34]);
+                                const x_lo = loadI8x16(xq_ptr[0..16]);
+                                const x_hi = loadI8x16(xq_ptr[16..32]);
+                                var da_arr: [4]f32 = undefined;
+                                var db_arr: [4]f32 = undefined;
+                                inline for (0..4) |ni| {
+                                    da_arr[ni] = @floatFromInt(dot16I8(qa_rows[ni][g], x_lo));
+                                    db_arr[ni] = @floatFromInt(dot16I8(qb_rows[ni][g], x_hi));
+                                }
+                                const term = @mulAdd(V4, sa_v, @as(V4, da_arr), sb_v * @as(V4, db_arr));
+                                half_sums[mi] = @mulAdd(V4, dx_v, term, half_sums[mi]);
+                            }
+                        }
+                        inline for (0..4) |mi| acc[mi] = @mulAdd(V4, d_v, half_sums[mi], acc[mi]);
+                        ql_off += 64;
+                        qh_off += 32;
+                        sc_off += 8;
+                        xb_base += 4;
+                    }
+                }
+                return .{ acc[0], acc[1], acc[2], acc[3] };
+            }
+        },
         .q5_1 => {
             if (xq0 != null and xq1 != null and xq2 != null and xq3 != null) {
                 const xqs = [4][]const u8{ xq0.?, xq1.?, xq2.?, xq3.? };
@@ -2666,4 +3004,32 @@ test "Q8_0, Q5_0, Q4_0, and F16 quantize + dequantize + fused vecDot match refer
     const s8_q5_1 = vecDot8Q5_1Stride(&w8_q5_1, rb_q5_1, &x_q8, k, false);
     const v8_q5_1 = vecDot8(.q5_1, .{ &w_q5_1, &w_q5_1, &w_q5_1, &w_q5_1, &w_q5_1, &w_q5_1, &w_q5_1, &w_q5_1 }, &x_f32, &x_q8);
     for (0..8) |r| try std.testing.expectApproxEqAbs(v8_q5_1[r], s8_q5_1[r], 1e-5);
+
+    // Verify Q4_1 stride-direct 8-row GEMV + BF16 / Q4_K / Q5_K / Q6_K matMul4x4!
+    var w8_q4_1: [8 * ((k / 32) * 20)]u8 = undefined;
+    const rb_q4_1 = (k / 32) * 20;
+    for (0..8) |r| @memcpy(w8_q4_1[r * rb_q4_1 .. (r + 1) * rb_q4_1], &w_q4_1);
+    const s8_q4_1 = vecDot8Q4_1Stride(&w8_q4_1, rb_q4_1, &x_q8, k, false);
+    const v8_q4_1 = vecDot8(.q4_1, .{ &w_q4_1, &w_q4_1, &w_q4_1, &w_q4_1, &w_q4_1, &w_q4_1, &w_q4_1, &w_q4_1 }, &x_f32, &x_q8);
+    for (0..8) |r| try std.testing.expectApproxEqAbs(v8_q4_1[r], s8_q4_1[r], 1e-5);
+
+    var w_bf16: [k * 2]u8 = undefined;
+    for (0..k) |i| {
+        const bits: u32 = @bitCast(w_f32[i]);
+        std.mem.writeInt(u16, w_bf16[i * 2 ..][0..2], @truncate(bits >> 16), .little);
+    }
+    const m_bf16 = matMul4x4(.bf16, &w_bf16, &w_bf16, &w_bf16, &w_bf16, &x_f32, &x_f32, &x_f32, &x_f32, null, null, null, null);
+    for (0..4) |r| for (0..4) |c| try std.testing.expectApproxEqAbs(ref_dot, m_bf16[r][c], 0.15);
+
+    const ref_q4k = vecDot(.q4_k, &q4k_blk, &x_f32, &x_q8);
+    const m_q4k = matMul4x4(.q4_k, &q4k_blk, &q4k_blk, &q4k_blk, &q4k_blk, &x_f32, &x_f32, &x_f32, &x_f32, &x_q8, &x_q8, &x_q8, &x_q8);
+    for (0..4) |r| for (0..4) |c| try std.testing.expectApproxEqAbs(ref_q4k, m_q4k[r][c], 1e-4);
+
+    const ref_q5k = vecDot(.q5_k, &q5k_blk, &x_f32, &x_q8);
+    const m_q5k = matMul4x4(.q5_k, &q5k_blk, &q5k_blk, &q5k_blk, &q5k_blk, &x_f32, &x_f32, &x_f32, &x_f32, &x_q8, &x_q8, &x_q8, &x_q8);
+    for (0..4) |r| for (0..4) |c| try std.testing.expectApproxEqAbs(ref_q5k, m_q5k[r][c], 1e-4);
+
+    const ref_q6k = vecDot(.q6_k, &q6k_blk, &x_f32, &x_q8);
+    const m_q6k = matMul4x4(.q6_k, &q6k_blk, &q6k_blk, &q6k_blk, &q6k_blk, &x_f32, &x_f32, &x_f32, &x_f32, &x_q8, &x_q8, &x_q8, &x_q8);
+    for (0..4) |r| for (0..4) |c| try std.testing.expectApproxEqAbs(ref_q6k, m_q6k[r][c], 1e-4);
 }
