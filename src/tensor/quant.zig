@@ -692,17 +692,15 @@ inline fn dot32I8(w0: @Vector(16, i8), w1: @Vector(16, i8), x0: @Vector(16, i8),
         const w1_16: @Vector(16, i16) = w1;
         const x0_16: @Vector(16, i16) = x0;
         const x1_16: @Vector(16, i16) = x1;
-        var p0: @Vector(8, i32) = undefined;
-        var p1: @Vector(8, i32) = undefined;
-        asm (
-            \\vpmaddwd %[x0], %[w0], %[p0]
-            \\vpmaddwd %[x1], %[w1], %[p1]
-            : [p0] "=x" (p0),
-              [p1] "=x" (p1),
-            : [w0] "x" (w0_16),
-              [x0] "x" (x0_16),
-              [w1] "x" (w1_16),
-              [x1] "x" (x1_16),
+        const p0 = asm ("vpmaddwd %[x], %[w], %[out]"
+            : [out] "=x" (-> @Vector(8, i32)),
+            : [w] "x" (w0_16),
+              [x] "x" (x0_16),
+        );
+        const p1 = asm ("vpmaddwd %[x], %[w], %[out]"
+            : [out] "=x" (-> @Vector(8, i32)),
+            : [w] "x" (w1_16),
+              [x] "x" (x1_16),
         );
         return @reduce(.Add, p0 + p1);
     } else {
