@@ -343,7 +343,7 @@ pub fn loadModelSpec(
         w.print("[asr] Downloading preset '{s}' (~{d} MB) to {s}...\n", .{ preset.alias, preset.approx_mb, cached_path }) catch {};
         w.flush() catch {};
     }
-    const dl = try downloadModel(allocator, io, preset.alias, cache_dir);
+    const dl = try downloadModelWithProgress(allocator, io, preset.alias, cache_dir, status_writer);
     defer allocator.free(dl.path);
     if (status_writer) |w| {
         w.print("[asr] Cached {s} ({d} bytes, sha256={s})\n", .{ dl.path, dl.bytes, dl.sha256[0..16] }) catch {};
@@ -409,17 +409,21 @@ const HashingFileWriter = struct {
     file: std.Io.File,
     hasher: std.crypto.hash.sha2.Sha256,
     total_bytes: usize = 0,
+    status_writer: ?*std.Io.Writer = null,
+    next_report_bytes: usize = 4 * 1024 * 1024,
+    reported_any: bool = false,
     interface: std.Io.Writer,
 
     const vtable: std.Io.Writer.VTable = .{
         .drain = drain,
     };
 
-    fn init(io: std.Io, file: std.Io.File, buf: []u8) HashingFileWriter {
+    fn init(io: std.Io, file: std.Io.File, buf: []u8, status_writer: ?*std.Io.Writer) HashingFileWriter {
         return .{
             .io = io,
             .file = file,
             .hasher = std.crypto.hash.sha2.Sha256.init(.{}),
+            .status_writer = status_writer,
             .interface = .{
                 .vtable = &vtable,
                 .buffer = buf,
@@ -432,6 +436,18 @@ const HashingFileWriter = struct {
         self.file.writeStreamingAll(self.io, chunk) catch return error.WriteFailed;
         self.hasher.update(chunk);
         self.total_bytes += chunk.len;
+        if (self.status_writer) |sw| {
+            if (self.total_bytes >= self.next_report_bytes) {
+                sw.print("\r[asr] Downloaded {d:.1} MB...", .{
+                    @as(f64, @floatFromInt(self.total_bytes)) / (1024.0 * 1024.0),
+                }) catch {};
+                sw.flush() catch {};
+                self.reported_any = true;
+                while (self.next_report_bytes <= self.total_bytes) {
+                    self.next_report_bytes += 4 * 1024 * 1024;
+                }
+            }
+        }
     }
 
     fn drain(w: *std.Io.Writer, data: []const []const u8, splat: usize) std.Io.Writer.Error!usize {
@@ -454,10 +470,22 @@ const HashingFileWriter = struct {
     }
 };
 
+pub const DownloadResult = struct {
+    path: []u8,
+    sha256: [64]u8,
+    bytes: usize,
+};
+
 /// Stream-download a model over HTTPS (following redirects) into `dest_dir` via a temporary `.part`
-/// file with incremental SHA-256 hashing and atomic rename (constant ~64 KiB RAM even for 3.1 GB
-/// `large-v3`, and never leaves corrupt partial files on interruption!).
-pub fn downloadModel(allocator: std.mem.Allocator, io: std.Io, spec: []const u8, dest_dir: []const u8) !struct { path: []u8, sha256: [64]u8, bytes: usize } {
+/// file with incremental SHA-256 hashing, atomic rename, exponential-backoff retries (up to 3
+/// attempts on transient HTTP 429/5xx or network errors), and optional live MB progress reporting.
+pub fn downloadModelWithProgress(
+    allocator: std.mem.Allocator,
+    io: std.Io,
+    spec: []const u8,
+    dest_dir: []const u8,
+    status_writer: ?*std.Io.Writer,
+) !DownloadResult {
     const resolved = try resolveModelUrl(allocator, spec);
     defer allocator.free(resolved.url);
     defer allocator.free(resolved.filename);
@@ -468,41 +496,87 @@ pub fn downloadModel(allocator: std.mem.Allocator, io: std.Io, spec: []const u8,
 
     const part_path = try std.fmt.allocPrint(allocator, "{s}.part", .{out_path});
     defer allocator.free(part_path);
-
-    var part_file = try std.Io.Dir.cwd().createFile(io, part_path, .{ .truncate = true });
-    var file_open = true;
-    errdefer {
-        if (file_open) part_file.close(io);
-        std.Io.Dir.cwd().deleteFile(io, part_path) catch {};
-    }
+    errdefer std.Io.Dir.cwd().deleteFile(io, part_path) catch {};
 
     const io_buf = try allocator.alloc(u8, 64 * 1024);
     defer allocator.free(io_buf);
-    var hw = HashingFileWriter.init(io, part_file, io_buf);
 
-    var client: std.http.Client = .{ .allocator = allocator, .io = io };
-    defer client.deinit();
+    const max_attempts: usize = 3;
+    var last_err: anyerror = error.DownloadFailed;
 
-    var redirect_buf: [16 * 1024]u8 = undefined;
-    const res = try client.fetch(.{
-        .location = .{ .url = resolved.url },
-        .method = .GET,
-        .response_writer = &hw.interface,
-        .redirect_buffer = &redirect_buf,
-    });
-    if (@backingInt(res.status) >= 400) return error.DownloadFailed;
-    try hw.interface.flush();
-    if (hw.total_bytes == 0) return error.DownloadFailed;
+    for (0..max_attempts) |attempt| {
+        var part_file = try std.Io.Dir.cwd().createFile(io, part_path, .{ .truncate = true });
+        var file_open = true;
+        defer if (file_open) part_file.close(io);
 
-    part_file.close(io);
-    file_open = false;
+        var hw = HashingFileWriter.init(io, part_file, io_buf, status_writer);
+        var client: std.http.Client = .{ .allocator = allocator, .io = io };
+        defer client.deinit();
 
-    try std.Io.Dir.cwd().rename(part_path, std.Io.Dir.cwd(), out_path, io);
+        var redirect_buf: [16 * 1024]u8 = undefined;
+        const fetch_res = client.fetch(.{
+            .location = .{ .url = resolved.url },
+            .method = .GET,
+            .response_writer = &hw.interface,
+            .redirect_buffer = &redirect_buf,
+        });
 
-    var digest: [32]u8 = undefined;
-    hw.hasher.final(&digest);
-    const sha_hex = std.fmt.bytesToHex(digest, .lower);
-    return .{ .path = out_path, .sha256 = sha_hex, .bytes = hw.total_bytes };
+        var retryable = false;
+        if (fetch_res) |res| {
+            const code = @backingInt(res.status);
+            if (code >= 400) {
+                last_err = error.DownloadFailed;
+                retryable = (code == 429 or code >= 500);
+            } else {
+                hw.interface.flush() catch |err| {
+                    last_err = err;
+                    retryable = true;
+                };
+                if (!retryable and hw.total_bytes > 0) {
+                    if (hw.reported_any) {
+                        if (status_writer) |sw| {
+                            sw.writeByte('\n') catch {};
+                            sw.flush() catch {};
+                        }
+                    }
+                    part_file.close(io);
+                    file_open = false;
+                    try std.Io.Dir.cwd().rename(part_path, std.Io.Dir.cwd(), out_path, io);
+
+                    var digest: [32]u8 = undefined;
+                    hw.hasher.final(&digest);
+                    const sha_hex = std.fmt.bytesToHex(digest, .lower);
+                    return .{ .path = out_path, .sha256 = sha_hex, .bytes = hw.total_bytes };
+                } else if (!retryable) {
+                    last_err = error.DownloadFailed;
+                    retryable = true;
+                }
+            }
+        } else |err| {
+            last_err = err;
+            retryable = true;
+        }
+
+        if (!retryable or attempt + 1 >= max_attempts) return last_err;
+
+        const delay_ms: i64 = @as(i64, 1000) << @intCast(attempt);
+        if (status_writer) |sw| {
+            if (hw.reported_any) sw.writeByte('\n') catch {};
+            sw.print("[asr] Download interrupted ({s}), retrying attempt {d}/{d} in {d}ms...\n", .{
+                @errorName(last_err),
+                attempt + 2,
+                max_attempts,
+                delay_ms,
+            }) catch {};
+            sw.flush() catch {};
+        }
+        io.sleep(.fromMilliseconds(delay_ms), .awake) catch {};
+    }
+    return last_err;
+}
+
+pub fn downloadModel(allocator: std.mem.Allocator, io: std.Io, spec: []const u8, dest_dir: []const u8) !DownloadResult {
+    return downloadModelWithProgress(allocator, io, spec, dest_dir, null);
 }
 
 test "resolveModelUrl resolves built-in Whisper presets" {

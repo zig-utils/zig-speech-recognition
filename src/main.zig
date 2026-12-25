@@ -102,6 +102,12 @@ fn runTranscribeOrTranslate(ctx: *cli.BaseCommand.ParseContext, task: speech.dec
         return error.InvalidFormat;
     };
 
+    // Auto-detect Moonshine `.safetensors` checkpoints and dispatch directly to the variable-length
+    // Moonshine waveform engine (no 30s padding overhead!).
+    if (std.mem.endsWith(u8, model_path, ".safetensors")) {
+        if (try maybeRunMoonshineTranscribe(app, ctx, model_path, out_fmt, arg_count)) return;
+    }
+
     var model = try loadModelWithOptionalLora(app, model_path, ctx.getOption("lora"));
     defer model.deinit(a);
 
@@ -392,6 +398,110 @@ fn runTranscribeOrTranslate(ctx: *cli.BaseCommand.ParseContext, task: speech.dec
             );
         }
     }
+}
+
+fn maybeRunMoonshineTranscribe(
+    app: *AppContext,
+    ctx: *cli.BaseCommand.ParseContext,
+    model_path: []const u8,
+    out_fmt: speech.OutputFormat,
+    arg_count: usize,
+) !bool {
+    const a = app.allocator;
+    const st_bytes = std.Io.Dir.cwd().readFileAlloc(app.io, model_path, a, .limited(2 * 1024 * 1024 * 1024)) catch return false;
+    defer a.free(st_bytes);
+
+    var parsed = speech.model.safetensors.parseHeader(a, st_bytes) catch return false;
+    const is_ms = speech.model.MoonshineModel.isMoonshineSafetensors(&parsed);
+    parsed.deinit(a);
+    if (!is_ms) return false;
+
+    var vocab_bytes: ?[]u8 = null;
+    defer if (vocab_bytes) |vb| a.free(vb);
+    if (std.fs.path.dirname(model_path)) |dir| {
+        const vp = try std.fs.path.join(a, &.{ dir, "vocab.json" });
+        defer a.free(vp);
+        vocab_bytes = std.Io.Dir.cwd().readFileAlloc(app.io, vp, a, .limited(32 * 1024 * 1024)) catch null;
+    }
+
+    var ms = try speech.model.MoonshineModel.loadFromSafetensors(a, st_bytes, vocab_bytes);
+    defer ms.deinit(a);
+
+    const threads: usize = if (ctx.getOption("threads")) |ts| std.fmt.parseInt(usize, ts, 10) catch 4 else 4;
+    const max_line_width: usize = if (ctx.getOption("max-line-width")) |mlw| std.fmt.parseInt(usize, mlw, 10) catch 42 else 42;
+    const max_words_per_cue: usize = if (ctx.getOption("max-words-per-cue")) |mwc| std.fmt.parseInt(usize, mwc, 10) catch 0 else 0;
+    const out_dir = ctx.getOption("output-dir");
+    const pre_opts = speech.audio.ingest.PreprocessOptions{
+        .remove_dc = true,
+        .highpass_80hz = ctx.hasOption("highpass"),
+        .normalize_rms = ctx.hasOption("normalize"),
+    };
+    const render_opts = speech.formats.RenderOptions{
+        .max_line_width = max_line_width,
+        .max_words_per_cue = max_words_per_cue,
+    };
+
+    for (0..arg_count) |ai| {
+        const audio_path = ctx.getArgument(ai) orelse continue;
+        const mono = try loadAudioFromPathOrStdin(app, audio_path, pre_opts);
+        defer mono.deinit(a);
+
+        const t0 = std.Io.Clock.awake.now(app.io).nanoseconds;
+        const text = try ms.transcribeGreedy(a, mono.samples, 1, 2, 256, threads);
+        defer a.free(text);
+        const proc_ms: u32 = @intCast(@min(@as(i64, std.math.maxInt(u32)), @max(0, @divTrunc(std.Io.Clock.awake.now(app.io).nanoseconds - t0, 1_000_000))));
+        const dur_ms = mono.durationMs();
+        const rtf: f32 = if (dur_ms > 0) @as(f32, @floatFromInt(proc_ms)) / @as(f32, @floatFromInt(dur_ms)) else 0.0;
+
+        var lang_buf = [_]u8{ 'e', 'n' };
+        var seg_arr = [_]speech.Segment{.{
+            .id = 0,
+            .start_ms = 0,
+            .end_ms = dur_ms,
+            .text = text,
+        }};
+        const transcript = speech.Transcript{
+            .text = text,
+            .language = &lang_buf,
+            .language_prob = 1.0,
+            .duration_ms = dur_ms,
+            .processing_ms = proc_ms,
+            .rtf = rtf,
+            .segments = if (text.len > 0) seg_arr[0..1] else seg_arr[0..0],
+        };
+
+        const rendered = try speech.formats.renderWithOptions(a, transcript, out_fmt, render_opts);
+        defer a.free(rendered);
+
+        if (out_dir) |odir| {
+            try std.Io.Dir.cwd().createDirPath(app.io, odir);
+            const base = std.fs.path.basename(audio_path);
+            const stem = std.fs.path.stem(base);
+            const fname = try std.fmt.allocPrint(a, "{s}.{s}", .{ stem, out_fmt.fileExtension() });
+            defer a.free(fname);
+            const dest = try std.fs.path.join(a, &.{ odir, fname });
+            defer a.free(dest);
+            try std.Io.Dir.cwd().writeFile(app.io, .{ .sub_path = dest, .data = rendered });
+        } else if (ctx.getOption("output")) |out_path| {
+            if (std.fs.path.dirname(out_path)) |dir| {
+                if (dir.len > 0) try std.Io.Dir.cwd().createDirPath(app.io, dir);
+            }
+            try std.Io.Dir.cwd().writeFile(app.io, .{ .sub_path = out_path, .data = rendered });
+        } else {
+            if (arg_count > 1 and out_fmt == .txt) {
+                try app.stdout.print("=== {s} ===\n", .{audio_path});
+            }
+            try app.stdout.writeAll(rendered);
+        }
+
+        if (ctx.hasOption("stats")) {
+            try app.stderr.print(
+                "[asr] {s} arch=moonshine dur={d}ms proc={d}ms rtf={d:.3}\n",
+                .{ audio_path, dur_ms, proc_ms, rtf },
+            );
+        }
+    }
+    return true;
 }
 
 fn actionTranscribe(ctx: *cli.BaseCommand.ParseContext) !void {
@@ -897,7 +1007,13 @@ fn actionModelsGet(ctx: *cli.BaseCommand.ParseContext) !void {
         return error.MissingArgument;
     };
     const dest_dir = ctx.getOption("output") orelse ".zsr-models";
-    const dl = try speech.model.hub.downloadModel(a, app.io, spec, dest_dir);
+    const dl = try speech.model.hub.downloadModelWithProgress(
+        a,
+        app.io,
+        spec,
+        dest_dir,
+        if (ctx.wantsJson()) null else app.stderr,
+    );
     defer a.free(dl.path);
     if (ctx.wantsJson()) {
         try app.stdout.print(
