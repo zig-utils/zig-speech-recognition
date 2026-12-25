@@ -15,6 +15,8 @@ pub const StreamOptions = struct {
     max_window_ms: u32 = 24_000,
     /// Number of consecutive matching hypotheses required to confirm words (default 2).
     agreement_n: usize = 2,
+    /// Minimum RMS speech energy required to trigger decoding (skips pure silence chunks!).
+    silence_rms_threshold: f32 = 0.004,
     decode: decoder.DecodeOptions = .{
         .without_timestamps = true,
         .temperature_fallback = false,
@@ -40,6 +42,7 @@ pub const StreamSession = struct {
     model: *const wm_mod.WhisperModel,
     opts: StreamOptions,
     pcm_buf: std.ArrayList(f32) = .empty,
+    prompt_tokens: std.ArrayList(u32) = .empty,
     samples_since_decode: usize = 0,
     total_samples_seen: u64 = 0,
     prev_hypothesis: []u8 = &.{},
@@ -55,11 +58,13 @@ pub const StreamSession = struct {
 
     pub fn deinit(self: *StreamSession) void {
         self.pcm_buf.deinit(self.allocator);
+        self.prompt_tokens.deinit(self.allocator);
         if (self.prev_hypothesis.len > 0) self.allocator.free(self.prev_hypothesis);
     }
 
     pub fn reset(self: *StreamSession) void {
         self.pcm_buf.clearRetainingCapacity();
+        self.prompt_tokens.clearRetainingCapacity();
         self.samples_since_decode = 0;
         self.total_samples_seen = 0;
         if (self.prev_hypothesis.len > 0) {
@@ -67,6 +72,13 @@ pub const StreamSession = struct {
             self.prev_hypothesis = &.{};
         }
         self.confirmed_prefix_len = 0;
+    }
+
+    fn bufferRms(samples: []const f32) f32 {
+        if (samples.len == 0) return 0.0;
+        var sq: f64 = 0.0;
+        for (samples) |s| sq += @as(f64, s) * @as(f64, s);
+        return @floatCast(@sqrt(sq / @as(f64, @floatFromInt(samples.len))));
     }
 
     /// Feed arbitrary 16 kHz mono float32 PCM samples and receive any newly confirmed
@@ -86,6 +98,23 @@ pub const StreamSession = struct {
             };
         }
         self.samples_since_decode = 0;
+
+        // Fast energy VAD gate: skip Whisper inference during pure silence pauses!
+        const check_len = @min(self.pcm_buf.items.len, step_samples * 2);
+        const tail_rms = bufferRms(self.pcm_buf.items[self.pcm_buf.items.len - check_len ..]);
+        if (tail_rms < self.opts.silence_rms_threshold and self.prev_hypothesis.len == 0) {
+            // Keep at most 1s of silence lead-in
+            if (self.pcm_buf.items.len > 16_000) {
+                const drop = self.pcm_buf.items.len - 16_000;
+                std.mem.copyForwards(f32, self.pcm_buf.items[0..16_000], self.pcm_buf.items[drop..]);
+                self.pcm_buf.items.len = 16_000;
+            }
+            return .{
+                .confirmed_text = try self.allocator.dupe(u8, ""),
+                .tentative_text = try self.allocator.dupe(u8, ""),
+                .audio_cursor_ms = cursor_ms,
+            };
+        }
 
         // Decode active rolling window with dynamic audio_ctx for low latency!
         const hyp = try self.decodeCurrentBuffer();
@@ -107,9 +136,21 @@ pub const StreamSession = struct {
         if (self.prev_hypothesis.len > 0) self.allocator.free(self.prev_hypothesis);
         self.prev_hypothesis = try self.allocator.dupe(u8, hyp);
 
-        // Trim rolling window if it exceeds `max_window_ms`
+        // Trim rolling window if it exceeds `max_window_ms`, carrying over confirmed context tokens!
         const max_samples: usize = (@as(usize, self.opts.max_window_ms) * 16_000) / 1000;
         if (self.pcm_buf.items.len > max_samples) {
+            if (self.confirmed_prefix_len > 0 and self.confirmed_prefix_len <= self.prev_hypothesis.len) {
+                const confirmed_slice = self.prev_hypothesis[0..self.confirmed_prefix_len];
+                if (self.model.tokenizer.encode(self.allocator, confirmed_slice)) |toks| {
+                    defer self.allocator.free(toks);
+                    try self.prompt_tokens.appendSlice(self.allocator, toks);
+                    if (self.prompt_tokens.items.len > 96) {
+                        const drop_t = self.prompt_tokens.items.len - 96;
+                        std.mem.copyForwards(u32, self.prompt_tokens.items[0..96], self.prompt_tokens.items[drop_t..]);
+                        self.prompt_tokens.items.len = 96;
+                    }
+                } else |_| {}
+            }
             const drop = self.pcm_buf.items.len - (max_samples / 2);
             std.mem.copyForwards(f32, self.pcm_buf.items[0 .. self.pcm_buf.items.len - drop], self.pcm_buf.items[drop..]);
             self.pcm_buf.items.len -= drop;
@@ -130,7 +171,7 @@ pub const StreamSession = struct {
     /// Flush end-of-stream: confirms all remaining tentative words.
     pub fn flush(self: *StreamSession) !StreamUpdate {
         const cursor_ms: u32 = @intCast((self.total_samples_seen * 1000) / 16_000);
-        if (self.pcm_buf.items.len < 800) {
+        if (self.pcm_buf.items.len < 800 or (bufferRms(self.pcm_buf.items) < self.opts.silence_rms_threshold and self.prev_hypothesis.len == 0)) {
             const rem = if (self.prev_hypothesis.len > self.confirmed_prefix_len)
                 std.mem.trim(u8, self.prev_hypothesis[self.confirmed_prefix_len..], " ")
             else
@@ -170,14 +211,24 @@ pub const StreamSession = struct {
         defer cross_kv.deinit(self.allocator);
         engine.precomputeCrossKV(self.model, &enc, &cross_kv, self.opts.decode.n_threads);
 
+        var dec_opts = self.opts.decode;
+        if (dec_opts.prompt_tokens.len == 0 and self.prompt_tokens.items.len > 0) {
+            dec_opts.prompt_tokens = self.prompt_tokens.items;
+        }
+
         const dur_ms: u32 = @intCast((self.pcm_buf.items.len * 1000) / 16_000);
-        const res = try decoder.decodeChunk(self.allocator, self.model, &cross_kv, dur_ms, self.opts.decode);
+        const res = try decoder.decodeChunk(self.allocator, self.model, &cross_kv, dur_ms, dec_opts);
         defer res.deinit(self.allocator);
         return self.allocator.dupe(u8, std.mem.trim(u8, res.text, " \t\r\n"));
     }
 };
 
-/// Return the byte length of the longest common word-aligned prefix between `a` and `b`.
+inline fn isTrailingPunct(c: u8) bool {
+    return c == ',' or c == '.' or c == ';' or c == ':' or c == '!' or c == '?';
+}
+
+/// Return the byte length in `b` of the longest common word-aligned prefix between `a` and `b`.
+/// Tolerates trailing punctuation instability on the last tentative word for lower streaming latency!
 pub fn longestCommonWordPrefix(a: []const u8, b: []const u8) usize {
     const limit = @min(a.len, b.len);
     var last_boundary: usize = 0;
@@ -190,11 +241,21 @@ pub fn longestCommonWordPrefix(a: []const u8, b: []const u8) usize {
         const b_at_end = (i == b.len) or (b[i] == ' ');
         if (a_at_end and b_at_end) return i;
     }
+    // Check if the mismatch is purely trailing punctuation on an otherwise matched word
+    if (i > last_boundary) {
+        const a_end = (i == a.len) or (a[i] == ' ') or (isTrailingPunct(a[i]) and (i + 1 == a.len or a[i + 1] == ' '));
+        const b_end = (i == b.len) or (b[i] == ' ') or (isTrailingPunct(b[i]) and (i + 1 == b.len or b[i + 1] == ' '));
+        if (a_end and b_end) {
+            if (i < b.len and isTrailingPunct(b[i])) return i + 1;
+            return i;
+        }
+    }
     return last_boundary;
 }
 
-test "longestCommonWordPrefix confirms only whole agreed words" {
+test "longestCommonWordPrefix confirms only whole agreed words (punctuation tolerant)" {
     try std.testing.expectEqual(@as(usize, 11), longestCommonWordPrefix("hello world foo", "hello world bar"));
     try std.testing.expectEqual(@as(usize, 5), longestCommonWordPrefix("hello world", "hello wor"));
     try std.testing.expectEqual(@as(usize, 0), longestCommonWordPrefix("alpha", "beta"));
+    try std.testing.expectEqual(@as(usize, 12), longestCommonWordPrefix("hello world", "hello world, next"));
 }

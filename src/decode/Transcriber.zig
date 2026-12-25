@@ -63,8 +63,12 @@ pub const TranscribeOptions = struct {
     hotwords: []const []const u8 = &.{},
     hotword_boost: f32 = 2.5,
     beam_size: usize = 1,
+    best_of: usize = 1,
     temperature: f32 = 0.0,
     temperature_fallback: bool = true,
+    compression_ratio_threshold: f32 = 2.4,
+    logprob_threshold: f32 = -1.0,
+    no_speech_threshold: f32 = 0.6,
     without_timestamps: bool = false,
     use_vad: bool = true,
     vad: vad_mod.VadOptions = .{},
@@ -177,8 +181,12 @@ pub fn transcribePcm16k(
             .task = opts.task,
             .language = opts.language,
             .beam_size = opts.beam_size,
+            .best_of = opts.best_of,
             .temperature = opts.temperature,
             .temperature_fallback = opts.temperature_fallback,
+            .compression_ratio_threshold = opts.compression_ratio_threshold,
+            .logprob_threshold = opts.logprob_threshold,
+            .no_speech_threshold = opts.no_speech_threshold,
             .without_timestamps = opts.without_timestamps,
             .prompt_tokens = if (opts.condition_on_previous_text) prev_tokens.items else &.{},
             .hotwords = if (hw_trie) |*t| t else null,
@@ -375,8 +383,6 @@ fn computeChunkWordTimings(
 
         var align_kv = try kv_mod.SelfKVCache.init(allocator, h.n_text_layer, h.n_text_ctx, h.n_text_state);
         defer align_kv.deinit(allocator);
-        const dummy_logits = try allocator.alloc(f32, h.n_vocab);
-        defer allocator.free(dummy_logits);
         const probs_buf = try allocator.alloc(f32, n_align_heads * seq.len * cross_kv.enc_len);
         defer allocator.free(probs_buf);
 
@@ -385,7 +391,8 @@ fn computeChunkWordTimings(
             .enc_len = cross_kv.enc_len,
             .n_tokens = seq.len,
         };
-        try engine.decodeTokens(allocator, model, seq, cross_kv, &align_kv, dummy_logits, false, &align_out, n_threads);
+        // Pass empty logits slice to skip the wasted 51,865-row vocab projection during DTW alignment!
+        try engine.decodeTokens(allocator, model, seq, cross_kv, &align_kv, &.{}, false, &align_out, n_threads);
 
         // Slice probabilities to `[n_align_heads, n_toks, enc_frames]` (skipping initial SOT row)
         const trimmed_w = try allocator.alloc(f32, n_align_heads * n_toks * enc_frames);

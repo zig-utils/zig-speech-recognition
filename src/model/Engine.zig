@@ -71,14 +71,14 @@ pub fn encodeMel(
     const c1 = try allocator.alloc(f32, d_model * use_mel_frames);
     defer allocator.free(c1);
     try ops.conv1d(allocator, mel_in, n_mels, use_mel_frames, &model.e_conv1_w, model.e_conv1_b, 3, 1, 1, c1, n_threads);
-    ops.geluInplace(c1);
+    ops.geluInplaceMT(c1, n_threads);
 
     // Conv2: [d_model, T] -> [d_model, T/2] (k=3, s=2, p=1) + GELU
     const enc_len = (use_mel_frames + 2 - 3) / 2 + 1;
     const c2 = try allocator.alloc(f32, d_model * enc_len);
     defer allocator.free(c2);
     try ops.conv1d(allocator, c1, d_model, use_mel_frames, &model.e_conv2_w, model.e_conv2_b, 3, 2, 1, c2, n_threads);
-    ops.geluInplace(c2);
+    ops.geluInplaceMT(c2, n_threads);
 
     // Transpose [d_model, enc_len] -> [enc_len, d_model] + add sinusoidal positional embedding
     const x = try allocator.alloc(f32, enc_len * d_model);
@@ -109,24 +109,24 @@ pub fn encodeMel(
 
     for (model.e_layers) |*layer| {
         // Pre-LN Self-Attention
-        ops.layerNorm(x, layer.attn_ln_w, layer.attn_ln_b, norm, enc_len, d_model, 1e-5);
+        ops.layerNormMT(x, layer.attn_ln_w, layer.attn_ln_b, norm, enc_len, d_model, 1e-5, n_threads);
         gemm.linearForward(enc_len, &layer.attn_q_w, norm, layer.attn_q_b, q, n_threads);
         gemm.linearForward(enc_len, &layer.attn_k_w, norm, null, k, n_threads);
         gemm.linearForward(enc_len, &layer.attn_v_w, norm, layer.attn_v_b, v, n_threads);
 
         ops.flashAttentionMT(q, k, v, attn_out, enc_len, enc_len, n_heads, head_dim, false, 0, null, n_threads);
         gemm.linearForward(enc_len, &layer.attn_out_w, attn_out, layer.attn_out_b, proj, n_threads);
-        for (x, proj) |*dst, p| dst.* += p;
+        ops.addInplace(x, proj);
 
         // Pre-LN MLP (Linear -> GELU -> Linear)
-        ops.layerNorm(x, layer.mlp_ln_w, layer.mlp_ln_b, norm, enc_len, d_model, 1e-5);
+        ops.layerNormMT(x, layer.mlp_ln_w, layer.mlp_ln_b, norm, enc_len, d_model, 1e-5, n_threads);
         gemm.linearForward(enc_len, &layer.mlp_0_w, norm, layer.mlp_0_b, mlp_h, n_threads);
-        ops.geluInplace(mlp_h);
+        ops.geluInplaceMT(mlp_h, n_threads);
         gemm.linearForward(enc_len, &layer.mlp_2_w, mlp_h, layer.mlp_2_b, proj, n_threads);
-        for (x, proj) |*dst, p| dst.* += p;
+        ops.addInplace(x, proj);
     }
 
-    ops.layerNorm(x, model.e_ln_post_w, model.e_ln_post_b, x, enc_len, d_model, 1e-5);
+    ops.layerNormMT(x, model.e_ln_post_w, model.e_ln_post_b, x, enc_len, d_model, 1e-5, n_threads);
     return .{ .hidden = x, .enc_len = enc_len, .d_model = d_model };
 }
 
@@ -303,7 +303,7 @@ pub fn decodeTokensWithWorkspace(
             n_threads,
         );
         gemm.linearForward(q_len, &layer.attn_out_w, attn_out, layer.attn_out_b, proj, n_threads);
-        for (x, proj) |*dst, p| dst.* += p;
+        ops.addInplace(x, proj);
 
         // 2. Cross-Attention (using precomputed CrossKVCache + optional DTW alignment capture!)
         ops.layerNorm(x, layer.cross_ln_w, layer.cross_ln_b, norm, q_len, d_model, 1e-5);
@@ -338,19 +338,22 @@ pub fn decodeTokensWithWorkspace(
             n_threads,
         );
         gemm.linearForward(q_len, &layer.cross_out_w, attn_out, layer.cross_out_b, proj, n_threads);
-        for (x, proj) |*dst, p| dst.* += p;
+        ops.addInplace(x, proj);
 
         // 3. MLP
         ops.layerNorm(x, layer.mlp_ln_w, layer.mlp_ln_b, norm, q_len, d_model, 1e-5);
         gemm.linearForward(q_len, &layer.mlp_0_w, norm, layer.mlp_0_b, mlp_h, n_threads);
-        ops.geluInplace(mlp_h);
+        ops.geluInplaceMT(mlp_h, n_threads);
         gemm.linearForward(q_len, &layer.mlp_2_w, mlp_h, layer.mlp_2_b, proj, n_threads);
-        for (x, proj) |*dst, p| dst.* += p;
+        ops.addInplace(x, proj);
     }
 
     self_kv.len = new_kv_len;
 
     // 4. Final LayerNorm + tied token embedding projection (`logits = norm(x) @ d_te^T`)
+    // Passing empty `logits_out` skips the 51,865-row vocab projection (huge speedup for DTW alignment!)
+    if (logits_out.len == 0) return;
+
     if (compute_all_logits) {
         ops.layerNorm(x, model.d_ln_w, model.d_ln_b, norm, q_len, d_model, 1e-5);
         gemm.linearForward(q_len, &model.d_te, norm, null, logits_out[0 .. q_len * n_vocab], n_threads);
@@ -362,6 +365,7 @@ pub fn decodeTokensWithWorkspace(
 }
 
 /// Detect spoken language probabilities from an encoded audio chunk via `<|startoftranscript|>` softmax.
+/// Computes ONLY the 99/100 language token rows of `d_te` (500x fewer MACs than full 51,865-row vocab!).
 /// Returns sorted descending `LanguageProb` list (caller frees slice).
 pub fn detectLanguage(
     allocator: std.mem.Allocator,
@@ -376,20 +380,41 @@ pub fn detectLanguage(
         return res;
     }
 
-    var self_kv = try SelfKVCache.init(allocator, model.hparams.n_text_layer, 4, model.hparams.n_text_state);
+    const d_model: usize = model.hparams.n_text_state;
+    var self_kv = try SelfKVCache.init(allocator, model.hparams.n_text_layer, 4, d_model);
     defer self_kv.deinit(allocator);
-    const logits = try allocator.alloc(f32, model.hparams.n_vocab);
-    defer allocator.free(logits);
+    var ws: DecodeWorkspace = .{};
+    defer ws.deinit(allocator);
 
     const sot_tok = [_]u32{sp.sot};
-    try decodeTokens(allocator, model, &sot_tok, cross_kv, &self_kv, logits, false, null, n_threads);
+    // Skip full 51,865-row vocab projection! Only compute final LayerNorm + the 99/100 language rows!
+    try decodeTokensWithWorkspace(allocator, &ws, model, &sot_tok, cross_kv, &self_kv, &.{}, false, null, n_threads);
+
+    ops.layerNorm(ws.x[0..d_model], model.d_ln_w, model.d_ln_b, ws.norm[0..d_model], 1, d_model, 1e-5);
+    const hidden = ws.norm[0..d_model];
 
     const n_langs: usize = @min(@as(usize, sp.n_langs), tok_mod.languages.len);
     const lang_logits = try allocator.alloc(f32, n_langs);
     defer allocator.free(lang_logits);
+
+    // Pre-quantize hidden once if d_te is Q8_0/Q4_0/Q5_0/Q5_1
+    var stack_q8: [(8192 / 32) * 34]u8 = undefined;
+    const use_q8 = switch (model.d_te.qtype) {
+        .q8_0, .q4_0, .q4_1, .q5_0, .q5_1 => (d_model % 32 == 0) and (d_model <= 8192),
+        else => false,
+    };
+    const h_q8: ?[]const u8 = if (use_q8) blk: {
+        const dst = stack_q8[0 .. (d_model / 32) * 34];
+        quant.quantizeRowQ8_0(hidden, dst);
+        break :blk dst;
+    } else null;
+
     for (0..n_langs) |i| {
         const tid: usize = @intCast(sp.lang_start + @as(u32, @intCast(i)));
-        lang_logits[i] = if (tid < logits.len) logits[tid] else -std.math.inf(f32);
+        lang_logits[i] = if (tid < model.d_te.rows)
+            quant.vecDot(model.d_te.qtype, model.d_te.rowSlice(tid), hidden, h_q8)
+        else
+            -std.math.inf(f32);
     }
     ops.softmaxInplace(lang_logits);
 

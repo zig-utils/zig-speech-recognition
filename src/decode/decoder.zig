@@ -28,6 +28,7 @@ pub const DecodeOptions = struct {
     /// Optional 2-letter language code ("en", "de", ...); null = auto-detect.
     language: ?[]const u8 = null,
     beam_size: usize = 1,
+    best_of: usize = 1,
     patience: f32 = 1.0,
     length_penalty: f32 = 1.0,
     temperature: f32 = 0.0,
@@ -288,14 +289,32 @@ pub fn decodeChunk(
     errdefer if (best_attempt) |ba| ba.deinit(allocator);
 
     for (schedule, 0..) |temp, ti| {
-        const attempt = try decodeOnce(allocator, model, cross_kv, prompt, lang_code, lang_prob, audio_duration_ms, temp, ti, opts);
+        // When temperature > 0 and best_of > 1, sample N candidates and pick highest avg_logprob!
+        const n_samples: usize = if (temp > 0.0 and opts.best_of > 1) opts.best_of else 1;
+        var attempt: ?DecodedChunk = null;
+        errdefer if (attempt) |at| at.deinit(allocator);
+        for (0..n_samples) |si| {
+            const cand = try decodeOnce(allocator, model, cross_kv, prompt, lang_code, lang_prob, audio_duration_ms, temp, ti * 31 + si, opts);
+            if (attempt) |prev| {
+                if (cand.avg_logprob > prev.avg_logprob) {
+                    prev.deinit(allocator);
+                    attempt = cand;
+                } else {
+                    cand.deinit(allocator);
+                }
+            } else {
+                attempt = cand;
+            }
+        }
+        const cur = attempt.?;
 
-        const high_comp = attempt.compression_ratio > opts.compression_ratio_threshold;
-        const low_lp = attempt.avg_logprob < opts.logprob_threshold;
-        const is_silent = attempt.no_speech_prob > opts.no_speech_threshold and low_lp;
+        const high_comp = cur.compression_ratio > opts.compression_ratio_threshold;
+        const low_lp = cur.avg_logprob < opts.logprob_threshold;
+        const is_silent = (cur.no_speech_prob > opts.no_speech_threshold and low_lp) or
+            (cur.no_speech_prob > 0.45 and isKnownSilenceHallucination(cur.text));
 
         if (is_silent) {
-            attempt.deinit(allocator);
+            cur.deinit(allocator);
             if (best_attempt) |ba| ba.deinit(allocator);
             return .{
                 .tokens = try allocator.alloc(u32, 0),
@@ -304,7 +323,7 @@ pub fn decodeChunk(
                 .language = lang_code,
                 .language_prob = lang_prob,
                 .avg_logprob = 0.0,
-                .no_speech_prob = attempt.no_speech_prob,
+                .no_speech_prob = cur.no_speech_prob,
                 .compression_ratio = 1.0,
                 .temperature_used = temp,
                 .fallback_triggered = false,
@@ -312,13 +331,33 @@ pub fn decodeChunk(
         }
         if (!high_comp and !low_lp) {
             if (best_attempt) |ba| ba.deinit(allocator);
-            return attempt;
+            return cur;
         }
         if (best_attempt) |ba| ba.deinit(allocator);
-        best_attempt = attempt;
+        best_attempt = cur;
     }
 
     return best_attempt.?;
+}
+
+fn isKnownSilenceHallucination(raw: []const u8) bool {
+    const t = std.mem.trim(u8, raw, " \t\r\n");
+    if (t.len == 0) return true;
+    const phrases = [_][]const u8{
+        "[BLANK_AUDIO]",
+        "(music)",
+        "[music]",
+        "Thank you.",
+        "Thank you for watching.",
+        "Thanks for watching.",
+        "Thanks for watching!",
+        "Please subscribe.",
+        "...",
+    };
+    for (phrases) |p| {
+        if (std.ascii.eqlIgnoreCase(t, p)) return true;
+    }
+    return false;
 }
 
 fn decodeOnce(
