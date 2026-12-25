@@ -468,15 +468,22 @@ fn executeTranscription(
         }
     }
 
-    var redact_cats: std.ArrayList(speech.decode.redact.RedactCategory) = .empty;
-    defer redact_cats.deinit(a);
-    if (form.getText("redact")) |rc| {
-        var it = std.mem.tokenizeAny(u8, rc, ",;");
-        while (it.next()) |tok| {
-            if (speech.decode.redact.RedactCategory.fromName(std.mem.trim(u8, tok, " \t"))) |c| {
-                redact_cats.append(a, c) catch {};
-            }
-        }
+    const redact_cats = if (form.getText("redact")) |rc|
+        speech.decode.redact.RedactCategory.parseList(a, rc) catch a.alloc(speech.decode.redact.RedactCategory, 0) catch unreachable
+    else
+        a.alloc(speech.decode.redact.RedactCategory, 0) catch unreachable;
+    defer a.free(redact_cats);
+
+    const hotword_boost: f32 = if (form.getText("hotword_boost")) |hb|
+        std.fmt.parseFloat(f32, hb) catch 2.5
+    else
+        2.5;
+    var vad_opts = speech.audio.vad.VadOptions{};
+    if (form.getText("vad_min_silence_ms")) |ms| {
+        vad_opts.min_silence_ms = std.fmt.parseInt(u32, ms, 10) catch vad_opts.min_silence_ms;
+    }
+    if (form.getText("vad_speech_pad_ms")) |ms| {
+        vad_opts.speech_pad_ms = std.fmt.parseInt(u32, ms, 10) catch vad_opts.speech_pad_ms;
     }
 
     const num_speakers: usize = if (form.getText("speakers")) |sp_s|
@@ -557,18 +564,20 @@ fn executeTranscription(
         .language = form.getText("language"),
         .prompt = form.getText("prompt"),
         .hotwords = hotwords.items,
+        .hotword_boost = hotword_boost,
         .beam_size = beam_size,
         .best_of = best_of,
         .repetition_penalty = repetition_penalty,
         .temperature = temperature,
         .without_timestamps = without_ts,
         .use_vad = !no_vad,
+        .vad = vad_opts,
         .dynamic_audio_ctx = dyn_ctx,
         .condition_on_previous_text = cond_prev,
         .word_timestamps = want_words,
         .diarize = want_diarize or num_speakers > 0,
         .diarize_opts = .{ .num_speakers = num_speakers },
-        .redact = redact_cats.items,
+        .redact = redact_cats,
         .silero_vad = state.silero_vad,
         .draft_model = state.draft_model,
         .segment_cb = seg_cb,

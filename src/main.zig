@@ -26,16 +26,8 @@ fn getApp(ctx: *cli.BaseCommand.ParseContext) *AppContext {
 }
 
 fn parseRedactList(a: std.mem.Allocator, spec: ?[]const u8) ![]speech.decode.redact.RedactCategory {
-    var out: std.ArrayList(speech.decode.redact.RedactCategory) = .empty;
-    errdefer out.deinit(a);
-    const s = spec orelse return out.toOwnedSlice(a);
-    var it = std.mem.tokenizeAny(u8, s, ",;");
-    while (it.next()) |tok| {
-        if (speech.decode.redact.RedactCategory.fromName(std.mem.trim(u8, tok, " \t"))) |c| {
-            try out.append(a, c);
-        }
-    }
-    return out.toOwnedSlice(a);
+    const s = spec orelse return a.alloc(speech.decode.redact.RedactCategory, 0);
+    return speech.decode.redact.RedactCategory.parseList(a, s);
 }
 
 fn parseHotwordList(a: std.mem.Allocator, values: []const []const u8) ![][]const u8 {
@@ -152,6 +144,17 @@ fn runTranscribeOrTranslate(ctx: *cli.BaseCommand.ParseContext, task: speech.dec
         std.fmt.parseFloat(f32, rp) catch 1.0
     else
         1.0;
+    const hotword_boost: f32 = if (ctx.getOption("hotword-boost")) |hb|
+        std.fmt.parseFloat(f32, hb) catch 2.5
+    else
+        2.5;
+    var vad_opts = speech.audio.vad.VadOptions{};
+    if (ctx.getOption("vad-min-silence-ms")) |ms| {
+        vad_opts.min_silence_ms = std.fmt.parseInt(u32, ms, 10) catch vad_opts.min_silence_ms;
+    }
+    if (ctx.getOption("vad-speech-pad-ms")) |ms| {
+        vad_opts.speech_pad_ms = std.fmt.parseInt(u32, ms, 10) catch vad_opts.speech_pad_ms;
+    }
     const no_speech_th: f32 = if (ctx.getOption("no-speech-threshold")) |ns|
         std.fmt.parseFloat(f32, ns) catch 0.6
     else
@@ -193,6 +196,7 @@ fn runTranscribeOrTranslate(ctx: *cli.BaseCommand.ParseContext, task: speech.dec
         .language = ctx.getOption("language"),
         .prompt = ctx.getOption("prompt"),
         .hotwords = hotwords,
+        .hotword_boost = hotword_boost,
         .beam_size = beam_size,
         .best_of = best_of,
         .repetition_penalty = repetition_penalty,
@@ -202,6 +206,7 @@ fn runTranscribeOrTranslate(ctx: *cli.BaseCommand.ParseContext, task: speech.dec
         .no_speech_threshold = no_speech_th,
         .without_timestamps = ctx.hasOption("without-timestamps"),
         .use_vad = !ctx.hasOption("no-vad"),
+        .vad = vad_opts,
         .dynamic_audio_ctx = !ctx.hasOption("no-dynamic-ctx"),
         .condition_on_previous_text = !ctx.hasOption("no-condition-on-prev"),
         .word_timestamps = ctx.hasOption("word-timestamps") or out_fmt == .ass,
@@ -1013,7 +1018,10 @@ fn addCommonTranscribeOptions(cmd: *cli.BaseCommand) !void {
     _ = try cmd.addOption(cli.Option.init("normalize", "normalize", "Normalize quiet audio loudness to -20 dBFS RMS before ASR", .bool));
     _ = try cmd.addOption(cli.Option.init("prompt", "prompt", "Initial context prompt", .string));
     _ = try cmd.addOption(cli.Option.init("hotword", "hotword", "Domain hotwords to boost (repeatable or comma-separated)", .string).withRepeatable(true));
-    _ = try cmd.addOption(cli.Option.init("redact", "redact", "PII categories to redact: email,phone,ssn,card,ip", .string));
+    _ = try cmd.addOption(cli.Option.init("hotword-boost", "hotword-boost", "Logit boost applied to --hotword continuations (default 2.5)", .float));
+    _ = try cmd.addOption(cli.Option.init("redact", "redact", "PII categories to redact: email,phone,ssn,card,ip,url,dob or all", .string));
+    _ = try cmd.addOption(cli.Option.init("vad-min-silence-ms", "vad-min-silence-ms", "VAD silence duration to split speech turns in ms (default 400)", .int));
+    _ = try cmd.addOption(cli.Option.init("vad-speech-pad-ms", "vad-speech-pad-ms", "VAD padding added around speech spans in ms (default 200)", .int));
     _ = try cmd.addOption(cli.Option.init("beam-size", "beam-size", "Beam search width (1 = greedy)", .int));
     _ = try cmd.addOption(cli.Option.init("best-of", "best-of", "Number of candidates when temperature > 0 (default 1)", .int));
     _ = try cmd.addOption(cli.Option.init("temperature", "temperature", "Initial decoding temperature (default 0.0)", .float));

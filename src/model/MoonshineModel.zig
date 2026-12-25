@@ -161,7 +161,7 @@ pub const MoonshineModel = struct {
         defer allocator.free(q8_scratch);
 
         for (self.enc_blocks) |*blk| {
-            ops.rmsNorm(x, blk.norm1_w, norm, t_enc, d, 1e-5);
+            ops.rmsNormMT(x, blk.norm1_w, norm, t_enc, d, 1e-5, n_threads);
             const qkv = [_]gemm.LinearTarget{
                 .{ .w = &blk.q_w, .bias = null, .y = q },
                 .{ .w = &blk.k_w, .bias = null, .y = k },
@@ -174,7 +174,7 @@ pub const MoonshineModel = struct {
             gemm.linearForwardEx(t_enc, &blk.o_w, attn_out, null, proj, 0, blk.o_w.rows, q8_scratch, n_threads);
             ops.addInplace(x, proj);
 
-            ops.rmsNorm(x, blk.norm2_w, norm, t_enc, d, 1e-5);
+            ops.rmsNormMT(x, blk.norm2_w, norm, t_enc, d, 1e-5, n_threads);
             const gu = [_]gemm.LinearTarget{
                 .{ .w = &blk.gate_w, .bias = null, .y = gate },
                 .{ .w = &blk.up_w, .bias = null, .y = up },
@@ -185,7 +185,7 @@ pub const MoonshineModel = struct {
             ops.addInplace(x, proj);
         }
 
-        ops.rmsNorm(x, self.enc_norm_w, x, t_enc, d, 1e-5);
+        ops.rmsNormMT(x, self.enc_norm_w, x, t_enc, d, 1e-5, n_threads);
         return .{ .data = x, .t_enc = t_enc };
     }
 

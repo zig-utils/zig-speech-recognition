@@ -345,12 +345,10 @@ fn parseCOpts(
         out.hotwords = hotwords_out.items;
     }
     if (c.redact) |rc| {
-        var it = std.mem.tokenizeAny(u8, std.mem.span(rc), ",;");
-        while (it.next()) |tok| {
-            if (speech.decode.redact.RedactCategory.fromName(std.mem.trim(u8, tok, " \t"))) |cat| {
-                redact_out.append(a, cat) catch {};
-            }
-        }
+        if (speech.decode.redact.RedactCategory.parseList(a, std.mem.span(rc))) |parsed| {
+            defer a.free(parsed);
+            redact_out.appendSlice(a, parsed) catch {};
+        } else |_| {}
         out.redact = redact_out.items;
     }
     if (c.draft_model) |dm| out.draft_model = &dm.model;
