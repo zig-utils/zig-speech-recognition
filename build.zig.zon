@@ -1,0 +1,43 @@
+.{
+    .name = .zig_speech_recognition,
+    .version = "0.1.0",
+    .fingerprint = 0xbf8cc4c4ff1c0bdc,
+    .minimum_zig_version = "0.17.1",
+
+    .dependencies = .{
+        .audio = .{
+            .url = "https://registry.pantry.dev/zig/packages/zig-audio/0.1.0/tarball",
+            .hash = "zig_audio-0.1.0-0YRSCHEEFwA4jMZM_bEEx3W8ka06wPcVL2A6598TTWzl",
+        },
+        .mime = .{
+            .url = "https://registry.pantry.dev/zig/packages/zig-mime/0.1.3/tarball",
+            .hash = "zig_mime-0.1.3-Hf4nP2JlAgAonavx7xfpmRAi96aK-HAu6Gx6Ira2exCP",
+        },
+        .regex = .{
+            .url = "https://registry.pantry.dev/zig/packages/zig-regex/0.5.4/tarball",
+            .hash = "zig_regex-0.5.4-omky0WwMLAB1d7YI_CCMShnD-Qq4NhwXA6so9RQylrKf",
+        },
+        .cli = .{
+            .url = "https://registry.pantry.dev/zig/packages/zig-cli/0.1.9/tarball",
+            .hash = "zig_cli-0.1.9-18T51J7QBACGftYpj7wwwGRU7KzewjiaFKmDHvrgMzxQ",
+        },
+        .http = .{
+            .url = "https://registry.pantry.dev/zig/packages/zig-http/0.1.3/tarball",
+            .hash = "zig_http-0.1.3-jwO_7Y30AQA18QXmyI0rtX02Re2BrrSFGBuGUP7QyXMI",
+        },
+        .bench = .{
+            .lazy = true,
+            .url = "https://registry.pantry.dev/zig/packages/zig-bench/0.2.2/tarball",
+            .hash = "zig_bench-0.2.2-FoCM-1bIAwB0KZkJao6Y2lkFFK82_jQbtZ7uGRSYewHC",
+        },
+    },
+
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "include",
+        "src",
+        "LICENSE",
+        "README.md",
+    },
+}
