@@ -73,22 +73,15 @@ pub fn encodeMel(
     try ops.conv1d(allocator, mel_in, n_mels, use_mel_frames, &model.e_conv1_w, model.e_conv1_b, 3, 1, 1, c1, n_threads);
     ops.geluInplaceMT(c1, n_threads);
 
-    // Conv2: [d_model, T] -> [d_model, T/2] (k=3, s=2, p=1) + GELU
+    // Conv2 directly in sequence-first `[enc_len, d_model]` layout + GELU + SIMD positional embedding!
+    // Eliminates two full `[d_model, enc_len]` transposes and one large heap allocation!
     const enc_len = (use_mel_frames + 2 - 3) / 2 + 1;
-    const c2 = try allocator.alloc(f32, d_model * enc_len);
-    defer allocator.free(c2);
-    try ops.conv1d(allocator, c1, d_model, use_mel_frames, &model.e_conv2_w, model.e_conv2_b, 3, 2, 1, c2, n_threads);
-    ops.geluInplaceMT(c2, n_threads);
-
-    // Transpose [d_model, enc_len] -> [enc_len, d_model] + add sinusoidal positional embedding
     const x = try allocator.alloc(f32, enc_len * d_model);
     errdefer allocator.free(x);
-    for (0..enc_len) |t| {
-        for (0..d_model) |c| {
-            const pe_val = if (t * d_model + c < model.e_pe.len) model.e_pe[t * d_model + c] else 0.0;
-            x[t * d_model + c] = c2[c * enc_len + t] + pe_val;
-        }
-    }
+    try ops.conv1dSeqFirst(allocator, c1, d_model, use_mel_frames, &model.e_conv2_w, model.e_conv2_b, 3, 2, 1, x, n_threads);
+    ops.geluInplaceMT(x, n_threads);
+    const pe_len = @min(x.len, model.e_pe.len);
+    ops.addInplace(x[0..pe_len], model.e_pe[0..pe_len]);
 
     // Reusable layer scratch buffers
     const ff_dim = if (model.e_layers.len > 0) model.e_layers[0].mlp_0_w.rows else d_model * 4;
@@ -175,8 +168,6 @@ pub const DecodeWorkspace = struct {
     x: []f32 = &.{},
     norm: []f32 = &.{},
     q: []f32 = &.{},
-    k_new: []f32 = &.{},
-    v_new: []f32 = &.{},
     attn_out: []f32 = &.{},
     proj: []f32 = &.{},
     mlp_h: []f32 = &.{},
@@ -194,10 +185,6 @@ pub const DecodeWorkspace = struct {
         errdefer allocator.free(self.norm);
         self.q = try allocator.alloc(f32, cap * d_model);
         errdefer allocator.free(self.q);
-        self.k_new = try allocator.alloc(f32, cap * d_model);
-        errdefer allocator.free(self.k_new);
-        self.v_new = try allocator.alloc(f32, cap * d_model);
-        errdefer allocator.free(self.v_new);
         self.attn_out = try allocator.alloc(f32, cap * d_model);
         errdefer allocator.free(self.attn_out);
         self.proj = try allocator.alloc(f32, cap * d_model);
@@ -212,8 +199,6 @@ pub const DecodeWorkspace = struct {
         if (self.x.len > 0) allocator.free(self.x);
         if (self.norm.len > 0) allocator.free(self.norm);
         if (self.q.len > 0) allocator.free(self.q);
-        if (self.k_new.len > 0) allocator.free(self.k_new);
-        if (self.v_new.len > 0) allocator.free(self.v_new);
         if (self.attn_out.len > 0) allocator.free(self.attn_out);
         if (self.proj.len > 0) allocator.free(self.proj);
         if (self.mlp_h.len > 0) allocator.free(self.mlp_h);
@@ -270,40 +255,31 @@ pub fn decodeTokensWithWorkspace(
     const x = ws.x[0 .. q_len * d_model];
     const norm = ws.norm[0 .. q_len * d_model];
     const q = ws.q[0 .. q_len * d_model];
-    const k_new = ws.k_new[0 .. q_len * d_model];
-    const v_new = ws.v_new[0 .. q_len * d_model];
     const attn_out = ws.attn_out[0 .. q_len * d_model];
     const proj = ws.proj[0 .. q_len * d_model];
     const mlp_h = ws.mlp_h[0 .. q_len * ff_dim];
 
-    // 1. Token embedding lookup (dequantizes only the requested rows!) + decoder positional embedding
+    // 1. Token embedding lookup (dequantizes only the requested rows!) + SIMD decoder positional embedding
     for (tokens, 0..) |tok_id, ti| {
         const row_dst = x[ti * d_model .. (ti + 1) * d_model];
         const safe_id = @min(@as(usize, tok_id), model.d_te.rows - 1);
         quant.dequantizeRow(model.d_te.qtype, model.d_te.rowSlice(safe_id), row_dst);
         const pos = pos_offset + ti;
-        const pe_row = model.d_pe[pos * d_model .. (pos + 1) * d_model];
-        for (0..d_model) |j| row_dst[j] += pe_row[j];
+        ops.addInplace(row_dst, model.d_pe[pos * d_model .. (pos + 1) * d_model]);
     }
 
     const new_kv_len = pos_offset + q_len;
     var align_head_cursor: usize = 0;
 
     for (model.d_layers, 0..) |*layer, li| {
-        // 1. Causal Self-Attention with KV-Cache (fused Q/K/V: 1 activation quant + 1 barrier!)
+        // 1. Causal Self-Attention with KV-Cache: write K & V DIRECTLY into self_kv (zero copy!)
         ops.layerNorm(x, layer.attn_ln_w, layer.attn_ln_b, norm, q_len, d_model, 1e-5);
         const self_qkv = [_]gemm.LinearTarget{
             .{ .w = &layer.attn_q_w, .bias = layer.attn_q_b, .y = q },
-            .{ .w = &layer.attn_k_w, .bias = null, .y = k_new },
-            .{ .w = &layer.attn_v_w, .bias = layer.attn_v_b, .y = v_new },
+            .{ .w = &layer.attn_k_w, .bias = null, .y = self_kv.slotKRange(li, pos_offset, q_len) },
+            .{ .w = &layer.attn_v_w, .bias = layer.attn_v_b, .y = self_kv.slotVRange(li, pos_offset, q_len) },
         };
         gemm.linearForwardMulti(q_len, norm, &self_qkv, n_threads);
-
-        // Append K, V into self KV cache
-        for (0..q_len) |ti| {
-            @memcpy(self_kv.slotK(li, pos_offset + ti), k_new[ti * d_model .. (ti + 1) * d_model]);
-            @memcpy(self_kv.slotV(li, pos_offset + ti), v_new[ti * d_model .. (ti + 1) * d_model]);
-        }
 
         ops.flashAttentionMT(
             q,

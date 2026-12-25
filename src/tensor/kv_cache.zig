@@ -120,6 +120,16 @@ pub const SelfKVCache = struct {
         return self.v[off .. off + self.d_model];
     }
 
+    pub fn slotKRange(self: *SelfKVCache, layer: usize, pos: usize, count: usize) []f32 {
+        const off = (layer * self.max_ctx + pos) * self.d_model;
+        return self.k[off .. off + count * self.d_model];
+    }
+
+    pub fn slotVRange(self: *SelfKVCache, layer: usize, pos: usize, count: usize) []f32 {
+        const off = (layer * self.max_ctx + pos) * self.d_model;
+        return self.v[off .. off + count * self.d_model];
+    }
+
     pub fn layerKPrefix(self: *const SelfKVCache, layer: usize, seq_len: usize) []const f32 {
         const base = layer * self.max_ctx * self.d_model;
         return self.k[base .. base + seq_len * self.d_model];
