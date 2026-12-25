@@ -199,11 +199,11 @@ pub const StreamSession = struct {
 
     fn decodeCurrentBuffer(self: *StreamSession) ![]u8 {
         const h = self.model.hparams;
-        const mel = try mel_mod.computeLogMel(self.allocator, self.pcm_buf.items, h.n_mels, self.model.mel_filters, true);
+        // Dynamic audio_ctx: compute Mel + encode ONLY active speech length + 1.5s margin!
+        const active_enc_frames = @min(@as(usize, h.n_audio_ctx), @max(@as(usize, 100), (self.pcm_buf.items.len / 320) + 75));
+        const mel = try mel_mod.computeLogMelEx(self.allocator, self.pcm_buf.items, h.n_mels, self.model.mel_filters, active_enc_frames * 2, self.opts.decode.n_threads);
         defer mel.deinit(self.allocator);
 
-        // Dynamic audio_ctx: encode only active speech length + 1.5s margin!
-        const active_enc_frames = @min(@as(usize, h.n_audio_ctx), (self.pcm_buf.items.len / 320) + 75);
         const enc = try engine.encodeMel(self.allocator, self.model, mel.data, mel.n_frames, active_enc_frames, self.opts.decode.n_threads);
         defer enc.deinit(self.allocator);
 

@@ -64,14 +64,19 @@ pub fn detectSpeechSpans(
     const speech_flags = try allocator.alloc(bool, n_frames);
     defer allocator.free(speech_flags);
 
-    // 1. Compute per-frame RMS, log-energy (dB), and zero-crossing rate
+    // 1. SIMD per-frame RMS, log-energy (dB), and zero-crossing rate
     for (0..n_frames) |fi| {
         const seg = pcm_16k[fi * hop .. fi * hop + frame_len];
-        var sq: f64 = 0.0;
+        var sq_v: @Vector(4, f32) = @splat(0.0);
+        var i: usize = 0;
+        while (i < frame_len) : (i += 4) {
+            const sv: @Vector(4, f32) = seg[i..][0..4].*;
+            sq_v = @mulAdd(@Vector(4, f32), sv, sv, sq_v);
+        }
+        const sq: f64 = @reduce(.Add, sq_v);
         var zc: usize = 0;
-        for (0..frame_len) |i| {
-            sq += @as(f64, seg[i]) * @as(f64, seg[i]);
-            if (i > 0 and ((seg[i] >= 0) != (seg[i - 1] >= 0))) zc += 1;
+        for (1..frame_len) |zi| {
+            if ((seg[zi] >= 0) != (seg[zi - 1] >= 0)) zc += 1;
         }
         const rms: f32 = @floatCast(@sqrt(sq / @as(f64, @floatFromInt(frame_len))));
         frame_rms[fi] = rms;

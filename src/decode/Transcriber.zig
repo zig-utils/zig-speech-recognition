@@ -146,15 +146,15 @@ pub fn transcribePcm16k(
         // Skip tiny trailing noise/breath bursts (< 350ms) when multiple VAD spans exist
         if (spans.len > 1 and chunk_dur_ms < 350) continue;
 
-        // Compute exact 400-pt Log-Mel spectrogram
-        const mel = try mel_mod.computeLogMel(allocator, chunk_pcm, h.n_mels, model.mel_filters, true);
-        defer mel.deinit(allocator);
-
         // Dynamic audio_ctx trims trailing silence padding cleanly (keeping >= 1500 when chunk >= 26s)
         const enc_ctx: usize = if (opts.dynamic_audio_ctx and chunk_dur_ms < 26_000)
             @min(@as(usize, h.n_audio_ctx), @max(@as(usize, 150), (chunk_pcm.len / 320) + 100))
         else
             h.n_audio_ctx;
+
+        // Compute exact 400-pt Log-Mel spectrogram ONLY for needed `enc_ctx * 2` frames (skips wasted 30s FFTs!)
+        const mel = try mel_mod.computeLogMelEx(allocator, chunk_pcm, h.n_mels, model.mel_filters, enc_ctx * 2, opts.n_threads);
+        defer mel.deinit(allocator);
 
         const enc = try engine.encodeMel(allocator, model, mel.data, mel.n_frames, enc_ctx, opts.n_threads);
         defer enc.deinit(allocator);
@@ -168,7 +168,7 @@ pub fn transcribePcm16k(
         defer if (draft_cross_opt) |*dckv| dckv.deinit(allocator);
         if (opts.draft_model) |dm| {
             const dh = dm.hparams;
-            const d_mel = if (dh.n_mels == h.n_mels) mel else try mel_mod.computeLogMel(allocator, chunk_pcm, dh.n_mels, dm.mel_filters, true);
+            const d_mel = if (dh.n_mels == h.n_mels) mel else try mel_mod.computeLogMelEx(allocator, chunk_pcm, dh.n_mels, dm.mel_filters, enc_ctx * 2, opts.n_threads);
             defer if (dh.n_mels != h.n_mels) d_mel.deinit(allocator);
             const d_enc = try engine.encodeMel(allocator, dm, d_mel.data, d_mel.n_frames, enc_ctx, opts.n_threads);
             defer d_enc.deinit(allocator);
