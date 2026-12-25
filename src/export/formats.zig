@@ -19,6 +19,7 @@ pub const OutputFormat = enum {
     verbose_json,
     jsonl,
     md,
+    html,
     srt,
     vtt,
     tsv,
@@ -31,6 +32,7 @@ pub const OutputFormat = enum {
         if (std.ascii.eqlIgnoreCase(name, "verbose_json")) return .verbose_json;
         if (std.ascii.eqlIgnoreCase(name, "jsonl") or std.ascii.eqlIgnoreCase(name, "ndjson")) return .jsonl;
         if (std.ascii.eqlIgnoreCase(name, "md") or std.ascii.eqlIgnoreCase(name, "markdown")) return .md;
+        if (std.ascii.eqlIgnoreCase(name, "html") or std.ascii.eqlIgnoreCase(name, "htm")) return .html;
         if (std.ascii.eqlIgnoreCase(name, "srt")) return .srt;
         if (std.ascii.eqlIgnoreCase(name, "vtt") or std.ascii.eqlIgnoreCase(name, "webvtt")) return .vtt;
         if (std.ascii.eqlIgnoreCase(name, "tsv")) return .tsv;
@@ -45,6 +47,7 @@ pub const OutputFormat = enum {
             .json, .verbose_json => "json",
             .jsonl => "jsonl",
             .md => "md",
+            .html => "html",
             .srt => "srt",
             .vtt => "vtt",
             .tsv => "tsv",
@@ -58,6 +61,7 @@ pub const OutputFormat = enum {
             .json, .verbose_json => "application/json; charset=utf-8",
             .jsonl => "application/x-ndjson; charset=utf-8",
             .md => "text/markdown; charset=utf-8",
+            .html => "text/html; charset=utf-8",
             .vtt => "text/vtt; charset=utf-8",
             else => "text/plain; charset=utf-8",
         };
@@ -87,12 +91,85 @@ pub fn render(allocator: std.mem.Allocator, t: Transcript, fmt: OutputFormat) ![
         .verbose_json => renderVerboseJson(allocator, t),
         .jsonl => renderJsonl(allocator, t),
         .md => renderMarkdown(allocator, t),
+        .html => renderHtml(allocator, t),
         .srt => renderSrt(allocator, t),
         .vtt => renderVtt(allocator, t),
         .tsv => renderTsv(allocator, t),
         .lrc => renderLrc(allocator, t),
         .ass => renderAss(allocator, t),
     };
+}
+
+fn appendHtmlEscaped(a: std.mem.Allocator, out: *std.ArrayList(u8), s: []const u8) !void {
+    for (s) |c| {
+        switch (c) {
+            '&' => try out.appendSlice(a, "&amp;"),
+            '<' => try out.appendSlice(a, "&lt;"),
+            '>' => try out.appendSlice(a, "&gt;"),
+            '"' => try out.appendSlice(a, "&quot;"),
+            else => try out.append(a, c),
+        }
+    }
+}
+
+/// Self-contained searchable HTML5 transcript viewer with speaker badges, timestamps, and word confidence tooltips.
+pub fn renderHtml(allocator: std.mem.Allocator, t: Transcript) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(allocator);
+    try out.appendSlice(allocator,
+        \\<!DOCTYPE html>
+        \\<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+        \\<title>Transcript — zig-speech-recognition</title>
+        \\<style>
+        \\:root{--bg:#0f1117;--fg:#e6edf3;--mut:#8b949e;--card:#161b22;--bd:#30363d;--acc:#58a6ff}
+        \\body{font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--fg);max-width:860px;margin:2rem auto;padding:0 1rem;line-height:1.6}
+        \\header{display:flex;flex-wrap:wrap;gap:1rem;align-items:center;justify-content:space-between;border-bottom:1px solid var(--bd);padding-bottom:1rem;margin-bottom:1.25rem}
+        \\.meta{color:var(--mut);font-size:.9rem}
+        \\input{background:var(--card);color:var(--fg);border:1px solid var(--bd);border-radius:8px;padding:.45rem .8rem;width:240px}
+        \\.seg{background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:.85rem 1rem;margin-bottom:.75rem}
+        \\.ts{font-family:ui-monospace,monospace;font-size:.82rem;color:var(--acc);margin-right:.6rem}
+        \\.spk{display:inline-block;font-size:.75rem;font-weight:600;padding:.1rem .5rem;border-radius:999px;background:#1f6feb33;color:#79c0ff;margin-right:.5rem}
+        \\.w{cursor:default;border-radius:3px;padding:0 1px}.w:hover{background:#388bfd33}
+        \\</style></head><body><header><div><h1 style="margin:0;font-size:1.25rem">Transcript</h1><div class="meta">
+    );
+    try out.print(allocator, "Language: <b>{s}</b> ({d:.1}%) &middot; Duration: <b>{d:.2}s</b> &middot; Processing: <b>{d}ms</b> (<b>RTF {d:.3}</b>)", .{
+        t.language,
+        t.language_prob * 100.0,
+        @as(f64, @floatFromInt(t.duration_ms)) / 1000.0,
+        t.processing_ms,
+        t.rtf,
+    });
+    try out.appendSlice(allocator,
+        \\</div></div><input id="q" type="search" placeholder="Filter transcript..." oninput="const v=this.value.toLowerCase();document.querySelectorAll('.seg').forEach(e=>e.style.display=e.textContent.toLowerCase().includes(v)?'':'none')"></header><main>
+        \\
+    );
+    for (t.segments) |seg| {
+        const sm = seg.start_ms / 60_000;
+        const ss = (seg.start_ms % 60_000) / 1000;
+        const em = seg.end_ms / 60_000;
+        const es = (seg.end_ms % 60_000) / 1000;
+        try out.print(allocator, "<article class=\"seg\"><span class=\"ts\">{d:0>2}:{d:0>2} &rarr; {d:0>2}:{d:0>2}</span>", .{ sm, ss, em, es });
+        if (seg.speaker) |spk| {
+            try out.print(allocator, "<span class=\"spk\">SPEAKER_{d:0>2}</span>", .{spk});
+        }
+        if (seg.words.len > 0) {
+            for (seg.words, 0..) |w, wi| {
+                if (wi > 0) try out.append(allocator, ' ');
+                try out.print(allocator, "<span class=\"w\" title=\"{d:.2}s–{d:.2}s ({d:.0}%)\">", .{
+                    @as(f64, @floatFromInt(w.start_ms)) / 1000.0,
+                    @as(f64, @floatFromInt(w.end_ms)) / 1000.0,
+                    w.probability * 100.0,
+                });
+                try appendHtmlEscaped(allocator, &out, w.text);
+                try out.appendSlice(allocator, "</span>");
+            }
+        } else {
+            try appendHtmlEscaped(allocator, &out, seg.text);
+        }
+        try out.appendSlice(allocator, "</article>\n");
+    }
+    try out.appendSlice(allocator, "</main></body></html>\n");
+    return out.toOwnedSlice(allocator);
 }
 
 pub fn renderJsonl(allocator: std.mem.Allocator, t: Transcript) ![]u8 {
@@ -160,11 +237,18 @@ pub fn renderVerboseJson(allocator: std.mem.Allocator, t: Transcript) ![]u8 {
 
     try out.appendSlice(allocator, "{\"task\":\"transcribe\",\"language\":");
     try appendJsonStr(allocator, &out, t.language);
-    try out.print(allocator, ",\"language_probability\":{d:.4},\"duration\":{d:.3},\"processing_ms\":{d},\"rtf\":{d:.4},\"text\":", .{
+    try out.print(allocator, ",\"language_probability\":{d:.4},\"duration\":{d:.3},\"processing_ms\":{d},\"rtf\":{d:.4},\"timings\":{{\"vad_ms\":{d:.2},\"mel_ms\":{d:.2},\"encode_ms\":{d:.2},\"cross_kv_ms\":{d:.2},\"decode_ms\":{d:.2},\"align_ms\":{d:.2},\"diarize_ms\":{d:.2}}},\"text\":", .{
         t.language_prob,
         @as(f64, @floatFromInt(t.duration_ms)) / 1000.0,
         t.processing_ms,
         t.rtf,
+        t.timings.vad_ms,
+        t.timings.mel_ms,
+        t.timings.encode_ms,
+        t.timings.cross_kv_ms,
+        t.timings.decode_ms,
+        t.timings.align_ms,
+        t.timings.diarize_ms,
     });
     try appendJsonStr(allocator, &out, t.text);
 
@@ -405,4 +489,9 @@ test "jsonl and markdown exporters format segments and speakers cleanly" {
     defer a.free(md);
     try std.testing.expect(std.mem.indexOf(u8, md, "### SPEAKER_01") != null);
     try std.testing.expect(std.mem.indexOf(u8, md, "[00:01]") != null);
+
+    const html = try render(a, tr, .html);
+    defer a.free(html);
+    try std.testing.expect(std.mem.indexOf(u8, html, "<!DOCTYPE html>") != null);
+    try std.testing.expect(std.mem.indexOf(u8, html, "SPEAKER_01") != null);
 }

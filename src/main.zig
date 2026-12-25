@@ -84,7 +84,7 @@ fn runTranscribeOrTranslate(ctx: *cli.BaseCommand.ParseContext, task: speech.dec
 
     const fmt_str = ctx.getOption("format") orelse if (ctx.wantsJson()) "verbose_json" else "txt";
     const out_fmt = speech.OutputFormat.fromName(fmt_str) orelse {
-        ctx.setDiagnostic("unsupported --format (use txt, json, verbose_json, jsonl, md, srt, vtt, tsv, lrc, or ass)");
+        ctx.setDiagnostic("unsupported --format (use txt, json, verbose_json, jsonl, md, html, srt, vtt, tsv, lrc, or ass)");
         return error.InvalidFormat;
     };
 
@@ -186,9 +186,15 @@ fn runTranscribeOrTranslate(ctx: *cli.BaseCommand.ParseContext, task: speech.dec
         .n_threads = threads,
     };
 
+    const pre_opts = speech.audio.ingest.PreprocessOptions{
+        .remove_dc = true,
+        .highpass_80hz = ctx.hasOption("highpass"),
+        .normalize_rms = ctx.hasOption("normalize"),
+    };
+
     for (0..arg_count) |ai| {
         const audio_path = ctx.getArgument(ai) orelse continue;
-        const mono = try speech.audio.ingest.loadMono16kFromFile(a, app.io, audio_path, .{});
+        const mono = try speech.audio.ingest.loadMono16kFromFile(a, app.io, audio_path, pre_opts);
         defer mono.deinit(a);
 
         const transcript = try speech.decode.Transcriber.transcribePcm16k(a, &model, mono.samples, opts);
@@ -222,7 +228,7 @@ fn runTranscribeOrTranslate(ctx: *cli.BaseCommand.ParseContext, task: speech.dec
 
         if (ctx.hasOption("stats")) {
             try app.stderr.print(
-                "[asr] {s} lang={s} ({d:.1}%) dur={d}ms proc={d}ms rtf={d:.3} segments={d}\n",
+                "[asr] {s} lang={s} ({d:.1}%) dur={d}ms proc={d}ms rtf={d:.3} (mel={d:.1}ms enc={d:.1}ms ckv={d:.1}ms dec={d:.1}ms) segments={d}\n",
                 .{
                     audio_path,
                     transcript.language,
@@ -230,6 +236,10 @@ fn runTranscribeOrTranslate(ctx: *cli.BaseCommand.ParseContext, task: speech.dec
                     transcript.duration_ms,
                     transcript.processing_ms,
                     transcript.rtf,
+                    transcript.timings.mel_ms,
+                    transcript.timings.encode_ms,
+                    transcript.timings.cross_kv_ms,
+                    transcript.timings.decode_ms,
                     transcript.segments.len,
                 },
             );
@@ -786,6 +796,117 @@ fn actionModelsQuantize(ctx: *cli.BaseCommand.ParseContext) !void {
     try app.stdout.print("Quantized {s} -> {s} ({s})\n", .{ in_path, out_path, q_name });
 }
 
+fn actionBench(ctx: *cli.BaseCommand.ParseContext) !void {
+    const app = getApp(ctx);
+    const a = app.allocator;
+    const model_spec = ctx.getOption("model") orelse {
+        ctx.setDiagnostic("missing required --model / -m <path or preset alias>");
+        return error.MissingOption;
+    };
+    const threads: usize = if (ctx.getOption("threads")) |ts| std.fmt.parseInt(usize, ts, 10) catch 4 else 4;
+    const iters: usize = if (ctx.getOption("iters")) |is| @max(@as(usize, 1), std.fmt.parseInt(usize, is, 10) catch 3) else 3;
+
+    const load_t0 = std.Io.Clock.awake.now(app.io).nanoseconds;
+    var model = try speech.model.hub.loadModelSpec(a, app.io, model_spec, app.environ_map, app.stderr);
+    defer model.deinit(a);
+    const load_ms = @as(f64, @floatFromInt(@max(0, std.Io.Clock.awake.now(app.io).nanoseconds - load_t0))) / 1e6;
+
+    // Use provided audio file OR generate deterministic 5s 220Hz+440Hz synthetic speech-like signal
+    var owned_pcm: ?[]f32 = null;
+    defer if (owned_pcm) |p| a.free(p);
+    var loaded_mono: ?speech.audio.ingest.MonoAudio16k = null;
+    defer if (loaded_mono) |*m| m.deinit(a);
+
+    const pcm: []const f32 = if (ctx.getArgument(0)) |apath| blk: {
+        loaded_mono = try speech.audio.ingest.loadMono16kFromFile(a, app.io, apath, .{});
+        break :blk loaded_mono.?.samples;
+    } else blk: {
+        const buf = try a.alloc(f32, 5 * 16_000);
+        for (buf, 0..) |*s, i| {
+            const t = @as(f32, @floatFromInt(i)) / 16000.0;
+            s.* = 0.25 * @sin(2.0 * std.math.pi * 220.0 * t) + 0.12 * @sin(2.0 * std.math.pi * 440.0 * t);
+        }
+        owned_pcm = buf;
+        break :blk buf;
+    };
+
+    const opts = speech.TranscribeOptions{
+        .dynamic_audio_ctx = !ctx.hasOption("no-dynamic-ctx"),
+        .word_timestamps = ctx.hasOption("word-timestamps"),
+        .use_vad = !ctx.hasOption("no-vad"),
+        .n_threads = threads,
+    };
+
+    // Warmup run
+    const warm = try speech.decode.Transcriber.transcribePcm16k(a, &model, pcm, opts);
+    warm.deinit(a);
+
+    var best_ms: u32 = std.math.maxInt(u32);
+    var sum_ms: f64 = 0;
+    var last_timings = speech.decode.Transcriber.StageTimings{};
+    var dur_ms: u32 = 0;
+    for (0..iters) |_| {
+        const tr = try speech.decode.Transcriber.transcribePcm16k(a, &model, pcm, opts);
+        defer tr.deinit(a);
+        if (tr.processing_ms < best_ms) best_ms = tr.processing_ms;
+        sum_ms += @floatFromInt(tr.processing_ms);
+        last_timings = tr.timings;
+        dur_ms = tr.duration_ms;
+    }
+    const mean_ms = sum_ms / @as(f64, @floatFromInt(iters));
+    const best_rtf = if (dur_ms > 0) @as(f64, @floatFromInt(best_ms)) / @as(f64, @floatFromInt(dur_ms)) else 0.0;
+    const xrt = if (best_rtf > 0) 1.0 / best_rtf else 0.0;
+
+    if (ctx.wantsJson()) {
+        try app.stdout.print(
+            "{{\"model\":\"{s}\",\"cpu\":\"{s}\",\"threads\":{d},\"load_ms\":{d:.2},\"duration_ms\":{d},\"best_ms\":{d},\"mean_ms\":{d:.2},\"rtf\":{d:.4},\"realtime_x\":{d:.1},\"timings\":{{\"mel_ms\":{d:.2},\"encode_ms\":{d:.2},\"cross_kv_ms\":{d:.2},\"decode_ms\":{d:.2},\"align_ms\":{d:.2}}}}}\n",
+            .{
+                model.modelPresetName(),
+                @tagName(speech.cpu.detect()),
+                threads,
+                load_ms,
+                dur_ms,
+                best_ms,
+                mean_ms,
+                best_rtf,
+                xrt,
+                last_timings.mel_ms,
+                last_timings.encode_ms,
+                last_timings.cross_kv_ms,
+                last_timings.decode_ms,
+                last_timings.align_ms,
+            },
+        );
+    } else {
+        try app.stdout.print(
+            "Benchmark ({s}, cpu={s}, threads={d}, mmap={}):\n" ++
+                "  load:     {d:.2} ms\n" ++
+                "  audio:    {d:.2} s\n" ++
+                "  best:     {d} ms (RTF {d:.4}, {d:.1}x real-time)\n" ++
+                "  mean:     {d:.1} ms ({d} runs)\n" ++
+                "  stages:   mel={d:.1}ms  encode={d:.1}ms  cross_kv={d:.1}ms  decode={d:.1}ms  align={d:.1}ms\n",
+            .{
+                model.modelPresetName(),
+                @tagName(speech.cpu.detect()),
+                threads,
+                model.backing == .mmap,
+                load_ms,
+                @as(f64, @floatFromInt(dur_ms)) / 1000.0,
+                best_ms,
+                best_rtf,
+                xrt,
+                mean_ms,
+                iters,
+                last_timings.mel_ms,
+                last_timings.encode_ms,
+                last_timings.cross_kv_ms,
+                last_timings.decode_ms,
+                last_timings.align_ms,
+            },
+        );
+    }
+}
+
 fn actionVersion(ctx: *cli.BaseCommand.ParseContext) !void {
     const app = getApp(ctx);
     const variant = speech.cpu.detect();
@@ -809,9 +930,11 @@ fn addCommonTranscribeOptions(cmd: *cli.BaseCommand) !void {
     _ = try cmd.addOption(cli.Option.init("draft-model", "draft-model", "Optional draft model for lossless speculative decoding", .string));
     _ = try cmd.addOption(cli.Option.init("silero-vad", "silero-vad", "Optional Silero VAD v5 .safetensors weights", .string));
     _ = try cmd.addOption(cli.Option.init("language", "language", "ISO-639-1 language code (e.g. en, es, ja) or omit for auto", .string).withShort('l'));
-    _ = try cmd.addOption(cli.Option.init("format", "format", "Output format: txt, json, verbose_json, jsonl, md, srt, vtt, tsv, lrc, ass", .string).withShort('f'));
+    _ = try cmd.addOption(cli.Option.init("format", "format", "Output format: txt, json, verbose_json, jsonl, md, html, srt, vtt, tsv, lrc, ass", .string).withShort('f'));
     _ = try cmd.addOption(cli.Option.init("output", "output", "Write output to file instead of stdout", .string).withShort('o'));
     _ = try cmd.addOption(cli.Option.init("output-dir", "output-dir", "Write per-file outputs into this directory (ideal for batch multi-file runs)", .string));
+    _ = try cmd.addOption(cli.Option.init("highpass", "highpass", "Apply 80 Hz DC/wind rumble high-pass filter before ASR", .bool));
+    _ = try cmd.addOption(cli.Option.init("normalize", "normalize", "Normalize quiet audio loudness to -20 dBFS RMS before ASR", .bool));
     _ = try cmd.addOption(cli.Option.init("prompt", "prompt", "Initial context prompt", .string));
     _ = try cmd.addOption(cli.Option.init("hotword", "hotword", "Domain hotwords to boost (repeatable or comma-separated)", .string).withRepeatable(true));
     _ = try cmd.addOption(cli.Option.init("redact", "redact", "PII categories to redact: email,phone,ssn,card,ip", .string));
@@ -924,6 +1047,17 @@ fn buildRootCommand(allocator: std.mem.Allocator) !*cli.BaseCommand {
     models_quant.action = actionModelsQuantize;
     _ = try models_cmd.addCommand(models_quant);
     _ = try root.addCommand(models_cmd);
+
+    const bench_cmd = try cli.BaseCommand.init(allocator, "bench", "Benchmark model load time, RTF, and per-stage inference timings (mel/encode/cross_kv/decode)");
+    _ = try bench_cmd.addArgument(cli.Argument.init("audio", "Optional audio file (uses 5s synthetic signal if omitted)", .string).withRequired(false));
+    _ = try bench_cmd.addOption(cli.Option.init("model", "model", "Whisper model path or preset alias", .string).withShort('m'));
+    _ = try bench_cmd.addOption(cli.Option.init("threads", "threads", "Inference worker threads (default 4)", .int).withShort('t'));
+    _ = try bench_cmd.addOption(cli.Option.init("iters", "iters", "Timed benchmark iterations after warmup (default 3)", .int));
+    _ = try bench_cmd.addOption(cli.Option.init("word-timestamps", "word-timestamps", "Include DTW word alignment pass", .bool));
+    _ = try bench_cmd.addOption(cli.Option.init("no-vad", "no-vad", "Disable VAD chunking", .bool));
+    _ = try bench_cmd.addOption(cli.Option.init("no-dynamic-ctx", "no-dynamic-ctx", "Benchmark full 30s Whisper window", .bool));
+    bench_cmd.action = actionBench;
+    _ = try root.addCommand(bench_cmd);
 
     const ver_cmd = try cli.BaseCommand.init(allocator, "version", "Show version and enabled SIMD/Accelerate/Metal capabilities");
     ver_cmd.action = actionVersion;
