@@ -46,6 +46,7 @@ pub const StageTimings = struct {
 
 pub const Transcript = struct {
     text: []u8,
+    task: []const u8 = "transcribe",
     language: []u8,
     language_prob: f32,
     duration_ms: u32,
@@ -375,12 +376,18 @@ pub fn transcribePcm16k(
         t_diar_ns += monotonicNs() -| tdia0;
     }
 
-    // 4. Join full transcript text
+    // 4. Join full transcript text with exact pre-sized capacity
+    var total_text_len: usize = 0;
+    for (segments.items, 0..) |s, i| {
+        if (i > 0) total_text_len += 1;
+        total_text_len += s.text.len;
+    }
     var full_text: std.ArrayList(u8) = .empty;
     errdefer full_text.deinit(allocator);
+    try full_text.ensureTotalCapacity(allocator, total_text_len);
     for (segments.items, 0..) |s, i| {
-        if (i > 0) try full_text.append(allocator, ' ');
-        try full_text.appendSlice(allocator, s.text);
+        if (i > 0) full_text.appendAssumeCapacity(' ');
+        full_text.appendSliceAssumeCapacity(s.text);
     }
 
     const elapsed_ms: u32 = @intCast(@max(1, (monotonicNs() -| t0_ns) / std.time.ns_per_ms));
@@ -391,6 +398,7 @@ pub fn transcribePcm16k(
 
     return .{
         .text = try full_text.toOwnedSlice(allocator),
+        .task = if (opts.task == .translate) "translate" else "transcribe",
         .language = try allocator.dupe(u8, detected_lang),
         .language_prob = detected_lang_prob,
         .duration_ms = duration_ms,

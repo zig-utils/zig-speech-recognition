@@ -73,18 +73,28 @@ pub const OutputFormat = enum {
 };
 
 pub fn appendJsonStr(a: std.mem.Allocator, out: *std.ArrayList(u8), s: []const u8) !void {
-    try out.append(a, '"');
-    for (s) |c| {
-        switch (c) {
-            '"' => try out.appendSlice(a, "\\\""),
-            '\\' => try out.appendSlice(a, "\\\\"),
-            '\n' => try out.appendSlice(a, "\\n"),
-            '\r' => try out.appendSlice(a, "\\r"),
-            '\t' => try out.appendSlice(a, "\\t"),
-            0x00...0x08, 0x0b, 0x0c, 0x0e...0x1f => try out.print(a, "\\u{x:0>4}", .{c}),
-            else => try out.append(a, c),
+    try out.ensureUnusedCapacity(a, s.len + 2);
+    out.appendAssumeCapacity('"');
+    var span_start: usize = 0;
+    for (s, 0..) |c, i| {
+        const esc: ?[]const u8 = switch (c) {
+            '"' => "\\\"",
+            '\\' => "\\\\",
+            '\n' => "\\n",
+            '\r' => "\\r",
+            '\t' => "\\t",
+            0x00...0x08, 0x0b, 0x0c, 0x0e...0x1f => null,
+            else => continue,
+        };
+        if (i > span_start) try out.appendSlice(a, s[span_start..i]);
+        if (esc) |e| {
+            try out.appendSlice(a, e);
+        } else {
+            try out.print(a, "\\u{x:0>4}", .{c});
         }
+        span_start = i + 1;
     }
+    if (span_start < s.len) try out.appendSlice(a, s[span_start..]);
     try out.append(a, '"');
 }
 
@@ -117,21 +127,27 @@ pub fn renderWithOptions(allocator: std.mem.Allocator, t: Transcript, fmt: Outpu
 }
 
 fn appendHtmlEscaped(a: std.mem.Allocator, out: *std.ArrayList(u8), s: []const u8) !void {
-    for (s) |c| {
-        switch (c) {
-            '&' => try out.appendSlice(a, "&amp;"),
-            '<' => try out.appendSlice(a, "&lt;"),
-            '>' => try out.appendSlice(a, "&gt;"),
-            '"' => try out.appendSlice(a, "&quot;"),
-            else => try out.append(a, c),
-        }
+    var span_start: usize = 0;
+    for (s, 0..) |c, i| {
+        const esc: []const u8 = switch (c) {
+            '&' => "&amp;",
+            '<' => "&lt;",
+            '>' => "&gt;",
+            '"' => "&quot;",
+            else => continue,
+        };
+        if (i > span_start) try out.appendSlice(a, s[span_start..i]);
+        try out.appendSlice(a, esc);
+        span_start = i + 1;
     }
+    if (span_start < s.len) try out.appendSlice(a, s[span_start..]);
 }
 
 /// Self-contained searchable HTML5 transcript viewer with speaker badges, timestamps, and word confidence tooltips.
 pub fn renderHtml(allocator: std.mem.Allocator, t: Transcript) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(allocator);
+    try out.ensureTotalCapacity(allocator, 2560 + t.text.len * 3 + t.segments.len * 180);
     try out.appendSlice(allocator,
         \\<!DOCTYPE html>
         \\<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -243,6 +259,7 @@ pub fn renderHtml(allocator: std.mem.Allocator, t: Transcript) ![]u8 {
 pub fn renderJsonl(allocator: std.mem.Allocator, t: Transcript) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(allocator);
+    try out.ensureTotalCapacity(allocator, t.text.len + t.segments.len * 128);
     for (t.segments) |seg| {
         try out.print(allocator, "{{\"id\":{d},\"start\":{d:.3},\"end\":{d:.3},\"text\":", .{
             seg.id,
@@ -276,6 +293,7 @@ pub fn renderJsonl(allocator: std.mem.Allocator, t: Transcript) ![]u8 {
 pub fn renderMarkdown(allocator: std.mem.Allocator, t: Transcript) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(allocator);
+    try out.ensureTotalCapacity(allocator, 128 + t.text.len + t.segments.len * 32);
     try out.print(allocator, "# Transcript\n\n- **Language**: `{s}` ({d:.1}%)\n- **Duration**: {d:.2}s\n- **RTF**: {d:.3}\n\n", .{
         t.language,
         t.language_prob * 100.0,
@@ -300,14 +318,16 @@ pub fn renderMarkdown(allocator: std.mem.Allocator, t: Transcript) ![]u8 {
 pub fn renderTxt(allocator: std.mem.Allocator, t: Transcript) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(allocator);
-    try out.appendSlice(allocator, t.text);
-    try out.append(allocator, '\n');
+    try out.ensureTotalCapacity(allocator, t.text.len + 1);
+    out.appendSliceAssumeCapacity(t.text);
+    out.appendAssumeCapacity('\n');
     return out.toOwnedSlice(allocator);
 }
 
 pub fn renderJson(allocator: std.mem.Allocator, t: Transcript) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(allocator);
+    try out.ensureTotalCapacity(allocator, t.text.len + 16);
     try out.appendSlice(allocator, "{\"text\":");
     try appendJsonStr(allocator, &out, t.text);
     try out.appendSlice(allocator, "}\n");
@@ -317,8 +337,11 @@ pub fn renderJson(allocator: std.mem.Allocator, t: Transcript) ![]u8 {
 pub fn renderVerboseJson(allocator: std.mem.Allocator, t: Transcript) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(allocator);
+    try out.ensureTotalCapacity(allocator, 384 + t.text.len * 2 + t.segments.len * 192);
 
-    try out.appendSlice(allocator, "{\"task\":\"transcribe\",\"language\":");
+    try out.appendSlice(allocator, "{\"task\":");
+    try appendJsonStr(allocator, &out, if (t.task.len > 0) t.task else "transcribe");
+    try out.appendSlice(allocator, ",\"language\":");
     try appendJsonStr(allocator, &out, t.language);
     try out.print(allocator, ",\"language_probability\":{d:.4},\"duration\":{d:.3},\"processing_ms\":{d},\"rtf\":{d:.4},\"timings\":{{\"vad_ms\":{d:.2},\"mel_ms\":{d:.2},\"encode_ms\":{d:.2},\"cross_kv_ms\":{d:.2},\"decode_ms\":{d:.2},\"align_ms\":{d:.2},\"diarize_ms\":{d:.2}}},\"text\":", .{
         t.language_prob,
@@ -438,6 +461,7 @@ pub fn renderSrtWithWidth(allocator: std.mem.Allocator, t: Transcript, max_line_
 pub fn renderSrtWithOptions(allocator: std.mem.Allocator, t: Transcript, opts: RenderOptions) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(allocator);
+    try out.ensureTotalCapacity(allocator, t.text.len + t.segments.len * 48);
     var sbuf: [24]u8 = undefined;
     var ebuf: [24]u8 = undefined;
     var cue_idx: usize = 1;
@@ -493,6 +517,7 @@ pub fn renderVttWithWidth(allocator: std.mem.Allocator, t: Transcript, max_line_
 pub fn renderVttWithOptions(allocator: std.mem.Allocator, t: Transcript, opts: RenderOptions) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(allocator);
+    try out.ensureTotalCapacity(allocator, 16 + t.text.len + t.segments.len * 48);
     var sbuf: [24]u8 = undefined;
     var ebuf: [24]u8 = undefined;
     var joined: std.ArrayList(u8) = .empty;
@@ -544,12 +569,19 @@ pub fn renderVttWithOptions(allocator: std.mem.Allocator, t: Transcript, opts: R
 pub fn renderTsv(allocator: std.mem.Allocator, t: Transcript) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(allocator);
+    try out.ensureTotalCapacity(allocator, 24 + t.text.len + t.segments.len * 20);
     try out.appendSlice(allocator, "start\tend\ttext\n");
     for (t.segments) |seg| {
         try out.print(allocator, "{d}\t{d}\t", .{ seg.start_ms, seg.end_ms });
-        for (seg.text) |c| {
-            try out.append(allocator, if (c == '\t' or c == '\n' or c == '\r') ' ' else c);
+        var span_start: usize = 0;
+        for (seg.text, 0..) |c, i| {
+            if (c == '\t' or c == '\n' or c == '\r') {
+                if (i > span_start) try out.appendSlice(allocator, seg.text[span_start..i]);
+                try out.append(allocator, ' ');
+                span_start = i + 1;
+            }
         }
+        if (span_start < seg.text.len) try out.appendSlice(allocator, seg.text[span_start..]);
         try out.append(allocator, '\n');
     }
     return out.toOwnedSlice(allocator);
@@ -559,6 +591,7 @@ pub fn renderTsv(allocator: std.mem.Allocator, t: Transcript) ![]u8 {
 pub fn renderCsv(allocator: std.mem.Allocator, t: Transcript) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(allocator);
+    try out.ensureTotalCapacity(allocator, 48 + t.text.len + t.segments.len * 44);
     try out.appendSlice(allocator, "start_ms,end_ms,speaker,avg_logprob,text\n");
     for (t.segments) |seg| {
         try out.print(allocator, "{d},{d},", .{ seg.start_ms, seg.end_ms });
@@ -566,15 +599,19 @@ pub fn renderCsv(allocator: std.mem.Allocator, t: Transcript) ![]u8 {
             try out.print(allocator, "SPEAKER_{d:0>2}", .{spk});
         }
         try out.print(allocator, ",{d:.4},\"", .{seg.avg_logprob});
-        for (seg.text) |c| {
+        var span_start: usize = 0;
+        for (seg.text, 0..) |c, i| {
             if (c == '"') {
+                if (i > span_start) try out.appendSlice(allocator, seg.text[span_start..i]);
                 try out.appendSlice(allocator, "\"\"");
+                span_start = i + 1;
             } else if (c == '\n' or c == '\r') {
+                if (i > span_start) try out.appendSlice(allocator, seg.text[span_start..i]);
                 try out.append(allocator, ' ');
-            } else {
-                try out.append(allocator, c);
+                span_start = i + 1;
             }
         }
+        if (span_start < seg.text.len) try out.appendSlice(allocator, seg.text[span_start..]);
         try out.appendSlice(allocator, "\"\n");
     }
     return out.toOwnedSlice(allocator);
@@ -583,6 +620,7 @@ pub fn renderCsv(allocator: std.mem.Allocator, t: Transcript) ![]u8 {
 pub fn renderLrc(allocator: std.mem.Allocator, t: Transcript) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(allocator);
+    try out.ensureTotalCapacity(allocator, t.text.len + t.segments.len * 16);
     for (t.segments) |seg| {
         const m = seg.start_ms / 60_000;
         const s = (seg.start_ms % 60_000) / 1000;
@@ -682,4 +720,43 @@ test "jsonl and markdown exporters format segments and speakers cleanly" {
     defer a.free(csv);
     try std.testing.expect(std.mem.indexOf(u8, csv, "start_ms,end_ms,speaker,avg_logprob,text\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, csv, "1200,3400,SPEAKER_01,-0.1500,\"Hello world.\"") != null);
+}
+
+test "bulk-slice escaping and verbose_json translate task field" {
+    const a = std.testing.allocator;
+    const raw_text = "A & B <\"quoted\">\tline1\nline2\\end\x07";
+    var segs = [_]transcriber.Segment{.{
+        .id = 0,
+        .start_ms = 0,
+        .end_ms = 1500,
+        .text = try a.dupe(u8, raw_text),
+    }};
+    defer segs[0].deinit(a);
+    const tr = Transcript{
+        .text = @constCast(raw_text),
+        .task = "translate",
+        .language = @constCast("en"),
+        .language_prob = 0.98,
+        .duration_ms = 1500,
+        .processing_ms = 42,
+        .rtf = 0.028,
+        .segments = &segs,
+    };
+
+    const vj = try render(a, tr, .verbose_json);
+    defer a.free(vj);
+    try std.testing.expect(std.mem.startsWith(u8, vj, "{\"task\":\"translate\",\"language\":\"en\""));
+    try std.testing.expect(std.mem.indexOf(u8, vj, "A & B <\\\"quoted\\\">\\tline1\\nline2\\\\end\\u0007") != null);
+
+    const html = try render(a, tr, .html);
+    defer a.free(html);
+    try std.testing.expect(std.mem.indexOf(u8, html, "A &amp; B &lt;&quot;quoted&quot;&gt;") != null);
+
+    const csv = try render(a, tr, .csv);
+    defer a.free(csv);
+    try std.testing.expect(std.mem.indexOf(u8, csv, "\"A & B <\"\"quoted\"\">\tline1 line2\\end\x07\"") != null);
+
+    const tsv = try render(a, tr, .tsv);
+    defer a.free(tsv);
+    try std.testing.expect(std.mem.indexOf(u8, tsv, "0\t1500\tA & B <\"quoted\"> line1 line2\\end\x07\n") != null);
 }
