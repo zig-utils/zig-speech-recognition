@@ -1,6 +1,6 @@
 {
   "name": "zig-speech-recognition",
-  "version": "0.1.16",
+  "version": "0.1.17",
   "description": "High-performance pure-Zig speech recognition (ASR) engine, LoRA trainer, OpenAI SSE server, C ABI, Bun FFI, and asr CLI competing with and outperforming Whisper",
   "license": "MIT",
   "repository": {

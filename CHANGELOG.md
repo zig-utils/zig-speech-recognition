@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.1.17 - 2026-12-25
+
+- feat(app,server): CLI Q5_0 model quantization, beam/patience bench flags & /health uptime/telemetry (4e29c58)
+- feat(capi,ffi): zero-breakage patience/hotword_boost/VAD options, fast dynamic-ctx CAPI detect & zsr_stream_new_ex_v1 (fd85ad3)
+- perf(audio,model): zero-alloc O(N) histogram VAD noise floor & parallel multi-threaded GGML row quantization (fe74a6d)
+- perf(quant,metal,moonshine): SIMD Q4_1 matMul4x4 + BF16 vecDot8 + F16 quant, O(1) Metal cache + Q5/Q4/F16 SIMDgroup GEMV, Moonshine Q8 scratch & SIMD argmax (151ef2e)
+
 ## v0.1.16 - 2026-12-25
 
 - fix(decode): only accept top-B EOT candidates into beam search finished pool (d0956aa)
