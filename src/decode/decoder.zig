@@ -131,20 +131,23 @@ pub fn hasRepetitionLoop(tokens: []const u32) bool {
 /// Exact non-suppressed `[start, end)` output-vocabulary slice for the next decoder step:
 /// - `without_timestamps` or double-timestamp -> skip 1,501 timestamp rows
 /// - closing timestamp after text -> skip ALL 50,256 text rows (32x faster segment boundary!)
-inline fn computeVocabRange(model: *const WhisperModel, generated: []const u32, opts: DecodeOptions) struct { start: usize, end: usize } {
+/// - caps timestamps strictly at `max_audio_ms + 200ms` (skips ~1,100+ future-timestamp rows on short clips!)
+inline fn computeVocabRange(model: *const WhisperModel, generated: []const u32, opts: DecodeOptions, max_audio_ms: u32) struct { start: usize, end: usize } {
     const n_vocab: usize = model.hparams.n_vocab;
     const sp = model.tokenizer.special;
+    const ts_begin: usize = @min(@as(usize, sp.timestamp_begin), n_vocab);
     if (opts.without_timestamps) {
-        return .{ .start = 0, .end = @min(@as(usize, sp.timestamp_begin), n_vocab) };
+        return .{ .start = 0, .end = ts_begin };
     }
+    const max_ts_end: usize = @min(n_vocab, ts_begin + ((max_audio_ms + 200) / 20) + 1);
     if (generated.len >= 1 and sp.isTimestamp(generated[generated.len - 1])) {
         const penult_ts = generated.len < 2 or sp.isTimestamp(generated[generated.len - 2]);
         if (penult_ts) {
-            return .{ .start = 0, .end = @min(@as(usize, sp.timestamp_begin), n_vocab) };
+            return .{ .start = 0, .end = ts_begin };
         }
-        return .{ .start = @min(@as(usize, sp.eot), n_vocab), .end = n_vocab };
+        return .{ .start = @min(@as(usize, sp.eot), n_vocab), .end = max_ts_end };
     }
-    return .{ .start = 0, .end = n_vocab };
+    return .{ .start = 0, .end = max_ts_end };
 }
 
 /// Apply exact OpenAI Whisper `ApplyTimestampRules`, `suppress_blank`, `non_speech_tokens`,
@@ -214,7 +217,7 @@ pub fn applyLogitRules(
 
     // 4. Timestamp token rules
     if (opts.without_timestamps or ts_begin >= logits.len) {
-        for (ts_begin..logits.len) |tid| logits[tid] = neg_inf;
+        @memset(logits[ts_begin..], neg_inf);
         return;
     }
 
@@ -225,10 +228,10 @@ pub fn applyLogitRules(
     if (last_was_ts) {
         if (penultimate_was_ts) {
             // Two timestamps in a row -> next MUST be a text token (suppress all timestamps)
-            for (ts_begin..logits.len) |tid| logits[tid] = neg_inf;
+            @memset(logits[ts_begin..], neg_inf);
         } else {
             // Text followed by timestamp -> next MUST be EOT or another timestamp (segment boundary)
-            for (0..eot_idx) |tid| logits[tid] = neg_inf;
+            @memset(logits[0..eot_idx], neg_inf);
         }
     }
 
@@ -245,7 +248,7 @@ pub fn applyLogitRules(
         const min_next = if (last_was_ts and !penultimate_was_ts) lts else lts + 1;
         const limit = @min(@as(usize, min_next), logits.len);
         if (ts_begin < limit) {
-            for (ts_begin..limit) |tid| logits[tid] = neg_inf;
+            @memset(logits[ts_begin..limit], neg_inf);
         }
     }
 
@@ -253,17 +256,17 @@ pub fn applyLogitRules(
     if (generated.len == 0) {
         const max_init_idx = ts_begin + (opts.max_initial_timestamp_ms / 20);
         if (max_init_idx + 1 < logits.len) {
-            for (max_init_idx + 1..logits.len) |tid| logits[tid] = neg_inf;
+            @memset(logits[max_init_idx + 1 ..], neg_inf);
         }
         // Force initial timestamp token at step 0
-        for (0..ts_begin) |tid| logits[tid] = neg_inf;
+        @memset(logits[0..ts_begin], neg_inf);
         return;
     }
 
     // Cap timestamps beyond audio duration (+200ms margin)
     const max_ts_idx = ts_begin + ((max_audio_ms + 200) / 20);
     if (max_ts_idx + 1 < logits.len) {
-        for (max_ts_idx + 1..logits.len) |tid| logits[tid] = neg_inf;
+        @memset(logits[max_ts_idx + 1 ..], neg_inf);
     }
 
     // OpenAI rule: if combined probability of all timestamp tokens exceeds max text token probability,
@@ -533,7 +536,7 @@ fn decodeOnce(
         if (self_kv.len + 1 >= h.n_text_ctx) break;
 
         // Prune suppressed rows of the 51,865-row vocab head before computing `d_te`
-        const vr = computeVocabRange(model, tokens.items, opts);
+        const vr = computeVocabRange(model, tokens.items, opts, audio_duration_ms);
         try engine.decodeTokensRangeWithWorkspace(allocator, &ws, model, &.{picked.id}, cross_kv, &self_kv, logits, false, vr.start, vr.end, null, opts.n_threads);
     }
 
@@ -663,7 +666,7 @@ fn decodeSpeculative(
         var n_drafted: usize = 0;
         var cur_d_tok = last_accepted;
         while (n_drafted < K and d_kv.len + 1 < dh.n_text_ctx) : (n_drafted += 1) {
-            const dvr = computeVocabRange(draft, draft_hist.items, opts);
+            const dvr = computeVocabRange(draft, draft_hist.items, opts, audio_duration_ms);
             try engine.decodeTokensRangeWithWorkspace(allocator, &d_ws, draft, &.{cur_d_tok}, draft_cross, &d_kv, d_logits, false, dvr.start, dvr.end, null, opts.n_threads);
             applyLogitRules(draft, d_logits, draft_hist.items, opts, audio_duration_ms);
             const dp = pickToken(d_logits, 0.0, prng.random());
@@ -833,12 +836,11 @@ fn decodeBeamSearch(
         };
     }
 
-    // Step 0 expansion from beam 0
+    // Step 0 expansion from beam 0 (pruned-exp topKLogProbs skips 51,800+ exp() calls!)
     applyLogitRules(model, logits, &.{}, opts, audio_duration_ms);
-    ops.logSoftmaxInplace(logits);
     var top_ids: [8]u32 = undefined;
     var top_lps: [8]f32 = undefined;
-    const k0 = topK(logits, B, &top_ids, &top_lps);
+    const k0 = topKLogProbs(logits, B, &top_ids, &top_lps);
 
     var active_beams: usize = 0;
     for (0..k0) |i| {
@@ -880,11 +882,10 @@ fn decodeBeamSearch(
                 continue;
             }
             const last_t = beams[bi].tokens.items[beams[bi].tokens.items.len - 1];
-            const bvr = computeVocabRange(model, beams[bi].tokens.items, opts);
+            const bvr = computeVocabRange(model, beams[bi].tokens.items, opts, audio_duration_ms);
             try engine.decodeTokensRangeWithWorkspace(allocator, &ws, model, &.{last_t}, cross_kv, &beams[bi].kv, logits, false, bvr.start, bvr.end, null, opts.n_threads);
             applyLogitRules(model, logits, beams[bi].tokens.items, opts, audio_duration_ms);
-            ops.logSoftmaxInplace(logits);
-            const kk = topK(logits, B, &top_ids, &top_lps);
+            const kk = topKLogProbs(logits, B, &top_ids, &top_lps);
             const next_len_f: f64 = @floatFromInt(beams[bi].tokens.items.len + 1);
             const len_denom = math.pow(f64, next_len_f, @as(f64, opts.length_penalty));
             for (0..kk) |ci| {
@@ -938,12 +939,10 @@ fn decodeBeamSearch(
 
         for (0..next_b) |i| {
             const cand = sel_cands[i];
-            beams[i].kv.copyPrefixFrom(&scratch_kvs[i]);
-            beams[i].tokens.clearRetainingCapacity();
-            try beams[i].tokens.appendSlice(allocator, scratch_toks[i].items);
+            std.mem.swap(SelfKVCache, &beams[i].kv, &scratch_kvs[i]);
+            std.mem.swap(std.ArrayList(u32), &beams[i].tokens, &scratch_toks[i]);
+            std.mem.swap(std.ArrayList(f32), &beams[i].probs, &scratch_probs[i]);
             try beams[i].tokens.append(allocator, cand.tok);
-            beams[i].probs.clearRetainingCapacity();
-            try beams[i].probs.appendSlice(allocator, scratch_probs[i].items);
             try beams[i].probs.append(allocator, @exp(cand.lp));
             beams[i].score = cand.total_score;
         }
@@ -1075,6 +1074,22 @@ fn pickToken(logits: []const f32, temp: f32, rng: std.Random) struct { id: u32, 
     return .{ .id = @intCast(chosen), .logprob = lp };
 }
 
+/// Compute exact top-K token IDs & log-probabilities directly from raw logits using pruned-exp
+/// log-sum-exp (avoids 51,800+ scalar `exp()` calls & 207 KB writes per beam search step!).
+fn topKLogProbs(logits: []const f32, k: usize, out_ids: []u32, out_lps: []f32) usize {
+    const count = topK(logits, k, out_ids, out_lps);
+    if (count == 0) return 0;
+    const max_v = out_lps[0];
+    const cutoff = max_v - 22.0;
+    var sum: f64 = 0.0;
+    for (logits) |v| {
+        if (v > cutoff) sum += @exp(@as(f64, v - max_v));
+    }
+    const lse: f32 = max_v + @as(f32, @floatCast(@log(sum)));
+    for (0..count) |i| out_lps[i] -= lse;
+    return count;
+}
+
 fn topK(logprobs: []const f32, k: usize, out_ids: []u32, out_vals: []f32) usize {
     const kk = @min(k, out_ids.len);
     for (0..kk) |i| {
@@ -1115,4 +1130,18 @@ test "compressionRatio detects repetitive hallucinations and hasRepetitionLoop c
     try std.testing.expect(hasRepetitionLoop(&stutter_2));
     const clean_toks = [_]u32{ 10, 20, 30, 40, 50, 60, 70, 80, 90 };
     try std.testing.expect(!hasRepetitionLoop(&clean_toks));
+
+    // Verify pruned-exp topKLogProbs matches full logSoftmaxInplace + topK to 1e-5!
+    var raw = [_]f32{ -100.0, 2.5, 4.1, -0.3, 4.0, -50.0, 1.2, 3.8 };
+    var ref = raw;
+    ops.logSoftmaxInplace(&ref);
+    var ids_fast: [3]u32 = undefined;
+    var lps_fast: [3]f32 = undefined;
+    var ids_ref: [3]u32 = undefined;
+    var lps_ref: [3]f32 = undefined;
+    try std.testing.expectEqual(topK(&ref, 3, &ids_ref, &lps_ref), topKLogProbs(&raw, 3, &ids_fast, &lps_fast));
+    for (0..3) |i| {
+        try std.testing.expectEqual(ids_ref[i], ids_fast[i]);
+        try std.testing.expectApproxEqAbs(lps_ref[i], lps_fast[i], 1e-5);
+    }
 }
