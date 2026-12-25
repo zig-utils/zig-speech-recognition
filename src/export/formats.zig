@@ -125,11 +125,15 @@ pub fn renderHtml(allocator: std.mem.Allocator, t: Transcript) ![]u8 {
         \\body{font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--fg);max-width:860px;margin:2rem auto;padding:0 1rem;line-height:1.6}
         \\header{display:flex;flex-wrap:wrap;gap:1rem;align-items:center;justify-content:space-between;border-bottom:1px solid var(--bd);padding-bottom:1rem;margin-bottom:1.25rem}
         \\.meta{color:var(--mut);font-size:.9rem}
-        \\input{background:var(--card);color:var(--fg);border:1px solid var(--bd);border-radius:8px;padding:.45rem .8rem;width:240px}
+        \\input{background:var(--card);color:var(--fg);border:1px solid var(--bd);border-radius:8px;padding:.45rem .8rem;width:220px}
+        \\button{background:var(--card);color:var(--fg);border:1px solid var(--bd);border-radius:8px;padding:.45rem .75rem;cursor:pointer;font-size:.85rem}
+        \\button:hover{border-color:var(--acc);color:var(--acc)}
+        \\.tools{display:flex;gap:.5rem;align-items:center}
         \\.seg{background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:.85rem 1rem;margin-bottom:.75rem}
         \\.ts{font-family:ui-monospace,monospace;font-size:.82rem;color:var(--acc);margin-right:.6rem}
         \\.spk{display:inline-block;font-size:.75rem;font-weight:600;padding:.1rem .5rem;border-radius:999px;background:#1f6feb33;color:#79c0ff;margin-right:.5rem}
         \\.w{cursor:default;border-radius:3px;padding:0 1px}.w:hover{background:#388bfd33}
+        \\.w-low{border-bottom:1px dotted #f85149}.w-med{border-bottom:1px dotted #d29922}
         \\</style></head><body><header><div><h1 style="margin:0;font-size:1.25rem">Transcript</h1><div class="meta">
     );
     try out.print(allocator, "Language: <b>{s}</b> ({d:.1}%) &middot; Duration: <b>{d:.2}s</b> &middot; Processing: <b>{d}ms</b> (<b>RTF {d:.3}</b>)", .{
@@ -139,8 +143,15 @@ pub fn renderHtml(allocator: std.mem.Allocator, t: Transcript) ![]u8 {
         t.processing_ms,
         t.rtf,
     });
+    if (t.timings.encode_ms > 0.0 or t.timings.decode_ms > 0.0) {
+        try out.print(allocator, " &middot; Stages: mel {d:.1}ms, enc {d:.1}ms, dec {d:.1}ms", .{
+            t.timings.mel_ms,
+            t.timings.encode_ms,
+            t.timings.decode_ms,
+        });
+    }
     try out.appendSlice(allocator,
-        \\</div></div><input id="q" type="search" placeholder="Filter transcript..." oninput="const v=this.value.toLowerCase();document.querySelectorAll('.seg').forEach(e=>e.style.display=e.textContent.toLowerCase().includes(v)?'':'none')"></header><main>
+        \\</div></div><div class="tools"><input id="q" type="search" placeholder="Filter transcript..." oninput="const v=this.value.toLowerCase();document.querySelectorAll('.seg').forEach(e=>e.style.display=e.textContent.toLowerCase().includes(v)?'':'none')"><button onclick="const txt=[...document.querySelectorAll('.seg')].filter(e=>e.style.display!=='none').map(e=>e.dataset.text).join('\n');navigator.clipboard?.writeText(txt);this.textContent='Copied!';setTimeout(()=>this.textContent='Copy',1200)">Copy</button></div></header><main>
         \\
     );
     for (t.segments) |seg| {
@@ -148,14 +159,18 @@ pub fn renderHtml(allocator: std.mem.Allocator, t: Transcript) ![]u8 {
         const ss = (seg.start_ms % 60_000) / 1000;
         const em = seg.end_ms / 60_000;
         const es = (seg.end_ms % 60_000) / 1000;
-        try out.print(allocator, "<article class=\"seg\"><span class=\"ts\">{d:0>2}:{d:0>2} &rarr; {d:0>2}:{d:0>2}</span>", .{ sm, ss, em, es });
+        try out.appendSlice(allocator, "<article class=\"seg\" data-text=\"");
+        try appendHtmlEscaped(allocator, &out, seg.text);
+        try out.print(allocator, "\"><span class=\"ts\">{d:0>2}:{d:0>2} &rarr; {d:0>2}:{d:0>2}</span>", .{ sm, ss, em, es });
         if (seg.speaker) |spk| {
             try out.print(allocator, "<span class=\"spk\">SPEAKER_{d:0>2}</span>", .{spk});
         }
         if (seg.words.len > 0) {
             for (seg.words, 0..) |w, wi| {
                 if (wi > 0) try out.append(allocator, ' ');
-                try out.print(allocator, "<span class=\"w\" title=\"{d:.2}s–{d:.2}s ({d:.0}%)\">", .{
+                const cls: []const u8 = if (w.probability < 0.5) "w w-low" else if (w.probability < 0.8) "w w-med" else "w";
+                try out.print(allocator, "<span class=\"{s}\" title=\"{d:.2}s–{d:.2}s ({d:.0}%)\">", .{
+                    cls,
                     @as(f64, @floatFromInt(w.start_ms)) / 1000.0,
                     @as(f64, @floatFromInt(w.end_ms)) / 1000.0,
                     w.probability * 100.0,

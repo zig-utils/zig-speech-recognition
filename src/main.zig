@@ -126,6 +126,10 @@ fn runTranscribeOrTranslate(ctx: *cli.BaseCommand.ParseContext, task: speech.dec
         std.fmt.parseFloat(f32, ts) catch 0.0
     else
         0.0;
+    const repetition_penalty: f32 = if (ctx.getOption("repetition-penalty")) |rp|
+        std.fmt.parseFloat(f32, rp) catch 1.0
+    else
+        1.0;
     const no_speech_th: f32 = if (ctx.getOption("no-speech-threshold")) |ns|
         std.fmt.parseFloat(f32, ns) catch 0.6
     else
@@ -169,6 +173,7 @@ fn runTranscribeOrTranslate(ctx: *cli.BaseCommand.ParseContext, task: speech.dec
         .hotwords = hotwords,
         .beam_size = beam_size,
         .best_of = best_of,
+        .repetition_penalty = repetition_penalty,
         .temperature = temperature,
         .compression_ratio_threshold = comp_th,
         .logprob_threshold = lp_th,
@@ -176,6 +181,7 @@ fn runTranscribeOrTranslate(ctx: *cli.BaseCommand.ParseContext, task: speech.dec
         .without_timestamps = ctx.hasOption("without-timestamps"),
         .use_vad = !ctx.hasOption("no-vad"),
         .dynamic_audio_ctx = !ctx.hasOption("no-dynamic-ctx"),
+        .condition_on_previous_text = !ctx.hasOption("no-condition-on-prev"),
         .word_timestamps = ctx.hasOption("word-timestamps") or out_fmt == .ass,
         .diarize = ctx.hasOption("diarize") or num_speakers > 0,
         .diarize_opts = .{ .num_speakers = num_speakers },
@@ -673,19 +679,29 @@ fn actionEval(ctx: *cli.BaseCommand.ParseContext) !void {
 
 fn actionModelsList(ctx: *cli.BaseCommand.ParseContext) !void {
     const app = getApp(ctx);
+    const cache_dir = try speech.model.hub.defaultCacheDir(app.allocator, app.environ_map);
+    defer app.allocator.free(cache_dir);
     if (ctx.wantsJson()) {
-        try app.stdout.writeAll("{\"presets\":[");
+        try app.stdout.writeAll("{\"cache_dir\":");
+        var jb: std.ArrayList(u8) = .empty;
+        defer jb.deinit(app.allocator);
+        try speech.formats.appendJsonStr(app.allocator, &jb, cache_dir);
+        try app.stdout.writeAll(jb.items);
+        try app.stdout.writeAll(",\"presets\":[");
         for (speech.model.hub.presets, 0..) |p, i| {
             if (i > 0) try app.stdout.writeByte(',');
+            const sz = speech.model.hub.cachedPresetSize(app.allocator, app.io, cache_dir, p);
             try app.stdout.print(
-                "{{\"alias\":\"{s}\",\"filename\":\"{s}\",\"approx_mb\":{d},\"url\":\"{s}\"}}",
-                .{ p.alias, p.filename, p.approx_mb, p.url },
+                "{{\"alias\":\"{s}\",\"filename\":\"{s}\",\"approx_mb\":{d},\"cached\":{},\"cached_bytes\":{d},\"url\":\"{s}\"}}",
+                .{ p.alias, p.filename, p.approx_mb, sz != null, sz orelse 0, p.url },
             );
         }
         try app.stdout.writeAll("]}\n");
     } else {
         for (speech.model.hub.presets) |p| {
-            try app.stdout.print("{s:<22} {d:>5} MB  {s}\n", .{ p.alias, p.approx_mb, p.description });
+            const sz = speech.model.hub.cachedPresetSize(app.allocator, app.io, cache_dir, p);
+            const tag: []const u8 = if (sz != null) "[cached]" else "        ";
+            try app.stdout.print("{s:<22} {d:>5} MB  {s}  {s}\n", .{ p.alias, p.approx_mb, tag, p.description });
         }
     }
 }
@@ -941,6 +957,7 @@ fn addCommonTranscribeOptions(cmd: *cli.BaseCommand) !void {
     _ = try cmd.addOption(cli.Option.init("beam-size", "beam-size", "Beam search width (1 = greedy)", .int));
     _ = try cmd.addOption(cli.Option.init("best-of", "best-of", "Number of candidates when temperature > 0 (default 1)", .int));
     _ = try cmd.addOption(cli.Option.init("temperature", "temperature", "Initial decoding temperature (default 0.0)", .float));
+    _ = try cmd.addOption(cli.Option.init("repetition-penalty", "repetition-penalty", "Repetition penalty for recent text tokens (default 1.0, e.g. 1.1)", .float));
     _ = try cmd.addOption(cli.Option.init("no-speech-threshold", "no-speech-threshold", "Silence probability cutoff (default 0.6)", .float));
     _ = try cmd.addOption(cli.Option.init("compression-ratio-threshold", "compression-ratio-threshold", "Loop compression ratio threshold (default 2.4)", .float));
     _ = try cmd.addOption(cli.Option.init("logprob-threshold", "logprob-threshold", "Avg logprob fallback cutoff (default -1.0)", .float));
@@ -952,6 +969,7 @@ fn addCommonTranscribeOptions(cmd: *cli.BaseCommand) !void {
     _ = try cmd.addOption(cli.Option.init("live", "live", "Print each decoded segment immediately as it completes", .bool));
     _ = try cmd.addOption(cli.Option.init("no-vad", "no-vad", "Disable VAD pause-aware chunking", .bool));
     _ = try cmd.addOption(cli.Option.init("no-dynamic-ctx", "no-dynamic-ctx", "Disable dynamic audio_ctx padding trim", .bool));
+    _ = try cmd.addOption(cli.Option.init("no-condition-on-prev", "no-condition-on-prev", "Disable previous-chunk prompt conditioning", .bool));
     _ = try cmd.addOption(cli.Option.init("stats", "stats", "Print timing and RTF telemetry to stderr", .bool));
 }
 

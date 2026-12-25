@@ -413,7 +413,7 @@ const HashingFileWriter = struct {
     }
 
     fn drain(w: *std.Io.Writer, data: []const []const u8, splat: usize) std.Io.Writer.Error!usize {
-        const self: *HashingFileWriter = @fieldParentPtr("interface", w);
+        const self: *HashingFileWriter = @alignCast(@fieldParentPtr("interface", w));
         if (w.end > 0) {
             try self.writeChunk(w.buffer[0..w.end]);
             w.end = 0;

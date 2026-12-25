@@ -33,8 +33,19 @@ pub const TranscribeOptionsC = extern struct {
     draft_model: ?*const ModelHandle = null,
     speakers: u32 = 0,
     best_of: u32 = 1,
-    _reserved: [3]u64 = @splat(0),
+    repetition_penalty: f32 = 1.0,
+    highpass: u8 = 0,
+    normalize: u8 = 0,
+    no_condition_on_prev: u8 = 0,
+    _pad0: u8 = 0,
+    _reserved: [2]u64 = @splat(0),
 };
+
+comptime {
+    if (@sizeOf(usize) == 8) {
+        std.debug.assert(@sizeOf(TranscribeOptionsC) == 96);
+    }
+}
 
 pub const WordC = extern struct {
     text: [*]const u8,
@@ -314,6 +325,8 @@ fn parseCOpts(
     out.diarize_opts = .{ .num_speakers = c.speakers };
     out.temperature_fallback = c.temperature_fallback != 0;
     out.temperature = c.temperature;
+    out.repetition_penalty = if (c.repetition_penalty > 0.0) c.repetition_penalty else 1.0;
+    out.condition_on_previous_text = c.no_condition_on_prev == 0;
     out.n_threads = if (c.threads == 0) 4 else c.threads;
     if (c.language) |l| {
         const s = std.mem.span(l);
@@ -430,6 +443,15 @@ fn buildOwnedResult(a: std.mem.Allocator, tr: speech.Transcript) !*OwnedResult {
     return owned;
 }
 
+fn parsePreprocessOpts(opts_ptr: ?*const TranscribeOptionsC) speech.audio.ingest.PreprocessOptions {
+    const c = opts_ptr orelse return .{};
+    return .{
+        .remove_dc = true,
+        .highpass_80hz = c.highpass != 0,
+        .normalize_rms = c.normalize != 0,
+    };
+}
+
 export fn zsr_transcribe_pcm_f32_v1(
     model: ?*const ModelHandle,
     samples: ?[*]const f32,
@@ -446,7 +468,7 @@ export fn zsr_transcribe_pcm_f32_v1(
     if (sample_count == 0 or sample_rate == 0 or channels == 0) return .invalid_argument;
 
     const a = capiAllocator();
-    const mono = speech.audio.ingest.fromPcmF32(a, s[0..sample_count], sample_rate, channels, .{}) catch |err| return mapError(err);
+    const mono = speech.audio.ingest.fromPcmF32(a, s[0..sample_count], sample_rate, channels, parsePreprocessOpts(opts)) catch |err| return mapError(err);
     defer mono.deinit(a);
 
     var hw: std.ArrayList([]const u8) = .empty;
@@ -477,7 +499,7 @@ export fn zsr_transcribe_bytes_v1(
     if (data_len == 0) return .invalid_argument;
 
     const a = capiAllocator();
-    const mono = speech.audio.ingest.loadMono16kFromBytes(a, d[0..data_len], .{}) catch |err| return mapError(err);
+    const mono = speech.audio.ingest.loadMono16kFromBytes(a, d[0..data_len], parsePreprocessOpts(opts)) catch |err| return mapError(err);
     defer mono.deinit(a);
 
     var hw: std.ArrayList([]const u8) = .empty;
@@ -511,7 +533,7 @@ export fn zsr_transcribe_file_v1(
     var threaded = std.Io.Threaded.init(a, .{});
     defer threaded.deinit();
 
-    const mono = speech.audio.ingest.loadMono16kFromFile(a, threaded.io(), p[0..path_len], .{}) catch |err| return mapError(err);
+    const mono = speech.audio.ingest.loadMono16kFromFile(a, threaded.io(), p[0..path_len], parsePreprocessOpts(opts)) catch |err| return mapError(err);
     defer mono.deinit(a);
 
     var hw: std.ArrayList([]const u8) = .empty;

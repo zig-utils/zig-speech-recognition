@@ -108,7 +108,8 @@ fn handleRequest(context: *anyopaque, ctx: *http.Ctx, req: *const http.Request, 
     const state: *AppState = @ptrCast(@alignCast(context));
     _ = state.requests_total.fetchAdd(1, .monotonic);
 
-    // CORS preflight
+    // CORS preflight & cross-origin headers
+    res.addHeader("Access-Control-Allow-Origin: *") catch {};
     if (req.method == .OPTIONS) {
         res.status = 204;
         res.addHeader("Access-Control-Allow-Methods: GET, POST, OPTIONS") catch {};
@@ -388,7 +389,7 @@ fn executeTranscription(
 
     const fmt_name = form.getText("response_format") orelse "json";
     const out_fmt = speech.OutputFormat.fromName(fmt_name) orelse {
-        writeJsonError(res, 400, "Unsupported response_format (expected json, verbose_json, text, srt, vtt, tsv, lrc, or ass)");
+        writeJsonError(res, 400, "Unsupported response_format (expected json, verbose_json, jsonl, md, html, text, srt, vtt, tsv, lrc, or ass)");
         return false;
     };
 
@@ -406,6 +407,26 @@ fn executeTranscription(
         std.fmt.parseFloat(f32, t) catch 0.0
     else
         0.0;
+    const repetition_penalty: f32 = if (form.getText("repetition_penalty")) |rp|
+        std.fmt.parseFloat(f32, rp) catch 1.0
+    else
+        1.0;
+    const want_highpass = if (form.getText("highpass")) |s|
+        std.ascii.eqlIgnoreCase(s, "true") or std.mem.eql(u8, s, "1")
+    else
+        false;
+    const want_normalize = if (form.getText("normalize")) |s|
+        std.ascii.eqlIgnoreCase(s, "true") or std.mem.eql(u8, s, "1")
+    else
+        false;
+    const cond_prev = if (form.getText("condition_on_previous_text")) |s|
+        !(std.ascii.eqlIgnoreCase(s, "false") or std.mem.eql(u8, s, "0"))
+    else
+        true;
+    const dyn_ctx = if (form.getText("dynamic_audio_ctx")) |s|
+        !(std.ascii.eqlIgnoreCase(s, "false") or std.mem.eql(u8, s, "0"))
+    else
+        true;
 
     var want_words = (out_fmt == .ass);
     if (form.getAll(a, "timestamp_granularities[]")) |grans| {
@@ -460,7 +481,11 @@ fn executeTranscription(
     else
         false);
 
-    const mono = speech.audio.ingest.loadMono16kFromBytes(a, file_field.data, .{}) catch {
+    const mono = speech.audio.ingest.loadMono16kFromBytes(a, file_field.data, .{
+        .remove_dc = true,
+        .highpass_80hz = want_highpass,
+        .normalize_rms = want_normalize,
+    }) catch {
         writeJsonError(res, 400, "Failed to decode audio file (supported: wav, flac, mp3, ogg, opus, m4a, aac, webm, aiff)");
         return false;
     };
@@ -512,9 +537,12 @@ fn executeTranscription(
         .hotwords = hotwords.items,
         .beam_size = beam_size,
         .best_of = best_of,
+        .repetition_penalty = repetition_penalty,
         .temperature = temperature,
         .without_timestamps = without_ts,
         .use_vad = !no_vad,
+        .dynamic_audio_ctx = dyn_ctx,
+        .condition_on_previous_text = cond_prev,
         .word_timestamps = want_words,
         .diarize = want_diarize or num_speakers > 0,
         .diarize_opts = .{ .num_speakers = num_speakers },
@@ -561,6 +589,11 @@ fn executeTranscription(
         return false;
     };
     defer a.free(rendered);
+
+    var hdr_buf: [128]u8 = undefined;
+    if (std.fmt.bufPrint(&hdr_buf, "X-Audio-Duration-Ms: {d}", .{transcript.duration_ms})) |h| res.addHeader(h) catch {} else |_| {}
+    if (std.fmt.bufPrint(&hdr_buf, "X-Processing-Ms: {d}", .{transcript.processing_ms})) |h| res.addHeader(h) catch {} else |_| {}
+    if (std.fmt.bufPrint(&hdr_buf, "X-RTF: {d:.4}", .{transcript.rtf})) |h| res.addHeader(h) catch {} else |_| {}
 
     res.status = 200;
     res.content_type = out_fmt.contentType();

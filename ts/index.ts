@@ -152,6 +152,10 @@ export interface TranscribeOptions {
   speakers?: number
   temperatureFallback?: boolean
   temperature?: number
+  repetitionPenalty?: number
+  highpass?: boolean
+  normalize?: boolean
+  conditionOnPreviousText?: boolean
   threads?: number
   language?: string
   prompt?: string
@@ -179,6 +183,16 @@ export interface TranscriptSegment {
   words?: WordTiming[]
 }
 
+export interface StageTimings {
+  vad_ms: number
+  mel_ms: number
+  encode_ms: number
+  cross_kv_ms: number
+  decode_ms: number
+  align_ms: number
+  diarize_ms: number
+}
+
 export interface Transcript {
   task: string
   language: string
@@ -186,6 +200,7 @@ export interface Transcript {
   duration: number
   processing_ms: number
   rtf: number
+  timings?: StageTimings
   text: string
   segments: TranscriptSegment[]
 }
@@ -240,6 +255,10 @@ function packOptions(opts?: TranscribeOptions): { buf: Uint8Array, refs: Uint8Ar
   }
   view.setUint32(64, opts?.speakers ?? 0, true)
   view.setUint32(68, opts?.bestOf ?? 1, true)
+  view.setFloat32(72, opts?.repetitionPenalty ?? 1.0, true)
+  buf[76] = (opts?.highpass ?? false) ? 1 : 0
+  buf[77] = (opts?.normalize ?? false) ? 1 : 0
+  buf[78] = (opts?.conditionOnPreviousText ?? true) ? 0 : 1
   return { buf, refs }
 }
 

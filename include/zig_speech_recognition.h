@@ -40,7 +40,12 @@ typedef struct zsr_transcribe_options_v1 {
     const zsr_model_t *draft_model; /* Optional draft model for lossless speculative decoding */
     uint32_t speakers;            /* Optional fixed speaker count (0 = auto; >0 implies diarize) */
     uint32_t best_of;             /* Candidate samples when temperature > 0 (0 or 1 = single) */
-    uint64_t _reserved[3];
+    float repetition_penalty;     /* Recent token repetition penalty (0 or 1.0 = off, e.g. 1.1) */
+    uint8_t highpass;             /* 1 = apply 80 Hz high-pass filter before ASR */
+    uint8_t normalize;            /* 1 = normalize quiet audio loudness to -20 dBFS RMS */
+    uint8_t no_condition_on_prev; /* 1 = disable previous-chunk prompt conditioning */
+    uint8_t _pad0;
+    uint64_t _reserved[2];
 } zsr_transcribe_options_v1;
 
 typedef struct zsr_word_v1 {
