@@ -212,8 +212,18 @@ fn inferHParams(parsed: *const ParsedSafetensors) wm_mod.HParams {
     return hp;
 }
 
-/// Load a Whisper model from a single `.safetensors` buffer (optionally pairing with vocab bytes).
+/// Load a Whisper model from a single `.safetensors` buffer (copies weight slices; caller may free `bytes`).
 pub fn loadWhisperFromBytes(allocator: std.mem.Allocator, bytes: []const u8, vocab_json: ?[]const u8) !wm_mod.WhisperModel {
+    return loadWhisperFromBytesInternal(allocator, bytes, vocab_json, false);
+}
+
+/// Zero-copy Safetensors loader borrowing weight slices directly from `bytes` (which must outlive
+/// the returned `WhisperModel`, e.g., attached via `model.backing = .{ .mmap = ... }`).
+pub fn loadWhisperFromBytesBorrowed(allocator: std.mem.Allocator, bytes: []const u8, vocab_json: ?[]const u8) !wm_mod.WhisperModel {
+    return loadWhisperFromBytesInternal(allocator, bytes, vocab_json, true);
+}
+
+fn loadWhisperFromBytesInternal(allocator: std.mem.Allocator, bytes: []const u8, vocab_json: ?[]const u8, borrow: bool) !wm_mod.WhisperModel {
     var parsed = try parseHeader(allocator, bytes);
     defer parsed.deinit(allocator);
 
@@ -259,7 +269,7 @@ pub fn loadWhisperFromBytes(allocator: std.mem.Allocator, bytes: []const u8, voc
             rows = e.shape[0];
             cols = e.shape[1] * e.shape[2];
         }
-        try ggml.assignTensor(allocator, &model, canonical, e.dtype, rows, cols, nelements, payload);
+        try ggml.assignTensorOpt(allocator, &model, canonical, e.dtype, rows, cols, nelements, payload, borrow);
     }
     return model;
 }

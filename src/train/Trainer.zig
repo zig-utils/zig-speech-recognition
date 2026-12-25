@@ -191,22 +191,53 @@ const AdamState = struct {
         const bc1 = 1.0 - math.pow(f32, opts.beta1, t_f);
         const bc2 = 1.0 - math.pow(f32, opts.beta2, t_f);
 
-        // Apply L2 global gradient norm clipping (`opts.grad_clip`) for stable LoRA convergence!
+        // SIMD L2 global gradient norm clipping (`opts.grad_clip`) for stable LoRA convergence!
+        const V4 = @Vector(4, f32);
         var clip_scale: f32 = 1.0;
         if (opts.grad_clip > 0.0) {
-            var sq_norm: f64 = 0.0;
-            for (self.grad) |g| sq_norm += @as(f64, g) * @as(f64, g);
+            var sq_v: V4 = @splat(0.0);
+            var i: usize = 0;
+            while (i + 4 <= self.grad.len) : (i += 4) {
+                const gv: V4 = self.grad[i..][0..4].*;
+                sq_v = @mulAdd(V4, gv, gv, sq_v);
+            }
+            var sq_norm: f64 = @reduce(.Add, sq_v);
+            while (i < self.grad.len) : (i += 1) sq_norm += @as(f64, self.grad[i]) * @as(f64, self.grad[i]);
             const norm: f32 = @floatCast(@sqrt(sq_norm));
             if (norm > opts.grad_clip) clip_scale = opts.grad_clip / norm;
         }
 
-        for (params, 0..) |*p, i| {
+        const cs_v: V4 = @splat(clip_scale);
+        const b1_v: V4 = @splat(opts.beta1);
+        const ob1_v: V4 = @splat(1.0 - opts.beta1);
+        const b2_v: V4 = @splat(opts.beta2);
+        const ob2_v: V4 = @splat(1.0 - opts.beta2);
+        const ibc1_v: V4 = @splat(1.0 / bc1);
+        const ibc2_v: V4 = @splat(1.0 / bc2);
+        const lr_v: V4 = @splat(lr);
+        const eps_v: V4 = @splat(opts.eps);
+        const wd_v: V4 = @splat(opts.weight_decay);
+        const zero_v: V4 = @splat(0.0);
+
+        var i: usize = 0;
+        while (i + 4 <= params.len) : (i += 4) {
+            const gv = @as(V4, self.grad[i..][0..4].*) * cs_v;
+            const mv = @mulAdd(V4, b1_v, self.m[i..][0..4].*, ob1_v * gv);
+            const vv = @mulAdd(V4, b2_v, self.v[i..][0..4].*, ob2_v * gv * gv);
+            self.m[i..][0..4].* = mv;
+            self.v[i..][0..4].* = vv;
+            const pv: V4 = params[i..][0..4].*;
+            const upd = (mv * ibc1_v) / (@sqrt(vv * ibc2_v) + eps_v) + wd_v * pv;
+            params[i..][0..4].* = pv - lr_v * upd;
+            self.grad[i..][0..4].* = zero_v;
+        }
+        while (i < params.len) : (i += 1) {
             const g = self.grad[i] * clip_scale;
             self.m[i] = opts.beta1 * self.m[i] + (1.0 - opts.beta1) * g;
             self.v[i] = opts.beta2 * self.v[i] + (1.0 - opts.beta2) * g * g;
             const m_hat = self.m[i] / bc1;
             const v_hat = self.v[i] / bc2;
-            p.* -= lr * (m_hat / (@sqrt(v_hat) + opts.eps) + opts.weight_decay * p.*);
+            params[i] -= lr * (m_hat / (@sqrt(v_hat) + opts.eps) + opts.weight_decay * params[i]);
             self.grad[i] = 0.0;
         }
     }

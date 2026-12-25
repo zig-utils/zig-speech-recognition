@@ -232,32 +232,41 @@ pub fn loadFromFile(allocator: std.mem.Allocator, io: std.Io, path: []const u8) 
                 })) |mm| {
                     var mapped = mm;
                     const fmt = detectFormat(mapped.memory, path);
-                    if (fmt == .ggml or fmt == .gguf) {
-                        var m = (if (fmt == .ggml)
-                            ggml.loadFromBytesBorrowed(allocator, mapped.memory)
-                        else
-                            gguf.loadFromBytesBorrowed(allocator, mapped.memory)) catch |err| {
-                            mapped.destroy(mmap_io);
-                            file.close(mmap_io);
-                            return err;
+                    if (fmt == .ggml or fmt == .gguf or fmt == .safetensors) {
+                        var m = blk: {
+                            if (fmt == .ggml) {
+                                break :blk ggml.loadFromBytesBorrowed(allocator, mapped.memory) catch |err| {
+                                    mapped.destroy(mmap_io);
+                                    file.close(mmap_io);
+                                    return err;
+                                };
+                            } else if (fmt == .gguf) {
+                                break :blk gguf.loadFromBytesBorrowed(allocator, mapped.memory) catch |err| {
+                                    mapped.destroy(mmap_io);
+                                    file.close(mmap_io);
+                                    return err;
+                                };
+                            } else {
+                                var vocab_bytes: ?[]u8 = null;
+                                defer if (vocab_bytes) |vb| allocator.free(vb);
+                                if (std.fs.path.dirname(path)) |dir| {
+                                    const vp = try std.fs.path.join(allocator, &.{ dir, "vocab.json" });
+                                    defer allocator.free(vp);
+                                    vocab_bytes = std.Io.Dir.cwd().readFileAlloc(io, vp, allocator, .limited(32 * 1024 * 1024)) catch null;
+                                }
+                                break :blk st.loadWhisperFromBytesBorrowed(allocator, mapped.memory, vocab_bytes) catch |err| {
+                                    mapped.destroy(mmap_io);
+                                    file.close(mmap_io);
+                                    return err;
+                                };
+                            }
                         };
                         m.backing = .{ .mmap = .{ .file = file, .map = mapped } };
                         return m;
                     }
-                    // For Safetensors, load from mapped memory directly without readFileAlloc!
                     defer {
                         mapped.destroy(mmap_io);
                         file.close(mmap_io);
-                    }
-                    if (fmt == .safetensors) {
-                        var vocab_bytes: ?[]u8 = null;
-                        defer if (vocab_bytes) |vb| allocator.free(vb);
-                        if (std.fs.path.dirname(path)) |dir| {
-                            const vp = try std.fs.path.join(allocator, &.{ dir, "vocab.json" });
-                            defer allocator.free(vp);
-                            vocab_bytes = std.Io.Dir.cwd().readFileAlloc(io, vp, allocator, .limited(32 * 1024 * 1024)) catch null;
-                        }
-                        return st.loadWhisperFromBytes(allocator, mapped.memory, vocab_bytes);
                     }
                     return loadFromBytes(allocator, mapped.memory, path);
                 } else |_| {}
@@ -268,32 +277,39 @@ pub fn loadFromFile(allocator: std.mem.Allocator, io: std.Io, path: []const u8) 
         return err;
     }
 
-    // Fallback: single-buffer zero-copy heap load
+    // Fallback: single-buffer zero-copy heap load (GGML, GGUF, and Safetensors!)
     const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(ggml.max_model_bytes));
     const fmt = detectFormat(bytes, path);
-    if (fmt == .ggml or fmt == .gguf) {
-        var m = (if (fmt == .ggml)
-            ggml.loadFromBytesBorrowed(allocator, bytes)
-        else
-            gguf.loadFromBytesBorrowed(allocator, bytes)) catch |err| {
-            allocator.free(bytes);
-            return err;
+    if (fmt == .ggml or fmt == .gguf or fmt == .safetensors) {
+        var m = blk: {
+            if (fmt == .ggml) {
+                break :blk ggml.loadFromBytesBorrowed(allocator, bytes) catch |err| {
+                    allocator.free(bytes);
+                    return err;
+                };
+            } else if (fmt == .gguf) {
+                break :blk gguf.loadFromBytesBorrowed(allocator, bytes) catch |err| {
+                    allocator.free(bytes);
+                    return err;
+                };
+            } else {
+                var vocab_bytes: ?[]u8 = null;
+                defer if (vocab_bytes) |vb| allocator.free(vb);
+                if (std.fs.path.dirname(path)) |dir| {
+                    const vp = try std.fs.path.join(allocator, &.{ dir, "vocab.json" });
+                    defer allocator.free(vp);
+                    vocab_bytes = std.Io.Dir.cwd().readFileAlloc(io, vp, allocator, .limited(32 * 1024 * 1024)) catch null;
+                }
+                break :blk st.loadWhisperFromBytesBorrowed(allocator, bytes, vocab_bytes) catch |err| {
+                    allocator.free(bytes);
+                    return err;
+                };
+            }
         };
         m.backing = .{ .heap = bytes };
         return m;
     }
     defer allocator.free(bytes);
-
-    if (fmt == .safetensors) {
-        var vocab_bytes: ?[]u8 = null;
-        defer if (vocab_bytes) |vb| allocator.free(vb);
-        if (std.fs.path.dirname(path)) |dir| {
-            const vp = try std.fs.path.join(allocator, &.{ dir, "vocab.json" });
-            defer allocator.free(vp);
-            vocab_bytes = std.Io.Dir.cwd().readFileAlloc(io, vp, allocator, .limited(32 * 1024 * 1024)) catch null;
-        }
-        return st.loadWhisperFromBytes(allocator, bytes, vocab_bytes);
-    }
     return loadFromBytes(allocator, bytes, path);
 }
 

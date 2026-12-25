@@ -14,9 +14,11 @@ pub const EvalScore = struct {
     exact_match: bool,
 };
 
-/// Whisper-style text normalization: lowercase, strip diacritics & punctuation, expand common
-/// English contractions (`don't` -> `do not`, `it's` -> `it is`), normalize basic number words,
-/// and collapse whitespace for standardized Open ASR Leaderboard WER comparisons.
+/// Whisper-style text normalization: lowercase, strip diacritics & punctuation, remove English
+/// hesitation fillers (`uh`, `um`, `hmm`), expand common English contractions (`don't` -> `do not`),
+/// normalize UK/US spelling pairs, compose multi-word English numbers (`twenty five` -> `25`,
+/// `two hundred and thirty four` -> `234`, `twenty first` -> `21st`), and collapse whitespace
+/// for standardized Open ASR Leaderboard WER comparisons.
 pub fn normalizeWhisperText(allocator: std.mem.Allocator, raw: []const u8) ![]u8 {
     var clean: std.ArrayList(u8) = .empty;
     defer clean.deinit(allocator);
@@ -50,23 +52,217 @@ pub fn normalizeWhisperText(allocator: std.mem.Allocator, raw: []const u8) ![]u8
         try clean.appendSlice(allocator, buf[0..n]);
     }
 
-    // Token-level contraction & number-word normalization
-    var out: std.ArrayList(u8) = .empty;
-    errdefer out.deinit(allocator);
+    // Pass 1: expand contractions / UK->US / fillers into a flat token list
+    var toks: std.ArrayList([]const u8) = .empty;
+    defer toks.deinit(allocator);
     var it = std.mem.tokenizeScalar(u8, clean.items, ' ');
-    var first = true;
     while (it.next()) |raw_tok| {
         const tok = std.mem.trim(u8, raw_tok, "'");
-        if (tok.len == 0) continue;
-        const mapped = mapContractionOrNumber(tok);
+        if (tok.len == 0 or isFiller(tok)) continue;
+        const mapped = mapContractionOrSpelling(tok);
+        var sub_it = std.mem.tokenizeScalar(u8, mapped, ' ');
+        while (sub_it.next()) |st| try toks.append(allocator, st);
+    }
+
+    // Pass 2: compose multi-word English numbers & ordinals (`twenty five` -> `25`,
+    // `two hundred and thirty four` -> `234`, `three thousand five hundred` -> `3500`, `twenty first` -> `21st`)
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(allocator);
+    var first = true;
+    var ti: usize = 0;
+    while (ti < toks.items.len) {
+        if (parseNumberSpan(toks.items, ti)) |span| {
+            if (!first) try out.append(allocator, ' ');
+            first = false;
+            var nbuf: [32]u8 = undefined;
+            const nstr = if (span.ordinal)
+                std.fmt.bufPrint(&nbuf, "{d}{s}", .{ span.value, ordinalSuffix(span.value) }) catch "0"
+            else
+                std.fmt.bufPrint(&nbuf, "{d}", .{span.value}) catch "0";
+            try out.appendSlice(allocator, nstr);
+            ti = span.next_idx;
+            continue;
+        }
         if (!first) try out.append(allocator, ' ');
         first = false;
-        try out.appendSlice(allocator, mapped);
+        try out.appendSlice(allocator, toks.items[ti]);
+        ti += 1;
     }
     return out.toOwnedSlice(allocator);
 }
 
-fn mapContractionOrNumber(tok: []const u8) []const u8 {
+fn isFiller(tok: []const u8) bool {
+    const fillers = [_][]const u8{ "uh", "um", "uhh", "umm", "hmm", "mmm", "er", "erm" };
+    for (fillers) |f| if (std.mem.eql(u8, tok, f)) return true;
+    return false;
+}
+
+fn ordinalSuffix(n: u64) []const u8 {
+    const mod100 = n % 100;
+    if (mod100 >= 11 and mod100 <= 13) return "th";
+    return switch (n % 10) {
+        1 => "st",
+        2 => "nd",
+        3 => "rd",
+        else => "th",
+    };
+}
+
+const NumWordKind = enum { unit, teen, ten, hundred, scale, ordinal };
+const NumWord = struct { val: u64, kind: NumWordKind };
+
+fn lookupNumberWord(tok: []const u8) ?NumWord {
+    const words = [_]struct { k: []const u8, v: u64, kind: NumWordKind }{
+        .{ .k = "zero", .v = 0, .kind = .unit },
+        .{ .k = "one", .v = 1, .kind = .unit },
+        .{ .k = "two", .v = 2, .kind = .unit },
+        .{ .k = "three", .v = 3, .kind = .unit },
+        .{ .k = "four", .v = 4, .kind = .unit },
+        .{ .k = "five", .v = 5, .kind = .unit },
+        .{ .k = "six", .v = 6, .kind = .unit },
+        .{ .k = "seven", .v = 7, .kind = .unit },
+        .{ .k = "eight", .v = 8, .kind = .unit },
+        .{ .k = "nine", .v = 9, .kind = .unit },
+        .{ .k = "ten", .v = 10, .kind = .teen },
+        .{ .k = "eleven", .v = 11, .kind = .teen },
+        .{ .k = "twelve", .v = 12, .kind = .teen },
+        .{ .k = "thirteen", .v = 13, .kind = .teen },
+        .{ .k = "fourteen", .v = 14, .kind = .teen },
+        .{ .k = "fifteen", .v = 15, .kind = .teen },
+        .{ .k = "sixteen", .v = 16, .kind = .teen },
+        .{ .k = "seventeen", .v = 17, .kind = .teen },
+        .{ .k = "eighteen", .v = 18, .kind = .teen },
+        .{ .k = "nineteen", .v = 19, .kind = .teen },
+        .{ .k = "twenty", .v = 20, .kind = .ten },
+        .{ .k = "thirty", .v = 30, .kind = .ten },
+        .{ .k = "forty", .v = 40, .kind = .ten },
+        .{ .k = "fifty", .v = 50, .kind = .ten },
+        .{ .k = "sixty", .v = 60, .kind = .ten },
+        .{ .k = "seventy", .v = 70, .kind = .ten },
+        .{ .k = "eighty", .v = 80, .kind = .ten },
+        .{ .k = "ninety", .v = 90, .kind = .ten },
+        .{ .k = "hundred", .v = 100, .kind = .hundred },
+        .{ .k = "thousand", .v = 1_000, .kind = .scale },
+        .{ .k = "million", .v = 1_000_000, .kind = .scale },
+        .{ .k = "first", .v = 1, .kind = .ordinal },
+        .{ .k = "second", .v = 2, .kind = .ordinal },
+        .{ .k = "third", .v = 3, .kind = .ordinal },
+        .{ .k = "fourth", .v = 4, .kind = .ordinal },
+        .{ .k = "fifth", .v = 5, .kind = .ordinal },
+        .{ .k = "sixth", .v = 6, .kind = .ordinal },
+        .{ .k = "seventh", .v = 7, .kind = .ordinal },
+        .{ .k = "eighth", .v = 8, .kind = .ordinal },
+        .{ .k = "ninth", .v = 9, .kind = .ordinal },
+        .{ .k = "tenth", .v = 10, .kind = .ordinal },
+        .{ .k = "eleventh", .v = 11, .kind = .ordinal },
+        .{ .k = "twelfth", .v = 12, .kind = .ordinal },
+        .{ .k = "thirteenth", .v = 13, .kind = .ordinal },
+        .{ .k = "fourteenth", .v = 14, .kind = .ordinal },
+        .{ .k = "fifteenth", .v = 15, .kind = .ordinal },
+        .{ .k = "sixteenth", .v = 16, .kind = .ordinal },
+        .{ .k = "seventeenth", .v = 17, .kind = .ordinal },
+        .{ .k = "eighteenth", .v = 18, .kind = .ordinal },
+        .{ .k = "nineteenth", .v = 19, .kind = .ordinal },
+        .{ .k = "twentieth", .v = 20, .kind = .ordinal },
+        .{ .k = "thirtieth", .v = 30, .kind = .ordinal },
+        .{ .k = "fortieth", .v = 40, .kind = .ordinal },
+        .{ .k = "fiftieth", .v = 50, .kind = .ordinal },
+        .{ .k = "sixtieth", .v = 60, .kind = .ordinal },
+        .{ .k = "seventieth", .v = 70, .kind = .ordinal },
+        .{ .k = "eightieth", .v = 80, .kind = .ordinal },
+        .{ .k = "ninetieth", .v = 90, .kind = .ordinal },
+        .{ .k = "hundredth", .v = 100, .kind = .ordinal },
+        .{ .k = "thousandth", .v = 1_000, .kind = .ordinal },
+    };
+    for (words) |w| {
+        if (std.mem.eql(u8, tok, w.k)) return .{ .val = w.v, .kind = w.kind };
+    }
+    return null;
+}
+
+const NumberSpan = struct { value: u64, ordinal: bool, next_idx: usize };
+
+fn parseNumberSpan(toks: []const []const u8, start: usize) ?NumberSpan {
+    var idx = start;
+    // Allow leading "a hundred" / "a thousand" / "a million"
+    if (std.mem.eql(u8, toks[idx], "a") and idx + 1 < toks.len) {
+        if (lookupNumberWord(toks[idx + 1])) |nw| {
+            if (nw.kind == .hundred or nw.kind == .scale) {
+                return .{ .value = nw.val, .ordinal = false, .next_idx = idx + 2 };
+            }
+        }
+        return null;
+    }
+    const first_nw = lookupNumberWord(toks[idx]) orelse return null;
+    if (first_nw.kind == .ordinal) {
+        return .{ .value = first_nw.val, .ordinal = true, .next_idx = idx + 1 };
+    }
+
+    var total: u64 = 0;
+    var current: u64 = 0;
+    var is_ordinal = false;
+    var last_kind: ?NumWordKind = null;
+
+    while (idx < toks.len) {
+        // Optional "and" only after hundred/scale when followed by another number word
+        if (std.mem.eql(u8, toks[idx], "and")) {
+            if ((last_kind == .hundred or last_kind == .scale) and idx + 1 < toks.len and lookupNumberWord(toks[idx + 1]) != null) {
+                idx += 1;
+                continue;
+            }
+            break;
+        }
+        const nw = lookupNumberWord(toks[idx]) orelse break;
+        switch (nw.kind) {
+            .unit => {
+                // Don't merge two standalone units ("one two" stays "1 2"), only after ten/hundred/scale or at start
+                if (last_kind == .unit or last_kind == .teen) break;
+                current += nw.val;
+                last_kind = .unit;
+                idx += 1;
+            },
+            .teen => {
+                if (last_kind == .unit or last_kind == .teen or last_kind == .ten) break;
+                current += nw.val;
+                last_kind = .teen;
+                idx += 1;
+            },
+            .ten => {
+                if (last_kind == .unit or last_kind == .teen or last_kind == .ten) break;
+                current += nw.val;
+                last_kind = .ten;
+                idx += 1;
+            },
+            .hundred => {
+                if (last_kind == .hundred) break;
+                current = (if (current == 0) 1 else current) * 100;
+                last_kind = .hundred;
+                idx += 1;
+            },
+            .scale => {
+                total += (if (current == 0) 1 else current) * nw.val;
+                current = 0;
+                last_kind = .scale;
+                idx += 1;
+            },
+            .ordinal => {
+                if (last_kind == .ten and nw.val >= 1 and nw.val <= 9) {
+                    current += nw.val;
+                    is_ordinal = true;
+                    idx += 1;
+                } else if ((last_kind == .hundred or last_kind == .scale) and nw.val < 100) {
+                    current += nw.val;
+                    is_ordinal = true;
+                    idx += 1;
+                }
+                break;
+            },
+        }
+    }
+    return .{ .value = total + current, .ordinal = is_ordinal, .next_idx = idx };
+}
+
+fn mapContractionOrSpelling(tok: []const u8) []const u8 {
     const table = [_]struct { k: []const u8, v: []const u8 }{
         .{ .k = "won't", .v = "will not" },
         .{ .k = "can't", .v = "cannot" },
@@ -108,6 +304,7 @@ fn mapContractionOrNumber(tok: []const u8) []const u8 {
         .{ .k = "gotta", .v = "got to" },
         .{ .k = "okay", .v = "ok" },
         .{ .k = "alright", .v = "all right" },
+        .{ .k = "percent", .v = "%" },
         .{ .k = "colour", .v = "color" },
         .{ .k = "colours", .v = "colors" },
         .{ .k = "favour", .v = "favor" },
@@ -124,36 +321,6 @@ fn mapContractionOrNumber(tok: []const u8) []const u8 {
         .{ .k = "defence", .v = "defense" },
         .{ .k = "programme", .v = "program" },
         .{ .k = "travelling", .v = "traveling" },
-        .{ .k = "zero", .v = "0" },
-        .{ .k = "one", .v = "1" },
-        .{ .k = "two", .v = "2" },
-        .{ .k = "three", .v = "3" },
-        .{ .k = "four", .v = "4" },
-        .{ .k = "five", .v = "5" },
-        .{ .k = "six", .v = "6" },
-        .{ .k = "seven", .v = "7" },
-        .{ .k = "eight", .v = "8" },
-        .{ .k = "nine", .v = "9" },
-        .{ .k = "ten", .v = "10" },
-        .{ .k = "eleven", .v = "11" },
-        .{ .k = "twelve", .v = "12" },
-        .{ .k = "thirteen", .v = "13" },
-        .{ .k = "fourteen", .v = "14" },
-        .{ .k = "fifteen", .v = "15" },
-        .{ .k = "sixteen", .v = "16" },
-        .{ .k = "seventeen", .v = "17" },
-        .{ .k = "eighteen", .v = "18" },
-        .{ .k = "nineteen", .v = "19" },
-        .{ .k = "twenty", .v = "20" },
-        .{ .k = "thirty", .v = "30" },
-        .{ .k = "forty", .v = "40" },
-        .{ .k = "fifty", .v = "50" },
-        .{ .k = "sixty", .v = "60" },
-        .{ .k = "seventy", .v = "70" },
-        .{ .k = "eighty", .v = "80" },
-        .{ .k = "ninety", .v = "90" },
-        .{ .k = "hundred", .v = "100" },
-        .{ .k = "thousand", .v = "1000" },
     };
     for (table) |e| {
         if (std.mem.eql(u8, tok, e.k)) return e.v;
@@ -273,6 +440,13 @@ test "Whisper normalizer and exact WER/CER evaluator" {
     const s1 = try evaluate(a, "Don't stop! There's three colours.", "Do not stop there is 3 colors");
     try std.testing.expect(s1.exact_match);
     try std.testing.expectApproxEqAbs(@as(f64, 0.0), s1.wer, 1e-9);
+
+    const s_comp = try evaluate(a, "Uh twenty five colour gonna cost two hundred and thirty four on the twenty first", "25 color going to cost 234 on the 21st");
+    try std.testing.expect(s_comp.exact_match);
+    try std.testing.expectApproxEqAbs(@as(f64, 0.0), s_comp.wer, 1e-9);
+
+    const s_thou = try evaluate(a, "three thousand five hundred", "3500");
+    try std.testing.expect(s_thou.exact_match);
 
     const s2 = try evaluate(a, "the quick brown fox", "the fast brown fox");
     try std.testing.expectEqual(@as(usize, 1), s2.substitutions);

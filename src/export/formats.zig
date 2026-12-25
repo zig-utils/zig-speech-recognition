@@ -23,6 +23,7 @@ pub const OutputFormat = enum {
     srt,
     vtt,
     tsv,
+    csv,
     lrc,
     ass,
 
@@ -36,6 +37,7 @@ pub const OutputFormat = enum {
         if (std.ascii.eqlIgnoreCase(name, "srt")) return .srt;
         if (std.ascii.eqlIgnoreCase(name, "vtt") or std.ascii.eqlIgnoreCase(name, "webvtt")) return .vtt;
         if (std.ascii.eqlIgnoreCase(name, "tsv")) return .tsv;
+        if (std.ascii.eqlIgnoreCase(name, "csv")) return .csv;
         if (std.ascii.eqlIgnoreCase(name, "lrc")) return .lrc;
         if (std.ascii.eqlIgnoreCase(name, "ass") or std.ascii.eqlIgnoreCase(name, "ssa")) return .ass;
         return null;
@@ -51,6 +53,7 @@ pub const OutputFormat = enum {
             .srt => "srt",
             .vtt => "vtt",
             .tsv => "tsv",
+            .csv => "csv",
             .lrc => "lrc",
             .ass => "ass",
         };
@@ -63,6 +66,7 @@ pub const OutputFormat = enum {
             .md => "text/markdown; charset=utf-8",
             .html => "text/html; charset=utf-8",
             .vtt => "text/vtt; charset=utf-8",
+            .csv => "text/csv; charset=utf-8",
             else => "text/plain; charset=utf-8",
         };
     }
@@ -104,6 +108,7 @@ pub fn renderWithOptions(allocator: std.mem.Allocator, t: Transcript, fmt: Outpu
         .srt => renderSrtWithWidth(allocator, t, opts.max_line_width),
         .vtt => renderVttWithWidth(allocator, t, opts.max_line_width),
         .tsv => renderTsv(allocator, t),
+        .csv => renderCsv(allocator, t),
         .lrc => renderLrc(allocator, t),
         .ass => renderAss(allocator, t),
     };
@@ -134,10 +139,11 @@ pub fn renderHtml(allocator: std.mem.Allocator, t: Transcript) ![]u8 {
         \\body{font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--fg);max-width:860px;margin:2rem auto;padding:0 1rem;line-height:1.6}
         \\header{display:flex;flex-wrap:wrap;gap:1rem;align-items:center;justify-content:space-between;border-bottom:1px solid var(--bd);padding-bottom:1rem;margin-bottom:1.25rem}
         \\.meta{color:var(--mut);font-size:.9rem}
-        \\input{background:var(--card);color:var(--fg);border:1px solid var(--bd);border-radius:8px;padding:.45rem .8rem;width:220px}
+        \\input,select{background:var(--card);color:var(--fg);border:1px solid var(--bd);border-radius:8px;padding:.45rem .8rem}
+        \\input{width:200px}
         \\button{background:var(--card);color:var(--fg);border:1px solid var(--bd);border-radius:8px;padding:.45rem .75rem;cursor:pointer;font-size:.85rem}
         \\button:hover{border-color:var(--acc);color:var(--acc)}
-        \\.tools{display:flex;gap:.5rem;align-items:center}
+        \\.tools{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center}
         \\.seg{background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:.85rem 1rem;margin-bottom:.75rem}
         \\.ts{font-family:ui-monospace,monospace;font-size:.82rem;color:var(--acc);margin-right:.6rem}
         \\.spk{display:inline-block;font-size:.75rem;font-weight:600;padding:.1rem .5rem;border-radius:999px;background:#1f6feb33;color:#79c0ff;margin-right:.5rem}
@@ -159,10 +165,32 @@ pub fn renderHtml(allocator: std.mem.Allocator, t: Transcript) ![]u8 {
             t.timings.decode_ms,
         });
     }
+    var max_spk: u32 = 0;
+    var has_spk = false;
+    for (t.segments) |seg| {
+        if (seg.speaker) |spk| {
+            has_spk = true;
+            if (spk > max_spk) max_spk = spk;
+        }
+    }
+    try out.appendSlice(allocator, "</div></div><div class=\"tools\"><input id=\"q\" type=\"search\" placeholder=\"Filter transcript...\" oninput=\"flt()\">");
+    if (has_spk) {
+        try out.appendSlice(allocator, "<select id=\"spk\" onchange=\"flt()\"><option value=\"\">All speakers</option>");
+        var si: u32 = 0;
+        while (si <= max_spk and si < 32) : (si += 1) {
+            try out.print(allocator, "<option value=\"SPEAKER_{d:0>2}\">SPEAKER_{d:0>2}</option>", .{ si, si });
+        }
+        try out.appendSlice(allocator, "</select>");
+    }
     try out.appendSlice(allocator,
-        \\</div></div><div class="tools"><input id="q" type="search" placeholder="Filter transcript..." oninput="const v=this.value.toLowerCase();document.querySelectorAll('.seg').forEach(e=>e.style.display=e.textContent.toLowerCase().includes(v)?'':'none')"><button onclick="const txt=[...document.querySelectorAll('.seg')].filter(e=>e.style.display!=='none').map(e=>e.dataset.text).join('\n');navigator.clipboard?.writeText(txt);this.textContent='Copied!';setTimeout(()=>this.textContent='Copy',1200)">Copy</button></div></header><main>
+        \\<button onclick="const txt=vis().map(e=>e.dataset.text).join('\n');navigator.clipboard?.writeText(txt);this.textContent='Copied!';setTimeout(()=>this.textContent='Copy',1200)">Copy</button>
+        \\<button onclick="dl('transcript.txt',vis().map(e=>e.dataset.text).join('\n')+'\n')">TXT</button>
+        \\<button onclick="dl('transcript.srt',vis().map((e,i)=>(i+1)+'\n'+e.dataset.srt+'\n'+e.dataset.text+'\n').join('\n'))">SRT</button>
+        \\</div></header><main>
         \\
     );
+    var sbuf: [24]u8 = undefined;
+    var ebuf: [24]u8 = undefined;
     for (t.segments) |seg| {
         const sm = seg.start_ms / 60_000;
         const ss = (seg.start_ms % 60_000) / 1000;
@@ -170,7 +198,14 @@ pub fn renderHtml(allocator: std.mem.Allocator, t: Transcript) ![]u8 {
         const es = (seg.end_ms % 60_000) / 1000;
         try out.appendSlice(allocator, "<article class=\"seg\" data-text=\"");
         try appendHtmlEscaped(allocator, &out, seg.text);
-        try out.print(allocator, "\"><span class=\"ts\">{d:0>2}:{d:0>2} &rarr; {d:0>2}:{d:0>2}</span>", .{ sm, ss, em, es });
+        try out.print(allocator, "\" data-srt=\"{s} --&gt; {s}\"", .{
+            formatTimestamp(&sbuf, seg.start_ms, ','),
+            formatTimestamp(&ebuf, seg.end_ms, ','),
+        });
+        if (seg.speaker) |spk| {
+            try out.print(allocator, " data-spk=\"SPEAKER_{d:0>2}\"", .{spk});
+        }
+        try out.print(allocator, "><span class=\"ts\">{d:0>2}:{d:0>2} &rarr; {d:0>2}:{d:0>2}</span>", .{ sm, ss, em, es });
         if (seg.speaker) |spk| {
             try out.print(allocator, "<span class=\"spk\">SPEAKER_{d:0>2}</span>", .{spk});
         }
@@ -192,7 +227,14 @@ pub fn renderHtml(allocator: std.mem.Allocator, t: Transcript) ![]u8 {
         }
         try out.appendSlice(allocator, "</article>\n");
     }
-    try out.appendSlice(allocator, "</main></body></html>\n");
+    try out.appendSlice(allocator,
+        \\</main><script>
+        \\function vis(){return [...document.querySelectorAll('.seg')].filter(e=>e.style.display!=='none')}
+        \\function flt(){const v=document.getElementById('q').value.toLowerCase(),s=document.getElementById('spk')?.value||'';document.querySelectorAll('.seg').forEach(e=>{const okT=e.textContent.toLowerCase().includes(v),okS=!s||e.dataset.spk===s;e.style.display=(okT&&okS)?'':'none'})}
+        \\function dl(n,c){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([c],{type:'text/plain;charset=utf-8'}));a.download=n;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
+        \\</script></body></html>
+        \\
+    );
     return out.toOwnedSlice(allocator);
 }
 
@@ -426,7 +468,36 @@ pub fn renderTsv(allocator: std.mem.Allocator, t: Transcript) ![]u8 {
     errdefer out.deinit(allocator);
     try out.appendSlice(allocator, "start\tend\ttext\n");
     for (t.segments) |seg| {
-        try out.print(allocator, "{d}\t{d}\t{s}\n", .{ seg.start_ms, seg.end_ms, seg.text });
+        try out.print(allocator, "{d}\t{d}\t", .{ seg.start_ms, seg.end_ms });
+        for (seg.text) |c| {
+            try out.append(allocator, if (c == '\t' or c == '\n' or c == '\r') ' ' else c);
+        }
+        try out.append(allocator, '\n');
+    }
+    return out.toOwnedSlice(allocator);
+}
+
+/// RFC 4180 CSV exporter (`start_ms,end_ms,speaker,avg_logprob,text`) for Excel / Pandas / SQL ingestion.
+pub fn renderCsv(allocator: std.mem.Allocator, t: Transcript) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(allocator);
+    try out.appendSlice(allocator, "start_ms,end_ms,speaker,avg_logprob,text\n");
+    for (t.segments) |seg| {
+        try out.print(allocator, "{d},{d},", .{ seg.start_ms, seg.end_ms });
+        if (seg.speaker) |spk| {
+            try out.print(allocator, "SPEAKER_{d:0>2}", .{spk});
+        }
+        try out.print(allocator, ",{d:.4},\"", .{seg.avg_logprob});
+        for (seg.text) |c| {
+            if (c == '"') {
+                try out.appendSlice(allocator, "\"\"");
+            } else if (c == '\n' or c == '\r') {
+                try out.append(allocator, ' ');
+            } else {
+                try out.append(allocator, c);
+            }
+        }
+        try out.appendSlice(allocator, "\"\n");
     }
     return out.toOwnedSlice(allocator);
 }
@@ -526,4 +597,11 @@ test "jsonl and markdown exporters format segments and speakers cleanly" {
     defer a.free(html);
     try std.testing.expect(std.mem.indexOf(u8, html, "<!DOCTYPE html>") != null);
     try std.testing.expect(std.mem.indexOf(u8, html, "SPEAKER_01") != null);
+    try std.testing.expect(std.mem.indexOf(u8, html, "id=\"spk\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, html, "transcript.srt") != null);
+
+    const csv = try render(a, tr, .csv);
+    defer a.free(csv);
+    try std.testing.expect(std.mem.indexOf(u8, csv, "start_ms,end_ms,speaker,avg_logprob,text\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, csv, "1200,3400,SPEAKER_01,-0.1500,\"Hello world.\"") != null);
 }
