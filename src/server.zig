@@ -33,6 +33,10 @@ pub const AppState = struct {
     opts: ServerOptions,
     /// Guard concurrent heavy inference calls to avoid oversubscribing RAM/CPU cores.
     infer_mutex: http.io.Mutex = .{},
+    requests_total: std.atomic.Value(u64) = .init(0),
+    transcriptions_ok: std.atomic.Value(u64) = .init(0),
+    audio_ms_total: std.atomic.Value(u64) = .init(0),
+    processing_ms_total: std.atomic.Value(u64) = .init(0),
 };
 
 pub const ServerHandle = struct {
@@ -101,12 +105,32 @@ fn checkAuth(state: *const AppState, req: *const http.Request) bool {
 
 fn handleRequest(context: *anyopaque, ctx: *http.Ctx, req: *const http.Request, res: *http.Response) void {
     const state: *AppState = @ptrCast(@alignCast(context));
+    _ = state.requests_total.fetchAdd(1, .monotonic);
 
     // CORS preflight
     if (req.method == .OPTIONS) {
         res.status = 204;
         res.addHeader("Access-Control-Allow-Methods: GET, POST, OPTIONS") catch {};
         res.addHeader("Access-Control-Allow-Headers: Authorization, Content-Type") catch {};
+        return;
+    }
+
+    if (req.method == .GET and std.mem.eql(u8, req.path, "/metrics")) {
+        res.status = 200;
+        res.content_type = "application/json; charset=utf-8";
+        const reqs = state.requests_total.load(.monotonic);
+        const ok_cnt = state.transcriptions_ok.load(.monotonic);
+        const audio_ms = state.audio_ms_total.load(.monotonic);
+        const proc_ms = state.processing_ms_total.load(.monotonic);
+        const mean_rtf: f64 = if (audio_ms > 0) @as(f64, @floatFromInt(proc_ms)) / @as(f64, @floatFromInt(audio_ms)) else 0.0;
+        var out: std.ArrayList(u8) = .empty;
+        defer out.deinit(res.gpa);
+        out.print(
+            res.gpa,
+            "{{\"requests_total\":{d},\"transcriptions_ok\":{d},\"audio_ms_total\":{d},\"processing_ms_total\":{d},\"mean_rtf\":{d:.4}}}\n",
+            .{ reqs, ok_cnt, audio_ms, proc_ms, mean_rtf },
+        ) catch return;
+        res.writeBody(out.items) catch {};
         return;
     }
 
@@ -295,11 +319,55 @@ fn executeTranscription(
         }
     }
 
+    const num_speakers: usize = if (form.getText("speakers")) |sp_s|
+        std.fmt.parseInt(usize, sp_s, 10) catch 0
+    else
+        0;
+
     const mono = speech.audio.ingest.loadMono16kFromBytes(a, file_field.data, .{}) catch {
         writeJsonError(res, 400, "Failed to decode audio file (supported: wav, flac, mp3, ogg, opus, m4a, aac, webm, aiff)");
         return false;
     };
     defer mono.deinit(a);
+
+    // Live SSE: open chunked stream BEFORE decoding so each segment flushes immediately as it finishes!
+    const LiveSseCtx = struct {
+        allocator: std.mem.Allocator,
+        later: *http.server.Later,
+        failed: bool = false,
+    };
+    var live_sse_ctx: LiveSseCtx = undefined;
+    var seg_cb: ?speech.decode.Transcriber.SegmentCallback = null;
+    var sse_started = false;
+
+    if (want_stream) {
+        if (later_opt) |later| {
+            if (later.beginSse(200, "*")) |_| {
+                sse_started = true;
+                live_sse_ctx = .{ .allocator = a, .later = later };
+                seg_cb = .{
+                    .ctx = @ptrCast(&live_sse_ctx),
+                    .on_segment = struct {
+                        fn emit(raw: *anyopaque, seg: *const speech.Segment) void {
+                            const c: *LiveSseCtx = @ptrCast(@alignCast(raw));
+                            if (c.failed) return;
+                            var ev: std.ArrayList(u8) = .empty;
+                            defer ev.deinit(c.allocator);
+                            ev.appendSlice(c.allocator, "{\"type\":\"transcript.text.delta\",\"delta\":") catch return;
+                            speech.formats.appendJsonStr(c.allocator, &ev, seg.text) catch return;
+                            ev.print(c.allocator, ",\"start\":{d:.3},\"end\":{d:.3}}}", .{
+                                @as(f64, @floatFromInt(seg.start_ms)) / 1000.0,
+                                @as(f64, @floatFromInt(seg.end_ms)) / 1000.0,
+                            }) catch return;
+                            c.later.writeSseEvent("transcript.text.delta", ev.items) catch {
+                                c.failed = true;
+                            };
+                        }
+                    }.emit,
+                };
+            } else |_| {}
+        }
+    }
 
     const t_opts = speech.TranscribeOptions{
         .task = task,
@@ -308,16 +376,19 @@ fn executeTranscription(
         .hotwords = hotwords.items,
         .temperature = temperature,
         .word_timestamps = want_words,
-        .diarize = want_diarize,
+        .diarize = want_diarize or num_speakers > 0,
+        .diarize_opts = .{ .num_speakers = num_speakers },
         .redact = redact_cats.items,
         .silero_vad = state.silero_vad,
         .draft_model = state.draft_model,
+        .segment_cb = seg_cb,
         .n_threads = state.opts.inference_threads,
     };
 
     state.infer_mutex.lock();
     const transcript = speech.decode.Transcriber.transcribePcm16k(a, state.model, mono.samples, t_opts) catch |err| {
         state.infer_mutex.unlock();
+        if (sse_started) return true;
         var msg_buf: [128]u8 = undefined;
         const msg = std.fmt.bufPrint(&msg_buf, "Transcription failed: {s}", .{@errorName(err)}) catch "Transcription failed";
         writeJsonError(res, 500, msg);
@@ -326,32 +397,21 @@ fn executeTranscription(
     state.infer_mutex.unlock();
     defer transcript.deinit(a);
 
-    // Live OpenAI-compatible Server-Sent Events (`transcript.text.delta` + `transcript.text.done`)
-    if (want_stream) {
+    _ = state.transcriptions_ok.fetchAdd(1, .monotonic);
+    _ = state.audio_ms_total.fetchAdd(transcript.duration_ms, .monotonic);
+    _ = state.processing_ms_total.fetchAdd(transcript.processing_ms, .monotonic);
+
+    if (sse_started) {
         if (later_opt) |later| {
-            later.beginSse(200, "*") catch return false;
             var ev: std.ArrayList(u8) = .empty;
             defer ev.deinit(a);
-
-            for (transcript.segments) |seg| {
-                ev.clearRetainingCapacity();
-                ev.appendSlice(a, "{\"type\":\"transcript.text.delta\",\"delta\":") catch break;
-                speech.formats.appendJsonStr(a, &ev, seg.text) catch break;
-                ev.print(a, ",\"start\":{d:.3},\"end\":{d:.3}}}", .{
-                    @as(f64, @floatFromInt(seg.start_ms)) / 1000.0,
-                    @as(f64, @floatFromInt(seg.end_ms)) / 1000.0,
-                }) catch break;
-                later.writeSseEvent("transcript.text.delta", ev.items) catch return true;
-            }
-
-            ev.clearRetainingCapacity();
             ev.appendSlice(a, "{\"type\":\"transcript.text.done\",\"text\":") catch return true;
             speech.formats.appendJsonStr(a, &ev, transcript.text) catch return true;
             ev.print(a, ",\"duration\":{d:.3},\"rtf\":{d:.4}}}", .{
                 @as(f64, @floatFromInt(transcript.duration_ms)) / 1000.0,
                 transcript.rtf,
             }) catch return true;
-            later.writeSseEvent("transcript.text.done", ev.items) catch return true;
+            later.writeSseEvent("transcript.text.done", ev.items) catch {};
             return true;
         }
     }
