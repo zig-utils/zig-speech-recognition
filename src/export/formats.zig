@@ -84,7 +84,16 @@ pub fn appendJsonStr(a: std.mem.Allocator, out: *std.ArrayList(u8), s: []const u
     try out.append(a, '"');
 }
 
+pub const RenderOptions = struct {
+    /// Maximum characters per wrapped caption line in SRT/VTT (0 = no wrap; default 42 broadcast).
+    max_line_width: usize = 42,
+};
+
 pub fn render(allocator: std.mem.Allocator, t: Transcript, fmt: OutputFormat) ![]u8 {
+    return renderWithOptions(allocator, t, fmt, .{});
+}
+
+pub fn renderWithOptions(allocator: std.mem.Allocator, t: Transcript, fmt: OutputFormat, opts: RenderOptions) ![]u8 {
     return switch (fmt) {
         .txt => renderTxt(allocator, t),
         .json => renderJson(allocator, t),
@@ -92,8 +101,8 @@ pub fn render(allocator: std.mem.Allocator, t: Transcript, fmt: OutputFormat) ![
         .jsonl => renderJsonl(allocator, t),
         .md => renderMarkdown(allocator, t),
         .html => renderHtml(allocator, t),
-        .srt => renderSrt(allocator, t),
-        .vtt => renderVtt(allocator, t),
+        .srt => renderSrtWithWidth(allocator, t, opts.max_line_width),
+        .vtt => renderVttWithWidth(allocator, t, opts.max_line_width),
         .tsv => renderTsv(allocator, t),
         .lrc => renderLrc(allocator, t),
         .ass => renderAss(allocator, t),
@@ -360,6 +369,10 @@ fn appendWrappedCaption(a: std.mem.Allocator, out: *std.ArrayList(u8), text: []c
 }
 
 pub fn renderSrt(allocator: std.mem.Allocator, t: Transcript) ![]u8 {
+    return renderSrtWithWidth(allocator, t, 42);
+}
+
+pub fn renderSrtWithWidth(allocator: std.mem.Allocator, t: Transcript, max_line_width: usize) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(allocator);
     var sbuf: [24]u8 = undefined;
@@ -374,13 +387,17 @@ pub fn renderSrt(allocator: std.mem.Allocator, t: Transcript) ![]u8 {
         if (seg.speaker) |spk| {
             try out.print(allocator, "[SPEAKER_{d:0>2}] ", .{spk});
         }
-        try appendWrappedCaption(allocator, &out, seg.text, 42);
+        try appendWrappedCaption(allocator, &out, seg.text, max_line_width);
         try out.appendSlice(allocator, "\n\n");
     }
     return out.toOwnedSlice(allocator);
 }
 
 pub fn renderVtt(allocator: std.mem.Allocator, t: Transcript) ![]u8 {
+    return renderVttWithWidth(allocator, t, 42);
+}
+
+pub fn renderVttWithWidth(allocator: std.mem.Allocator, t: Transcript, max_line_width: usize) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(allocator);
     var sbuf: [24]u8 = undefined;
@@ -394,10 +411,10 @@ pub fn renderVtt(allocator: std.mem.Allocator, t: Transcript) ![]u8 {
         });
         if (seg.speaker) |spk| {
             try out.print(allocator, "<v SPEAKER_{d:0>2}>", .{spk});
-            try appendWrappedCaption(allocator, &out, seg.text, 42);
+            try appendWrappedCaption(allocator, &out, seg.text, max_line_width);
             try out.appendSlice(allocator, "</v>\n\n");
         } else {
-            try appendWrappedCaption(allocator, &out, seg.text, 42);
+            try appendWrappedCaption(allocator, &out, seg.text, max_line_width);
             try out.appendSlice(allocator, "\n\n");
         }
     }

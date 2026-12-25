@@ -192,9 +192,20 @@ fn handleRequest(context: *anyopaque, ctx: *http.Ctx, req: *const http.Request, 
         res.content_type = "application/json; charset=utf-8";
         var out: std.ArrayList(u8) = .empty;
         defer out.deinit(res.gpa);
+        const hp = state.model.hparams;
         out.appendSlice(res.gpa, "{\"object\":\"list\",\"data\":[{\"id\":") catch return;
         speech.formats.appendJsonStr(res.gpa, &out, state.opts.model_name) catch return;
-        out.appendSlice(res.gpa, ",\"object\":\"model\",\"owned_by\":\"zig-speech-recognition\"}]}\n") catch return;
+        out.print(
+            res.gpa,
+            ",\"object\":\"model\",\"owned_by\":\"zig-speech-recognition\",\"preset\":\"{s}\",\"params\":{d},\"n_mels\":{d},\"multilingual\":{},\"languages\":{d}}}]}}\n",
+            .{
+                state.model.modelPresetName(),
+                state.model.paramCount(),
+                hp.n_mels,
+                state.model.tokenizer.special.is_multilingual,
+                if (state.model.tokenizer.special.is_multilingual) state.model.tokenizer.special.n_langs else 1,
+            },
+        ) catch return;
         res.writeBody(out.items) catch {};
         return;
     }
@@ -205,9 +216,20 @@ fn handleRequest(context: *anyopaque, ctx: *http.Ctx, req: *const http.Request, 
         res.content_type = "application/json; charset=utf-8";
         var out: std.ArrayList(u8) = .empty;
         defer out.deinit(res.gpa);
+        const hp = state.model.hparams;
         out.appendSlice(res.gpa, "{\"id\":") catch return;
         speech.formats.appendJsonStr(res.gpa, &out, if (requested.len > 0) requested else state.opts.model_name) catch return;
-        out.appendSlice(res.gpa, ",\"object\":\"model\",\"owned_by\":\"zig-speech-recognition\"}\n") catch return;
+        out.print(
+            res.gpa,
+            ",\"object\":\"model\",\"owned_by\":\"zig-speech-recognition\",\"preset\":\"{s}\",\"params\":{d},\"n_mels\":{d},\"multilingual\":{},\"languages\":{d}}}\n",
+            .{
+                state.model.modelPresetName(),
+                state.model.paramCount(),
+                hp.n_mels,
+                state.model.tokenizer.special.is_multilingual,
+                if (state.model.tokenizer.special.is_multilingual) state.model.tokenizer.special.n_langs else 1,
+            },
+        ) catch return;
         res.writeBody(out.items) catch {};
         return;
     }

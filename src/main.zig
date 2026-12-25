@@ -51,6 +51,28 @@ fn parseHotwordList(a: std.mem.Allocator, values: []const []const u8) ![][]const
     return out.toOwnedSlice(a);
 }
 
+fn loadAudioFromPathOrStdin(
+    app: *const AppContext,
+    audio_path: []const u8,
+    pre_opts: speech.audio.ingest.PreprocessOptions,
+) !speech.audio.ingest.MonoAudio16k {
+    if (std.mem.eql(u8, audio_path, "-")) {
+        const max_stdin_bytes: usize = 256 * 1024 * 1024;
+        var buf: std.ArrayList(u8) = .empty;
+        defer buf.deinit(app.allocator);
+        var chunk: [32 * 1024]u8 = undefined;
+        const stdin_f = std.Io.File.stdin();
+        while (true) {
+            const n = stdin_f.readStreaming(app.io, &.{chunk[0..]}) catch break;
+            if (n == 0) break;
+            if (buf.items.len + n > max_stdin_bytes) return error.AudioTooLarge;
+            try buf.appendSlice(app.allocator, chunk[0..n]);
+        }
+        return speech.audio.ingest.loadMono16kFromBytes(app.allocator, buf.items, pre_opts);
+    }
+    return speech.audio.ingest.loadMono16kFromFile(app.allocator, app.io, audio_path, pre_opts);
+}
+
 fn loadModelWithOptionalLora(
     app: *const AppContext,
     model_spec: []const u8,
@@ -198,16 +220,21 @@ fn runTranscribeOrTranslate(ctx: *cli.BaseCommand.ParseContext, task: speech.dec
         .normalize_rms = ctx.hasOption("normalize"),
     };
 
+    const max_line_width: usize = if (ctx.getOption("max-line-width")) |mlw|
+        std.fmt.parseInt(usize, mlw, 10) catch 42
+    else
+        42;
+
     for (0..arg_count) |ai| {
         const audio_path = ctx.getArgument(ai) orelse continue;
-        const mono = try speech.audio.ingest.loadMono16kFromFile(a, app.io, audio_path, pre_opts);
+        const mono = try loadAudioFromPathOrStdin(app, audio_path, pre_opts);
         defer mono.deinit(a);
 
         const transcript = try speech.decode.Transcriber.transcribePcm16k(a, &model, mono.samples, opts);
         defer transcript.deinit(a);
 
         if (!live_out) {
-            const rendered = try speech.formats.render(a, transcript, out_fmt);
+            const rendered = try speech.formats.renderWithOptions(a, transcript, out_fmt, .{ .max_line_width = max_line_width });
             defer a.free(rendered);
 
             if (out_dir) |odir| {
@@ -276,7 +303,7 @@ fn actionDetect(ctx: *cli.BaseCommand.ParseContext) !void {
 
     var model = try speech.model.hub.loadModelSpec(a, app.io, model_path, app.environ_map, app.stderr);
     defer model.deinit(a);
-    const mono = try speech.audio.ingest.loadMono16kFromFile(a, app.io, audio_path, .{});
+    const mono = try loadAudioFromPathOrStdin(app, audio_path, .{});
     defer mono.deinit(a);
 
     const mel = try speech.audio.mel.computeLogMel(a, mono.samples, model.hparams.n_mels, model.mel_filters, true);
@@ -706,6 +733,38 @@ fn actionModelsList(ctx: *cli.BaseCommand.ParseContext) !void {
     }
 }
 
+fn actionModelsClean(ctx: *cli.BaseCommand.ParseContext) !void {
+    const app = getApp(ctx);
+    const a = app.allocator;
+    const cache_dir = try speech.model.hub.defaultCacheDir(a, app.environ_map);
+    defer a.free(cache_dir);
+
+    var removed_files: usize = 0;
+    var freed_bytes: u64 = 0;
+    for (speech.model.hub.presets) |p| {
+        const full = try std.fs.path.join(a, &.{ cache_dir, p.filename });
+        defer a.free(full);
+        if (speech.model.hub.cachedPresetSize(a, app.io, cache_dir, p)) |sz| {
+            std.Io.Dir.cwd().deleteFile(app.io, full) catch continue;
+            removed_files += 1;
+            freed_bytes += sz;
+        }
+        const part = try std.fmt.allocPrint(a, "{s}.part", .{full});
+        defer a.free(part);
+        std.Io.Dir.cwd().deleteFile(app.io, part) catch {};
+    }
+
+    if (ctx.wantsJson()) {
+        try app.stdout.print("{{\"cache_dir\":\"{s}\",\"removed_files\":{d},\"freed_bytes\":{d}}}\n", .{ cache_dir, removed_files, freed_bytes });
+    } else {
+        try app.stdout.print("Cleaned {d} cached model file(s) ({d:.1} MB freed) from {s}\n", .{
+            removed_files,
+            @as(f64, @floatFromInt(freed_bytes)) / (1024.0 * 1024.0),
+            cache_dir,
+        });
+    }
+}
+
 fn actionModelsGet(ctx: *cli.BaseCommand.ParseContext) !void {
     const app = getApp(ctx);
     const a = app.allocator;
@@ -947,6 +1006,7 @@ fn addCommonTranscribeOptions(cmd: *cli.BaseCommand) !void {
     _ = try cmd.addOption(cli.Option.init("silero-vad", "silero-vad", "Optional Silero VAD v5 .safetensors weights", .string));
     _ = try cmd.addOption(cli.Option.init("language", "language", "ISO-639-1 language code (e.g. en, es, ja) or omit for auto", .string).withShort('l'));
     _ = try cmd.addOption(cli.Option.init("format", "format", "Output format: txt, json, verbose_json, jsonl, md, html, srt, vtt, tsv, lrc, ass", .string).withShort('f'));
+    _ = try cmd.addOption(cli.Option.init("max-line-width", "max-line-width", "Max characters per wrapped SRT/VTT caption line (0 = no wrap, default 42)", .int));
     _ = try cmd.addOption(cli.Option.init("output", "output", "Write output to file instead of stdout", .string).withShort('o'));
     _ = try cmd.addOption(cli.Option.init("output-dir", "output-dir", "Write per-file outputs into this directory (ideal for batch multi-file runs)", .string));
     _ = try cmd.addOption(cli.Option.init("highpass", "highpass", "Apply 80 Hz DC/wind rumble high-pass filter before ASR", .bool));
@@ -1064,6 +1124,10 @@ fn buildRootCommand(allocator: std.mem.Allocator) !*cli.BaseCommand {
     _ = try models_quant.addOption(cli.Option.init("type", "type", "Target quantization: f32, f16, q8_0, q4_0", .string));
     models_quant.action = actionModelsQuantize;
     _ = try models_cmd.addCommand(models_quant);
+
+    const models_clean = try cli.BaseCommand.init(allocator, "clean", "Remove cached Whisper model files and stray .part downloads from the cache directory");
+    models_clean.action = actionModelsClean;
+    _ = try models_cmd.addCommand(models_clean);
     _ = try root.addCommand(models_cmd);
 
     const bench_cmd = try cli.BaseCommand.init(allocator, "bench", "Benchmark model load time, RTF, and per-stage inference timings (mel/encode/cross_kv/decode)");
