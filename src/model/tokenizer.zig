@@ -257,10 +257,9 @@ pub const Tokenizer = struct {
             const id: u32 = @intCast(i);
             if (id < special.eot and piece.len > 0) {
                 if (piece.len > max_len) max_len = piece.len;
-                if (!map.contains(piece)) {
-                    try map.put(piece, id);
-                }
-                if (std.mem.eql(u8, piece, " ")) space_tok = id;
+                const gop = map.getOrPutAssumeCapacity(piece);
+                if (!gop.found_existing) gop.value_ptr.* = id;
+                if (piece.len == 1 and piece[0] == ' ') space_tok = id;
             }
         }
 
@@ -318,15 +317,22 @@ pub const Tokenizer = struct {
 
     /// Decode a sequence of token IDs into a UTF-8 string, skipping special/timestamp tokens.
     pub fn decode(self: *const Tokenizer, allocator: std.mem.Allocator, ids: []const u32) ![]u8 {
-        var out: std.ArrayList(u8) = .empty;
-        errdefer out.deinit(allocator);
+        var total_bytes: usize = 0;
         for (ids) |id| {
-            if (id >= self.special.eot) continue;
-            if (id < self.tokens.len) {
-                try out.appendSlice(allocator, self.tokens[id]);
+            if (id < self.special.eot and id < self.tokens.len) {
+                total_bytes += self.tokens[id].len;
             }
         }
-        return out.toOwnedSlice(allocator);
+        const buf = try allocator.alloc(u8, total_bytes);
+        var pos: usize = 0;
+        for (ids) |id| {
+            if (id < self.special.eot and id < self.tokens.len) {
+                const piece = self.tokens[id];
+                @memcpy(buf[pos .. pos + piece.len], piece);
+                pos += piece.len;
+            }
+        }
+        return buf;
     }
 
     /// Encode UTF-8 text into BPE token IDs using longest-match over the vocabulary

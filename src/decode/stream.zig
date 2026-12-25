@@ -53,8 +53,9 @@ pub const StreamSession = struct {
     extra_hyps: [6][]u8 = @splat(&.{}),
     extra_count: usize = 0,
     confirmed_prefix_len: usize = 0,
-    /// Reusable CrossKVCache across streaming steps (eliminates per-step multi-MB alloc/free!).
+    /// Reusable CrossKVCache & EncodeWorkspace across streaming steps (zero per-step multi-MB alloc/free!).
     cross_kv: ?kv_mod.CrossKVCache = null,
+    enc_ws: engine.EncodeWorkspace = .{},
 
     pub fn init(allocator: std.mem.Allocator, model: *const wm_mod.WhisperModel, opts: StreamOptions) StreamSession {
         return .{
@@ -70,6 +71,7 @@ pub const StreamSession = struct {
         if (self.prev_hypothesis.len > 0) self.allocator.free(self.prev_hypothesis);
         for (self.extra_hyps[0..self.extra_count]) |eh| self.allocator.free(eh);
         if (self.cross_kv) |*ckv| ckv.deinit(self.allocator);
+        self.enc_ws.deinit(self.allocator);
     }
 
     pub fn reset(self: *StreamSession) void {
@@ -276,7 +278,7 @@ pub const StreamSession = struct {
         const mel = try mel_mod.computeLogMelEx(self.allocator, self.pcm_buf.items, h.n_mels, self.model.mel_filters, active_enc_frames * 2, self.opts.decode.n_threads);
         defer mel.deinit(self.allocator);
 
-        const enc = try engine.encodeMel(self.allocator, self.model, mel.data, mel.n_frames, active_enc_frames, self.opts.decode.n_threads);
+        const enc = try engine.encodeMelWithWorkspace(self.allocator, &self.enc_ws, self.model, mel.data, mel.n_frames, active_enc_frames, self.opts.decode.n_threads);
         defer enc.deinit(self.allocator);
 
         if (self.cross_kv == null or self.cross_kv.?.max_enc_len < enc.enc_len) {
@@ -284,7 +286,7 @@ pub const StreamSession = struct {
             self.cross_kv = try kv_mod.CrossKVCache.init(self.allocator, h.n_text_layer, @max(enc.enc_len, @min(@as(usize, h.n_audio_ctx), 512)), h.n_text_state);
         }
         const cross_kv = &self.cross_kv.?;
-        engine.precomputeCrossKV(self.model, &enc, cross_kv, self.opts.decode.n_threads);
+        engine.precomputeCrossKVWithScratch(self.model, &enc, cross_kv, self.enc_ws.q8_scratch, self.opts.decode.n_threads);
 
         var dec_opts = self.opts.decode;
         if (dec_opts.prompt_tokens.len == 0 and self.prompt_tokens.items.len > 0) {

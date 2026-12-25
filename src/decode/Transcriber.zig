@@ -167,9 +167,15 @@ pub fn transcribePcm16k(
     var detected_lang_prob: f32 = 1.0;
     const h = model.hparams;
 
-    // Reusable CrossKVCache across all VAD chunks (eliminates per-chunk multi-MB alloc/free on long audio!)
+    // Reusable CrossKVCache & EncodeWorkspace across all VAD chunks (eliminates per-chunk multi-MB alloc/free!)
     var shared_cross_kv: ?kv_mod.CrossKVCache = null;
     defer if (shared_cross_kv) |*ckv| ckv.deinit(allocator);
+    var shared_enc_ws: engine.EncodeWorkspace = .{};
+    defer shared_enc_ws.deinit(allocator);
+    var shared_draft_cross_kv: ?kv_mod.CrossKVCache = null;
+    defer if (shared_draft_cross_kv) |*dckv| dckv.deinit(allocator);
+    var shared_draft_enc_ws: engine.EncodeWorkspace = .{};
+    defer shared_draft_enc_ws.deinit(allocator);
 
     for (spans) |span| {
         const chunk_pcm = pcm_16k[span.start_sample..span.end_sample];
@@ -191,7 +197,7 @@ pub fn transcribePcm16k(
         defer mel.deinit(allocator);
 
         const te0 = monotonicNs();
-        const enc = try engine.encodeMel(allocator, model, mel.data, mel.n_frames, enc_ctx, opts.n_threads);
+        const enc = try engine.encodeMelWithWorkspace(allocator, &shared_enc_ws, model, mel.data, mel.n_frames, enc_ctx, opts.n_threads);
         t_enc_ns += monotonicNs() -| te0;
         defer enc.deinit(allocator);
 
@@ -201,21 +207,21 @@ pub fn transcribePcm16k(
             shared_cross_kv = try kv_mod.CrossKVCache.init(allocator, h.n_text_layer, @max(enc.enc_len, @min(@as(usize, h.n_audio_ctx), 512)), h.n_text_state);
         }
         const cross_kv = &shared_cross_kv.?;
-        engine.precomputeCrossKV(model, &enc, cross_kv, opts.n_threads);
+        engine.precomputeCrossKVWithScratch(model, &enc, cross_kv, shared_enc_ws.q8_scratch, opts.n_threads);
         t_ckv_ns += monotonicNs() -| tc0;
 
-        // Optional draft model cross-KV for speculative decoding!
-        var draft_cross_opt: ?kv_mod.CrossKVCache = null;
-        defer if (draft_cross_opt) |*dckv| dckv.deinit(allocator);
+        // Optional draft model cross-KV for speculative decoding (reused across all VAD chunks!)
         if (opts.draft_model) |dm| {
             const dh = dm.hparams;
             const d_mel = if (dh.n_mels == h.n_mels) mel else try mel_mod.computeLogMelEx(allocator, chunk_pcm, dh.n_mels, dm.mel_filters, enc_ctx * 2, opts.n_threads);
             defer if (dh.n_mels != h.n_mels) d_mel.deinit(allocator);
-            const d_enc = try engine.encodeMel(allocator, dm, d_mel.data, d_mel.n_frames, enc_ctx, opts.n_threads);
+            const d_enc = try engine.encodeMelWithWorkspace(allocator, &shared_draft_enc_ws, dm, d_mel.data, d_mel.n_frames, enc_ctx, opts.n_threads);
             defer d_enc.deinit(allocator);
-            var dckv = try kv_mod.CrossKVCache.init(allocator, dh.n_text_layer, d_enc.enc_len, dh.n_text_state);
-            engine.precomputeCrossKV(dm, &d_enc, &dckv, opts.n_threads);
-            draft_cross_opt = dckv;
+            if (shared_draft_cross_kv == null or shared_draft_cross_kv.?.max_enc_len < d_enc.enc_len) {
+                if (shared_draft_cross_kv) |*old_dckv| old_dckv.deinit(allocator);
+                shared_draft_cross_kv = try kv_mod.CrossKVCache.init(allocator, dh.n_text_layer, @max(d_enc.enc_len, @min(@as(usize, dh.n_audio_ctx), 512)), dh.n_text_state);
+            }
+            engine.precomputeCrossKVWithScratch(dm, &d_enc, &shared_draft_cross_kv.?, shared_draft_enc_ws.q8_scratch, opts.n_threads);
         }
 
         const dec_opts = decoder.DecodeOptions{
@@ -234,7 +240,7 @@ pub fn transcribePcm16k(
             .prompt_tokens = if (opts.condition_on_previous_text) prev_tokens.items else &.{},
             .hotwords = if (hw_trie) |*t| t else null,
             .draft_model = opts.draft_model,
-            .draft_cross_kv = if (draft_cross_opt) |*dckv| dckv else null,
+            .draft_cross_kv = if (shared_draft_cross_kv) |*dckv| dckv else null,
             .n_threads = opts.n_threads,
         };
 
@@ -285,8 +291,10 @@ pub fn transcribePcm16k(
             t_align_ns += monotonicNs() -| ta0;
         }
         defer {
-            // Free any remaining words not moved into emitted sub-segments
-            for (chunk_words) |w| w.deinit(allocator);
+            // Free only unmoved word strings (moved words have zero-length text slice)
+            for (chunk_words) |w| {
+                if (w.text.len > 0) w.deinit(allocator);
+            }
             if (chunk_words.len > 0) allocator.free(chunk_words);
         }
 
@@ -329,20 +337,11 @@ pub fn transcribePcm16k(
                 }
                 const count = word_cursor - w_start;
                 if (count > 0) {
-                    var wlist = try allocator.alloc(align_mod.WordTiming, count);
-                    var filled: usize = 0;
-                    errdefer {
-                        for (wlist[0..filled]) |w| w.deinit(allocator);
-                        allocator.free(wlist);
-                    }
-                    for (chunk_words[w_start..word_cursor], 0..) |w, wi| {
-                        wlist[wi] = .{
-                            .text = try allocator.dupe(u8, w.text),
-                            .start_ms = w.start_ms,
-                            .end_ms = w.end_ms,
-                            .probability = w.probability,
-                        };
-                        filled += 1;
+                    const wlist = try allocator.alloc(align_mod.WordTiming, count);
+                    for (chunk_words[w_start..word_cursor], 0..) |*w, wi| {
+                        // Zero-copy ownership move (no string dupe/free churn!)
+                        wlist[wi] = w.*;
+                        w.text = &.{};
                     }
                     seg_words = wlist;
                 }
