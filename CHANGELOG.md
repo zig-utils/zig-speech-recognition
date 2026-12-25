@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.1.23 - 2026-12-25
+
+- feat(eval,cli): currency/percent/comma WER normalization and streaming SHA-256 asr models verify (7bc59f2)
+- perf(decode,tokenizer): reuse EncodeWorkspace/draft CrossKV, zero-dupe word move, and single-pass Tokenizer init/decode (24317b7)
+- perf(quant,metal): SIMD dequantizeQ2K/Q3K, 4-row SDOT/AVX2 vecDot4 Q6_K, and Metal BF16/Q4_1 shaders (bca6fd8)
+- perf(ops,engine): 4-key unrolled M=1 FlashAttention, reusable EncodeWorkspace, and K-quant detectLanguage (7de091f)
+
 ## v0.1.22 - 2026-12-25
 
 - fix(server): allocate dynamic HTTP headers in response arena and propagate X-Request-Id to async jobs (b03d6d5)
