@@ -2,9 +2,13 @@
 //! periodic Hann window, reflect padding, 80-bin or 128-bin Slaney Mel filterbank)
 //! powered by `zig-audio`'s exact 400-point mixed-radix SIMD FFT (`RealFft400`).
 const std = @import("std");
+const builtin = @import("builtin");
 const math = std.math;
 const audio = @import("audio");
 const thread_pool = @import("../tensor/thread_pool.zig");
+
+const VecLen: usize = if (builtin.cpu.arch == .x86_64) 8 else 4;
+const Vec = @Vector(VecLen, f32);
 
 pub const SAMPLE_RATE: usize = 16_000;
 pub const N_FFT: usize = 400;
@@ -132,10 +136,18 @@ pub fn computeLogMelEx(
     else
         @max(2, (raw_frames + 1) & ~@as(usize, 1)); // even frame count for stride-2 Conv2
 
-    // Precompute exact sparse non-zero bin range per Mel filter (eliminates ~92% zero multiplications!)
+    // Precompute exact sparse non-zero bin range per Mel filter (stack-allocated for <= 256 mels!)
     const FilterRange = struct { start: u16, end: u16 };
-    const filter_ranges = try allocator.alloc(FilterRange, n_mels);
-    defer allocator.free(filter_ranges);
+    var stack_ranges: [256]FilterRange = undefined;
+    var heap_ranges: ?[]FilterRange = null;
+    defer if (heap_ranges) |hr| allocator.free(hr);
+    const filter_ranges: []FilterRange = if (n_mels <= stack_ranges.len)
+        stack_ranges[0..n_mels]
+    else blk: {
+        const hr = try allocator.alloc(FilterRange, n_mels);
+        heap_ranges = hr;
+        break :blk hr;
+    };
     for (0..n_mels) |m| {
         const frow = filters[m * N_FREQ_BINS .. (m + 1) * N_FREQ_BINS];
         var s: u16 = N_FREQ_BINS;
@@ -149,12 +161,23 @@ pub fn computeLogMelEx(
         filter_ranges[m] = if (s < e) .{ .start = s, .end = e } else .{ .start = 0, .end = 0 };
     }
 
-    const fft400 = audio.RealFft400.init();
+    const fft400 = comptime blk: {
+        @setEvalBranchQuota(100_000);
+        break :blk audio.RealFft400.init();
+    };
     const mel_data = try allocator.alloc(f32, n_mels * n_frames);
     errdefer allocator.free(mel_data);
 
-    const frame_maxes = try allocator.alloc(f32, n_frames);
-    defer allocator.free(frame_maxes);
+    var stack_maxes: [4096]f32 = undefined;
+    var heap_maxes: ?[]f32 = null;
+    defer if (heap_maxes) |hm| allocator.free(hm);
+    const frame_maxes: []f32 = if (n_frames <= stack_maxes.len)
+        stack_maxes[0..n_frames]
+    else blk: {
+        const hm = try allocator.alloc(f32, n_frames);
+        heap_maxes = hm;
+        break :blk hm;
+    };
 
     const MelCtx = struct {
         samples: []const f32,
@@ -198,13 +221,13 @@ pub fn computeLogMelEx(
             var power_buf: [N_FREQ_BINS]f32 = undefined;
 
             if (center >= 0 and center + N_FFT <= slen) {
-                // Interior frame fast path: zero branches, SIMD window multiply!
+                // Interior frame fast path: zero branches, native VecLen SIMD window multiply!
                 const src = c.samples[@intCast(center)..][0..N_FFT];
                 var i: usize = 0;
-                while (i + 4 <= N_FFT) : (i += 4) {
-                    const sv: @Vector(4, f32) = src[i..][0..4].*;
-                    const hv: @Vector(4, f32) = c.hann[i..][0..4].*;
-                    frame_buf[i..][0..4].* = sv * hv;
+                while (i + VecLen <= N_FFT) : (i += VecLen) {
+                    const sv: Vec = src[i..][0..VecLen].*;
+                    const hv: Vec = c.hann[i..][0..VecLen].*;
+                    frame_buf[i..][0..VecLen].* = sv * hv;
                 }
             } else {
                 for (0..N_FFT) |i| {
@@ -253,15 +276,15 @@ pub fn computeLogMelEx(
         if (fm > global_max) global_max = fm;
     }
 
-    // SIMD Whisper dynamic-range clamp & normalization: (max(val, max - 8.0) + 4.0) * 0.25
+    // Native VecLen SIMD Whisper dynamic-range clamp & normalization: (max(val, max - 8.0) + 4.0) * 0.25
     const floor_val = global_max - 8.0;
-    const floor_v: @Vector(4, f32) = @splat(floor_val);
-    const four_v: @Vector(4, f32) = @splat(4.0);
-    const quarter_v: @Vector(4, f32) = @splat(0.25);
+    const floor_v: Vec = @splat(floor_val);
+    const four_v: Vec = @splat(4.0);
+    const quarter_v: Vec = @splat(0.25);
     var idx: usize = 0;
-    while (idx + 4 <= mel_data.len) : (idx += 4) {
-        const v: @Vector(4, f32) = mel_data[idx..][0..4].*;
-        mel_data[idx..][0..4].* = (@max(v, floor_v) + four_v) * quarter_v;
+    while (idx + VecLen <= mel_data.len) : (idx += VecLen) {
+        const v: Vec = mel_data[idx..][0..VecLen].*;
+        mel_data[idx..][0..VecLen].* = (@max(v, floor_v) + four_v) * quarter_v;
     }
     while (idx < mel_data.len) : (idx += 1) {
         mel_data[idx] = (@max(mel_data[idx], floor_val) + 4.0) * 0.25;

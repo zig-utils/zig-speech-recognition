@@ -77,8 +77,9 @@ pub const DecodedChunk = struct {
 
 /// Compute exact Whisper gzip/zlib-equivalent compression ratio (`raw_len / compressed_len`)
 /// using pure-Zig `std.compress.flate`! Values > 2.4 reliably identify looping hallucinations.
+/// Short strings (< 24 bytes) mathematically cannot exceed 2.4x under raw deflate and skip setup.
 pub fn compressionRatio(allocator: std.mem.Allocator, text: []const u8) f32 {
-    if (text.len < 8) return 1.0;
+    if (text.len < 24) return 1.0;
     var out = std.Io.Writer.Allocating.initCapacity(allocator, 256) catch return 1.0;
     defer out.deinit();
 
@@ -676,9 +677,15 @@ fn decodeSpeculative(
             cur_d_tok = dp.id;
         }
 
-        // 2. Verify all `1 + n_drafted` tokens in ONE batched target decoder pass!
+        // 2. Verify all `1 + n_drafted` tokens in ONE batched target decoder pass,
+        //    pruning suppressed future timestamp rows across every verified token!
         const batch_len = 1 + n_drafted;
-        try engine.decodeTokensWithWorkspace(allocator, &t_ws, target, verify_buf[0..batch_len], target_cross, &t_kv, t_logits[0 .. batch_len * th.n_vocab], true, null, opts.n_threads);
+        const ts_begin: usize = @min(@as(usize, sp.timestamp_begin), th.n_vocab);
+        const spec_vocab_end: usize = if (opts.without_timestamps)
+            ts_begin
+        else
+            @min(@as(usize, th.n_vocab), ts_begin + ((audio_duration_ms + 200) / 20) + 1);
+        try engine.decodeTokensRangeWithWorkspace(allocator, &t_ws, target, verify_buf[0..batch_len], target_cross, &t_kv, t_logits[0 .. batch_len * th.n_vocab], true, 0, spec_vocab_end, null, opts.n_threads);
 
         // 3. Accept every matching drafted token; on first mismatch, take target's exact correction and rollback KV!
         var accepted: usize = 0;
