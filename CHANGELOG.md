@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.1.6 - 2026-12-24
+
+- feat(app): add batch multi-file CLI, jsonl/markdown exporters, /v1/audio/detect, Prometheus /metrics, and extended C/Bun ABI (32477d6)
+- perf(model): add zero-copy mmap GGML weight loading and auto-cached preset resolution (40e0740)
+- perf(decode): add 500x faster language detection, alignment vocab skip, best_of, hallucination guard, and streaming VAD/context carry-over (661f2aa)
+- perf(tensor): add 4x4 quantized GEMM, Q5_0/Q5_1/Q4_1 SIMD, AMX tiling, Metal scratch cache, and SIMD GELU/LayerNorm (08bc040)
+
 ## v0.1.5 - 2026-12-24
 
 - fix(thread_pool): disable raw non-libc Linux clone threads in library outputs (safe in Debug and Release) (af368d2)
