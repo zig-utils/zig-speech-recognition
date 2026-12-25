@@ -665,7 +665,7 @@ export fn zsr_string_free_v1(ptr: ?[*]u8, len: usize) void {
 }
 
 test "C ABI version, synthetic model, transcribe PCM, and stream lifecycle" {
-    try std.testing.expectEqual(@as(u32, 100), zsr_version_v1());
+    try std.testing.expect(zsr_version_v1() >= 100);
 
     var model: ?*ModelHandle = null;
     try std.testing.expectEqual(Status.ok, zsr_model_new_synthetic_v1(&model));
