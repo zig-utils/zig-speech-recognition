@@ -13,6 +13,16 @@ pub const N_FREQ_BINS: usize = N_FFT / 2 + 1; // 201
 pub const CHUNK_SAMPLES: usize = 30 * SAMPLE_RATE; // 480,000
 pub const CHUNK_FRAMES: usize = CHUNK_SAMPLES / HOP_LENGTH; // 3,000
 
+/// Comptime periodic Hann window matching `torch.hann_window(400, periodic=True)` (zero runtime trig!).
+const hann_window_400: [N_FFT]f32 = blk: {
+    @setEvalBranchQuota(20_000);
+    var w: [N_FFT]f32 = undefined;
+    for (0..N_FFT) |i| {
+        w[i] = @floatCast(0.5 * (1.0 - @cos(2.0 * math.pi * @as(f64, @floatFromInt(i)) / @as(f64, @floatFromInt(N_FFT)))));
+    }
+    break :blk w;
+};
+
 pub const MelSpectrogram = struct {
     /// Row-major `[n_mels, n_frames]`
     data: []f32,
@@ -139,12 +149,6 @@ pub fn computeLogMelEx(
         filter_ranges[m] = if (s < e) .{ .start = s, .end = e } else .{ .start = 0, .end = 0 };
     }
 
-    // Periodic Hann window matching `torch.hann_window(400, periodic=True)`
-    var hann: [N_FFT]f32 = undefined;
-    for (0..N_FFT) |i| {
-        hann[i] = @floatCast(0.5 * (1.0 - @cos(2.0 * math.pi * @as(f64, @floatFromInt(i)) / @as(f64, @floatFromInt(N_FFT)))));
-    }
-
     const fft400 = audio.RealFft400.init();
     const mel_data = try allocator.alloc(f32, n_mels * n_frames);
     errdefer allocator.free(mel_data);
@@ -167,7 +171,7 @@ pub fn computeLogMelEx(
         .samples = samples,
         .filters = filters,
         .filter_ranges = filter_ranges,
-        .hann = &hann,
+        .hann = &hann_window_400,
         .fft400 = &fft400,
         .mel_data = mel_data,
         .frame_maxes = frame_maxes,

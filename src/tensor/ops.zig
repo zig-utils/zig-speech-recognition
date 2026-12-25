@@ -301,7 +301,8 @@ pub fn rmsNormMT(
 }
 
 /// Apply Rotary Position Embedding (RoPE) in-place to `[seq_len, n_heads, head_dim]`
-/// (interleaved or split-half rotary pairs up to `rotary_dim`, used by Moonshine).
+/// (interleaved rotary pairs up to `rotary_dim`, used by Moonshine).
+/// Precomputes inverse frequencies ONCE and hoists `(cos, sin)` across all heads!
 pub fn applyRoPE(
     x: []f32,
     seq_len: usize,
@@ -312,20 +313,53 @@ pub fn applyRoPE(
     theta: f64,
 ) void {
     const half = rotary_dim / 2;
+    if (half == 0 or seq_len == 0 or n_heads == 0) return;
     const d_model = n_heads * head_dim;
+
+    var inv_freq_buf: [256]f64 = undefined;
+    const use_cache = half <= inv_freq_buf.len;
+    if (use_cache) {
+        const inv_rd = 1.0 / @as(f64, @floatFromInt(rotary_dim));
+        for (0..half) |i| {
+            inv_freq_buf[i] = 1.0 / math.pow(f64, theta, @as(f64, @floatFromInt(2 * i)) * inv_rd);
+        }
+    }
+
+    var cos_buf: [256]f32 = undefined;
+    var sin_buf: [256]f32 = undefined;
     for (0..seq_len) |t| {
         const pos: f64 = @floatFromInt(pos_offset + t);
-        for (0..n_heads) |h| {
-            const base = t * d_model + h * head_dim;
+        if (use_cache) {
             for (0..half) |i| {
-                const freq = 1.0 / math.pow(f64, theta, @as(f64, @floatFromInt(2 * i)) / @as(f64, @floatFromInt(rotary_dim)));
+                const angle = pos * inv_freq_buf[i];
+                cos_buf[i] = @floatCast(@cos(angle));
+                sin_buf[i] = @floatCast(@sin(angle));
+            }
+            for (0..n_heads) |h| {
+                const base = t * d_model + h * head_dim;
+                for (0..half) |i| {
+                    const c = cos_buf[i];
+                    const s = sin_buf[i];
+                    const x0 = x[base + 2 * i];
+                    const x1 = x[base + 2 * i + 1];
+                    x[base + 2 * i] = x0 * c - x1 * s;
+                    x[base + 2 * i + 1] = x0 * s + x1 * c;
+                }
+            }
+        } else {
+            const inv_rd = 1.0 / @as(f64, @floatFromInt(rotary_dim));
+            for (0..half) |i| {
+                const freq = 1.0 / math.pow(f64, theta, @as(f64, @floatFromInt(2 * i)) * inv_rd);
                 const angle = pos * freq;
                 const c: f32 = @floatCast(@cos(angle));
                 const s: f32 = @floatCast(@sin(angle));
-                const x0 = x[base + 2 * i];
-                const x1 = x[base + 2 * i + 1];
-                x[base + 2 * i] = x0 * c - x1 * s;
-                x[base + 2 * i + 1] = x0 * s + x1 * c;
+                for (0..n_heads) |h| {
+                    const base = t * d_model + h * head_dim;
+                    const x0 = x[base + 2 * i];
+                    const x1 = x[base + 2 * i + 1];
+                    x[base + 2 * i] = x0 * c - x1 * s;
+                    x[base + 2 * i + 1] = x0 * s + x1 * c;
+                }
             }
         }
     }
@@ -490,13 +524,20 @@ pub fn conv1d(
 }
 
 /// Exact Whisper sinusoidal positional embeddings `[max_len, d_model]`.
+/// Precomputes inverse timescales ONCE (eliminates `max_len` redundant `@exp` calls!).
 pub fn fillSinusoidalPosEmbed(out: []f32, max_len: usize, d_model: usize) void {
     const half = d_model / 2;
-    const log_timescale: f64 = @log(10000.0) / @as(f64, @floatFromInt(half - 1));
+    if (half == 0) return;
+    const log_timescale: f64 = if (half > 1) @log(10000.0) / @as(f64, @floatFromInt(half - 1)) else 0.0;
+    var inv_ts_buf: [2048]f64 = undefined;
+    const use_cache = half <= inv_ts_buf.len;
+    if (use_cache) {
+        for (0..half) |i| inv_ts_buf[i] = @exp(-log_timescale * @as(f64, @floatFromInt(i)));
+    }
     for (0..max_len) |pos| {
         const p: f64 = @floatFromInt(pos);
         for (0..half) |i| {
-            const inv_timescale = @exp(-log_timescale * @as(f64, @floatFromInt(i)));
+            const inv_timescale = if (use_cache) inv_ts_buf[i] else @exp(-log_timescale * @as(f64, @floatFromInt(i)));
             const angle = p * inv_timescale;
             out[pos * d_model + i] = @floatCast(@sin(angle));
             out[pos * d_model + half + i] = @floatCast(@cos(angle));
@@ -598,11 +639,12 @@ pub fn flashAttentionMT(
                 break :blk @popCount(c.align_capture.?.head_mask & lower_mask);
             } else 0;
 
-            // Fast 4-query-row unrolled Flash-Attention path for encoder self-attention!
+            // Fast 4-query-row unrolled Flash-Attention path (both bidirectional encoder AND
+            // causal multi-token prefill / speculative verification / DTW alignment!):
             // Shares each loaded K and V vector across 4 query rows simultaneously (4x less KV bandwidth!)
             // and vectorizes `@exp` across `VecLen` lanes!
             var qi = qi_start;
-            if (!capture_this and !c.causal) {
+            if (!capture_this) {
                 while (qi + 4 <= qi_end) : (qi += 4) {
                     const q0 = c.q[(qi + 0) * d_model + h_off ..][0..c.head_dim];
                     const q1 = c.q[(qi + 1) * d_model + h_off ..][0..c.head_dim];
@@ -616,7 +658,8 @@ pub fn flashAttentionMT(
                     @memset(o1, 0.0);
                     @memset(o2, 0.0);
                     @memset(o3, 0.0);
-                    if (c.k_len == 0) continue;
+                    const max_k_group = if (c.causal) @min(c.k_len, c.q_offset + qi + 4) else c.k_len;
+                    if (max_k_group == 0) continue;
 
                     var m_i: [4]f32 = @splat(-math.inf(f32));
                     var l_i: [4]f32 = @splat(0.0);
@@ -624,13 +667,15 @@ pub fn flashAttentionMT(
                     var probs_blk: [4][BC]f32 = undefined;
 
                     var k0: usize = 0;
-                    while (k0 < c.k_len) : (k0 += BC) {
-                        const k_end = @min(c.k_len, k0 + BC);
+                    while (k0 < max_k_group) : (k0 += BC) {
+                        const k_end = @min(max_k_group, k0 + BC);
                         const blk_len = k_end - k0;
+                        const need_mask = c.causal and (k_end > c.q_offset + qi + 1);
 
                         var m_blk: [4]f32 = @splat(-math.inf(f32));
                         for (0..blk_len) |bi| {
-                            const k_vec = c.k[(k0 + bi) * d_model + h_off ..][0..c.head_dim];
+                            const k_pos = k0 + bi;
+                            const k_vec = c.k[k_pos * d_model + h_off ..][0..c.head_dim];
                             // 4-way shared K-vector dot product!
                             var a0: Vec = @splat(0.0);
                             var a1: Vec = @splat(0.0);
@@ -659,6 +704,13 @@ pub fn flashAttentionMT(
                             s1 *= scale;
                             s2 *= scale;
                             s3 *= scale;
+                            if (need_mask) {
+                                const q_base = c.q_offset + qi;
+                                if (k_pos > q_base + 0) s0 = -math.inf(f32);
+                                if (k_pos > q_base + 1) s1 = -math.inf(f32);
+                                if (k_pos > q_base + 2) s2 = -math.inf(f32);
+                                if (k_pos > q_base + 3) s3 = -math.inf(f32);
+                            }
                             scores[0][bi] = s0;
                             scores[1][bi] = s1;
                             scores[2][bi] = s2;
@@ -672,28 +724,32 @@ pub fn flashAttentionMT(
                         const outs = [4][]f32{ o0, o1, o2, o3 };
                         inline for (0..4) |r| {
                             const m_new = @max(m_i[r], m_blk[r]);
-                            const alpha = if (m_i[r] == -math.inf(f32)) @as(f32, 0.0) else @exp(m_i[r] - m_new);
-                            if (alpha != 1.0) {
-                                simdScale(outs[r], alpha);
-                                l_i[r] *= alpha;
+                            if (m_new == -math.inf(f32)) {
+                                @memset(probs_blk[r][0..blk_len], 0.0);
+                            } else {
+                                const alpha = if (m_i[r] == -math.inf(f32)) @as(f32, 0.0) else @exp(m_i[r] - m_new);
+                                if (alpha != 1.0) {
+                                    simdScale(outs[r], alpha);
+                                    l_i[r] *= alpha;
+                                }
+                                // SIMD vectorized exp over BC tile!
+                                const mv: Vec = @splat(m_new);
+                                var l_acc: Vec = @splat(0.0);
+                                var bi: usize = 0;
+                                while (bi + VecLen <= blk_len) : (bi += VecLen) {
+                                    const pv = @exp(@as(Vec, scores[r][bi..][0..VecLen].*) - mv);
+                                    probs_blk[r][bi..][0..VecLen].* = pv;
+                                    l_acc += pv;
+                                }
+                                var l_blk = @reduce(.Add, l_acc);
+                                while (bi < blk_len) : (bi += 1) {
+                                    const p = @exp(scores[r][bi] - m_new);
+                                    probs_blk[r][bi] = p;
+                                    l_blk += p;
+                                }
+                                m_i[r] = m_new;
+                                l_i[r] += l_blk;
                             }
-                            // SIMD vectorized exp over BC tile!
-                            const mv: Vec = @splat(m_new);
-                            var l_acc: Vec = @splat(0.0);
-                            var bi: usize = 0;
-                            while (bi + VecLen <= blk_len) : (bi += VecLen) {
-                                const pv = @exp(@as(Vec, scores[r][bi..][0..VecLen].*) - mv);
-                                probs_blk[r][bi..][0..VecLen].* = pv;
-                                l_acc += pv;
-                            }
-                            var l_blk = @reduce(.Add, l_acc);
-                            while (bi < blk_len) : (bi += 1) {
-                                const p = @exp(scores[r][bi] - m_new);
-                                probs_blk[r][bi] = p;
-                                l_blk += p;
-                            }
-                            m_i[r] = m_new;
-                            l_i[r] += l_blk;
                         }
 
                         // 4-way shared V-vector weighted accumulation!
@@ -947,6 +1003,27 @@ test "flashAttention matches naive dense attention to 1e-5 (bidirectional and ca
             for (0..HDim) |d| {
                 var acc: f32 = 0;
                 for (0..KLen) |ki| acc += scores[ki] * v[ki * D + hoff + d];
+                out_ref[qi * D + hoff + d] = acc;
+            }
+        }
+    }
+    for (out_ref, out_flash) |r, f| try std.testing.expectApproxEqAbs(r, f, 1e-5);
+
+    // Causal WITHOUT capture (exercises 4-query-row tiled causal fast path!) vs naive causal dense reference
+    flashAttention(q, k, v, out_flash, QLen, KLen, Heads, HDim, true, 5, null);
+    for (0..Heads) |h| {
+        const hoff = h * HDim;
+        for (0..QLen) |qi| {
+            const max_k = @min(KLen, 5 + qi + 1);
+            for (0..max_k) |ki| {
+                var s: f32 = 0;
+                for (0..HDim) |d| s += q[qi * D + hoff + d] * k[ki * D + hoff + d];
+                scores[ki] = s * scale;
+            }
+            softmaxInplace(scores[0..max_k]);
+            for (0..HDim) |d| {
+                var acc: f32 = 0;
+                for (0..max_k) |ki| acc += scores[ki] * v[ki * D + hoff + d];
                 out_ref[qi * D + hoff + d] = acc;
             }
         }

@@ -723,11 +723,16 @@ fn applyLoraResidual(m: usize, w: *const WeightMatrix, x: []const f32, y: []f32)
             while (p < k) : (p += 1) acc += xrow[p] * arow[p];
             hidden[ri] = acc * lora.scale;
         }
-        // y += h @ B^T
+        // y += h @ B^T (SIMD for rank >= 4, e.g. standard LoRA rank 8/16!)
         for (0..n) |j| {
             const brow = lora.b[j * r .. (j + 1) * r];
-            var acc: f32 = 0.0;
-            for (0..r) |ri| acc += hidden[ri] * brow[ri];
+            var acc_v: @Vector(4, f32) = @splat(0.0);
+            var ri: usize = 0;
+            while (ri + 4 <= r) : (ri += 4) {
+                acc_v = @mulAdd(@Vector(4, f32), hidden[ri..][0..4].*, brow[ri..][0..4].*, acc_v);
+            }
+            var acc: f32 = @reduce(.Add, acc_v);
+            while (ri < r) : (ri += 1) acc += hidden[ri] * brow[ri];
             yrow[j] += acc;
         }
     }

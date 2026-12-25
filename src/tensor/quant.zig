@@ -237,47 +237,57 @@ pub fn dequantizeRow(qtype: QuantType, src: []const u8, dst: []f32) void {
         },
         .q4_1 => {
             const nb = n / 32;
+            const mask: @Vector(16, u8) = @splat(0x0F);
             for (0..nb) |b| {
                 const blk = src[b * 20 ..][0..20];
-                const d = readF16(blk[0..2]);
-                const m = readF16(blk[2..4]);
-                for (0..16) |j| {
-                    const byte = blk[4 + j];
-                    dst[b * 32 + j] = @as(f32, @floatFromInt(byte & 0x0F)) * d + m;
-                    dst[b * 32 + j + 16] = @as(f32, @floatFromInt(byte >> 4)) * d + m;
+                const dv: @Vector(8, f32) = @splat(readF16(blk[0..2]));
+                const mv: @Vector(8, f32) = @splat(readF16(blk[2..4]));
+                const raw: @Vector(16, u8) = blk[4..20].*;
+                const lo_arr: [16]u8 = raw & mask;
+                const hi_arr: [16]u8 = raw >> @splat(4);
+                inline for (0..2) |g| {
+                    const lv: @Vector(8, f32) = @floatFromInt(@as(@Vector(8, u8), lo_arr[g * 8 ..][0..8].*));
+                    const hv: @Vector(8, f32) = @floatFromInt(@as(@Vector(8, u8), hi_arr[g * 8 ..][0..8].*));
+                    dst[b * 32 + g * 8 ..][0..8].* = @mulAdd(@Vector(8, f32), lv, dv, mv);
+                    dst[b * 32 + 16 + g * 8 ..][0..8].* = @mulAdd(@Vector(8, f32), hv, dv, mv);
                 }
             }
         },
         .q5_0 => {
             const nb = n / 32;
+            const mask: @Vector(16, u8) = @splat(0x0F);
+            const sixteen: @Vector(16, i8) = @splat(16);
             for (0..nb) |b| {
                 const blk = src[b * 22 ..][0..22];
-                const d = readF16(blk[0..2]);
+                const dv: @Vector(8, f32) = @splat(readF16(blk[0..2]));
                 const qh = std.mem.readInt(u32, blk[2..6], .little);
-                for (0..16) |j| {
-                    const byte = blk[6 + j];
-                    const xh0: u8 = @intCast(((qh >> @intCast(j)) & 1) << 4);
-                    const xh1: u8 = @intCast(((qh >> @intCast(j + 16)) & 1) << 4);
-                    const x0: i32 = @as(i32, (byte & 0x0F) | xh0) - 16;
-                    const x1: i32 = @as(i32, (byte >> 4) | xh1) - 16;
-                    dst[b * 32 + j] = @as(f32, @floatFromInt(x0)) * d;
-                    dst[b * 32 + j + 16] = @as(f32, @floatFromInt(x1)) * d;
+                const raw: @Vector(16, u8) = blk[6..22].*;
+                const hi = unpackQ5HiBits(qh);
+                const lo_arr: [16]i8 = (@as(@Vector(16, i8), @bitCast(raw & mask)) | hi.h0) - sixteen;
+                const hi_arr: [16]i8 = (@as(@Vector(16, i8), @bitCast(raw >> @splat(4))) | hi.h1) - sixteen;
+                inline for (0..2) |g| {
+                    dst[b * 32 + g * 8 ..][0..8].* = @as(@Vector(8, f32), @floatFromInt(@as(@Vector(8, i8), lo_arr[g * 8 ..][0..8].*))) * dv;
+                    dst[b * 32 + 16 + g * 8 ..][0..8].* = @as(@Vector(8, f32), @floatFromInt(@as(@Vector(8, i8), hi_arr[g * 8 ..][0..8].*))) * dv;
                 }
             }
         },
         .q5_1 => {
             const nb = n / 32;
+            const mask: @Vector(16, u8) = @splat(0x0F);
             for (0..nb) |b| {
                 const blk = src[b * 24 ..][0..24];
-                const d = readF16(blk[0..2]);
-                const m = readF16(blk[2..4]);
+                const dv: @Vector(8, f32) = @splat(readF16(blk[0..2]));
+                const mv: @Vector(8, f32) = @splat(readF16(blk[2..4]));
                 const qh = std.mem.readInt(u32, blk[4..8], .little);
-                for (0..16) |j| {
-                    const byte = blk[8 + j];
-                    const xh0: u8 = @intCast(((qh >> @intCast(j)) & 1) << 4);
-                    const xh1: u8 = @intCast(((qh >> @intCast(j + 16)) & 1) << 4);
-                    dst[b * 32 + j] = @as(f32, @floatFromInt((byte & 0x0F) | xh0)) * d + m;
-                    dst[b * 32 + j + 16] = @as(f32, @floatFromInt((byte >> 4) | xh1)) * d + m;
+                const raw: @Vector(16, u8) = blk[8..24].*;
+                const hi = unpackQ5HiBits(qh);
+                const lo_arr: [16]i8 = @as(@Vector(16, i8), @bitCast(raw & mask)) | hi.h0;
+                const hi_arr: [16]i8 = @as(@Vector(16, i8), @bitCast(raw >> @splat(4))) | hi.h1;
+                inline for (0..2) |g| {
+                    const lv: @Vector(8, f32) = @floatFromInt(@as(@Vector(8, i8), lo_arr[g * 8 ..][0..8].*));
+                    const hv: @Vector(8, f32) = @floatFromInt(@as(@Vector(8, i8), hi_arr[g * 8 ..][0..8].*));
+                    dst[b * 32 + g * 8 ..][0..8].* = @mulAdd(@Vector(8, f32), lv, dv, mv);
+                    dst[b * 32 + 16 + g * 8 ..][0..8].* = @mulAdd(@Vector(8, f32), hv, dv, mv);
                 }
             }
         },

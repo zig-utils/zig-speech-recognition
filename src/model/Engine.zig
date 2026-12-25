@@ -173,8 +173,8 @@ pub const MultiLayerAlignmentOut = struct {
 };
 
 /// Reusable scratch workspace for zero-allocation autoregressive Whisper decoding.
-/// Keeps `x`, `norm`, `q`, `k_new`, `v_new`, `attn_out`, `proj`, `mlp_h` allocated once across
-/// every token step of a chunk (eliminating 8 heap alloc/free pairs per generated token!).
+/// Keeps `x`, `norm`, `q`, `attn_out`, `proj`, `mlp_h`, and `q8_scratch` allocated once across
+/// every token step of a chunk (eliminating per-step & per-layer heap alloc/free pairs!).
 pub const DecodeWorkspace = struct {
     x: []f32 = &.{},
     norm: []f32 = &.{},
@@ -182,6 +182,7 @@ pub const DecodeWorkspace = struct {
     attn_out: []f32 = &.{},
     proj: []f32 = &.{},
     mlp_h: []f32 = &.{},
+    q8_scratch: []u8 = &.{},
     cap_q_len: usize = 0,
     d_model: usize = 0,
     ff_dim: usize = 0,
@@ -201,6 +202,9 @@ pub const DecodeWorkspace = struct {
         self.proj = try allocator.alloc(f32, cap * d_model);
         errdefer allocator.free(self.proj);
         self.mlp_h = try allocator.alloc(f32, cap * ff_dim);
+        errdefer allocator.free(self.mlp_h);
+        const max_q_k = @max(d_model, ff_dim);
+        self.q8_scratch = try allocator.alloc(u8, cap * ((max_q_k + 31) / 32) * 34);
         self.cap_q_len = cap;
         self.d_model = d_model;
         self.ff_dim = ff_dim;
@@ -213,6 +217,7 @@ pub const DecodeWorkspace = struct {
         if (self.attn_out.len > 0) allocator.free(self.attn_out);
         if (self.proj.len > 0) allocator.free(self.proj);
         if (self.mlp_h.len > 0) allocator.free(self.mlp_h);
+        if (self.q8_scratch.len > 0) allocator.free(self.q8_scratch);
         self.* = .{};
     }
 };
@@ -322,7 +327,7 @@ pub fn decodeTokensRangeWithWorkspace(
             .{ .w = &layer.attn_k_w, .bias = null, .y = self_kv.slotKRange(li, pos_offset, q_len) },
             .{ .w = &layer.attn_v_w, .bias = layer.attn_v_b, .y = self_kv.slotVRange(li, pos_offset, q_len) },
         };
-        gemm.linearForwardMulti(q_len, norm, &self_qkv, n_threads);
+        gemm.linearForwardMultiEx(q_len, norm, &self_qkv, ws.q8_scratch, n_threads);
 
         ops.flashAttentionMT(
             q,
@@ -338,12 +343,12 @@ pub fn decodeTokensRangeWithWorkspace(
             null,
             n_threads,
         );
-        gemm.linearForward(q_len, &layer.attn_out_w, attn_out, layer.attn_out_b, proj, n_threads);
+        gemm.linearForwardEx(q_len, &layer.attn_out_w, attn_out, layer.attn_out_b, proj, 0, layer.attn_out_w.rows, ws.q8_scratch, n_threads);
         ops.addInplace(x, proj);
 
         // 2. Cross-Attention (using precomputed CrossKVCache + optional DTW alignment capture!)
         ops.layerNorm(x, layer.cross_ln_w, layer.cross_ln_b, norm, q_len, d_model, 1e-5);
-        gemm.linearForward(q_len, &layer.cross_q_w, norm, layer.cross_q_b, q, n_threads);
+        gemm.linearForwardEx(q_len, &layer.cross_q_w, norm, layer.cross_q_b, q, 0, layer.cross_q_w.rows, ws.q8_scratch, n_threads);
 
         var cap_opt: ?ops.AlignmentCapture = null;
         if (align_out) |ao| {
@@ -373,14 +378,14 @@ pub fn decodeTokensRangeWithWorkspace(
             cap_opt,
             n_threads,
         );
-        gemm.linearForward(q_len, &layer.cross_out_w, attn_out, layer.cross_out_b, proj, n_threads);
+        gemm.linearForwardEx(q_len, &layer.cross_out_w, attn_out, layer.cross_out_b, proj, 0, layer.cross_out_w.rows, ws.q8_scratch, n_threads);
         ops.addInplace(x, proj);
 
         // 3. MLP
         ops.layerNorm(x, layer.mlp_ln_w, layer.mlp_ln_b, norm, q_len, d_model, 1e-5);
-        gemm.linearForward(q_len, &layer.mlp_0_w, norm, layer.mlp_0_b, mlp_h, n_threads);
+        gemm.linearForwardEx(q_len, &layer.mlp_0_w, norm, layer.mlp_0_b, mlp_h, 0, layer.mlp_0_w.rows, ws.q8_scratch, n_threads);
         ops.geluInplaceMT(mlp_h, n_threads);
-        gemm.linearForward(q_len, &layer.mlp_2_w, mlp_h, layer.mlp_2_b, proj, n_threads);
+        gemm.linearForwardEx(q_len, &layer.mlp_2_w, mlp_h, layer.mlp_2_b, proj, 0, layer.mlp_2_w.rows, ws.q8_scratch, n_threads);
         ops.addInplace(x, proj);
     }
 
@@ -392,7 +397,7 @@ pub fn decodeTokensRangeWithWorkspace(
 
     if (compute_all_logits) {
         ops.layerNorm(x, model.d_ln_w, model.d_ln_b, norm, q_len, d_model, 1e-5);
-        gemm.linearForward(q_len, &model.d_te, norm, null, logits_out[0 .. q_len * n_vocab], n_threads);
+        gemm.linearForwardEx(q_len, &model.d_te, norm, null, logits_out[0 .. q_len * n_vocab], 0, n_vocab, ws.q8_scratch, n_threads);
     } else {
         const last_x = x[(q_len - 1) * d_model .. q_len * d_model];
         ops.layerNorm(last_x, model.d_ln_w, model.d_ln_b, norm[0..d_model], 1, d_model, 1e-5);
@@ -400,7 +405,7 @@ pub fn decodeTokensRangeWithWorkspace(
         const ve = @min(vocab_end, n_vocab);
         if (vs > 0) @memset(logits_out[0..vs], -std.math.inf(f32));
         if (ve < n_vocab) @memset(logits_out[ve..n_vocab], -std.math.inf(f32));
-        gemm.linearForwardEx(1, &model.d_te, norm[0..d_model], null, logits_out[0..n_vocab], vs, ve, null, n_threads);
+        gemm.linearForwardEx(1, &model.d_te, norm[0..d_model], null, logits_out[0..n_vocab], vs, ve, ws.q8_scratch, n_threads);
     }
 }
 
