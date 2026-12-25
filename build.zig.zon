@@ -1,6 +1,6 @@
 .{
     .name = .zig_speech_recognition,
-    .version = "0.1.7",
+    .version = "0.1.8",
     .fingerprint = 0xbf8cc4c4ff1c0bdc,
     .minimum_zig_version = "0.17.1",
 

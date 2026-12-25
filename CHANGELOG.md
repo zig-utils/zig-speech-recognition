@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.1.8 - 2026-12-24
+
+- feat(app): add interactive searchable HTML transcript exporter, asr bench subcommand, and --highpass/--normalize CLI flags (ed222f5)
+- perf(model): fuse QKV and multi-layer Cross-KV projections, add stage timing telemetry, RMS loudness norm, and Distil-Whisper presets (fb15989)
+- perf(tensor): add hybrid spin-park thread pool, vecDot8 GEMV, fused linearForwardMulti, and 2D tiled Flash-Attention (85f1083)
+
 ## v0.1.7 - 2026-12-24
 
 - feat(app): fix /metrics?format=prometheus query parsing, add /v1/models/{id} and vad_filter compat, expand benchmarks (c1e5942)
