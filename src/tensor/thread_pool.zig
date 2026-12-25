@@ -2,8 +2,19 @@
 //! (quantized GEMM/GEMV, Flash-Attention heads, LayerNorm, Log-Mel frames).
 //! Eliminates hundreds of OS `std.Thread.spawn` / `join` syscalls per second!
 const std = @import("std");
+const builtin = @import("builtin");
 
 pub const MaxWorkers: usize = 8;
+
+/// Returns true iff spawning background Zig threads is safe in the current process.
+/// When a non-libc Linux shared/static library (`libzig-speech-recognition.so/.a`) is loaded
+/// by a C/Bun/Python host, Zig's `_start` never ran so `linux.tls.area_desc.alignment == 0`.
+inline fn canSpawnThreads() bool {
+    if (comptime builtin.os.tag == .linux and !builtin.link_libc) {
+        return std.os.linux.tls.area_desc.alignment != 0;
+    }
+    return true;
+}
 
 pub const WorkFn = *const fn (ctx: *anyopaque, item_idx: usize) void;
 
@@ -103,7 +114,7 @@ pub fn parallelFor(
 ) void {
     if (total_items == 0) return;
     const clamped_threads = @min(@max(n_threads, 1), MaxWorkers);
-    if (clamped_threads <= 1 or total_items <= 1) {
+    if (clamped_threads <= 1 or total_items <= 1 or !canSpawnThreads()) {
         for (0..total_items) |i| func(ctx, i);
         return;
     }
