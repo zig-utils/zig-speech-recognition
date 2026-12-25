@@ -64,34 +64,55 @@ pub fn detectSpeechSpans(
     const speech_flags = try allocator.alloc(bool, n_frames);
     defer allocator.free(speech_flags);
 
-    // 1. SIMD per-frame RMS, log-energy (dB), and vectorized zero-crossing rate
+    // 1. Sliding 10ms hop-block SIMD RMS, log-energy (dB), and ZCR:
+    //    Each 30ms frame (`frame_len = 3 * hop`) sums 3 consecutive non-overlapping 10ms hop blocks,
+    //    scanning every audio sample ONCE instead of 3x (~3x faster VAD on hour-long recordings!).
     const zero_v8: @Vector(8, f32) = @splat(0.0);
+    const computeHop = struct {
+        fn run(seg: []const f32, z8: @Vector(8, f32)) struct { sq: f64, zc: usize } {
+            var sq_v: @Vector(8, f32) = @splat(0.0);
+            var i: usize = 0;
+            while (i + 8 <= hop) : (i += 8) {
+                const sv: @Vector(8, f32) = seg[i..][0..8].*;
+                sq_v = @mulAdd(@Vector(8, f32), sv, sv, sq_v);
+            }
+            var zc: usize = 0;
+            var zi: usize = 1;
+            while (zi + 8 <= hop) : (zi += 8) {
+                const cur_pos = @as(@Vector(8, f32), seg[zi..][0..8].*) >= z8;
+                const prev_pos = @as(@Vector(8, f32), seg[zi - 1 ..][0..8].*) >= z8;
+                const diff_bits: u8 = @bitCast(cur_pos != prev_pos);
+                zc += @popCount(diff_bits);
+            }
+            while (zi < hop) : (zi += 1) {
+                if ((seg[zi] >= 0) != (seg[zi - 1] >= 0)) zc += 1;
+            }
+            return .{ .sq = @reduce(.Add, sq_v), .zc = zc };
+        }
+    }.run;
+
+    var h0 = computeHop(pcm_16k[0..hop], zero_v8);
+    var h1 = computeHop(pcm_16k[hop .. 2 * hop], zero_v8);
+    const inv_frame_f64: f64 = 1.0 / @as(f64, @floatFromInt(frame_len));
+    const inv_frame_f32: f32 = 1.0 / @as(f32, @floatFromInt(frame_len));
     for (0..n_frames) |fi| {
-        const seg = pcm_16k[fi * hop .. fi * hop + frame_len];
-        var sq_v: @Vector(8, f32) = @splat(0.0);
-        var i: usize = 0;
-        while (i + 8 <= frame_len) : (i += 8) {
-            const sv: @Vector(8, f32) = seg[i..][0..8].*;
-            sq_v = @mulAdd(@Vector(8, f32), sv, sv, sq_v);
-        }
-        const sq: f64 = @reduce(.Add, sq_v);
-        var zc: usize = 0;
-        var zi: usize = 1;
-        while (zi + 8 <= frame_len) : (zi += 8) {
-            const cur_pos = @as(@Vector(8, f32), seg[zi..][0..8].*) >= zero_v8;
-            const prev_pos = @as(@Vector(8, f32), seg[zi - 1 ..][0..8].*) >= zero_v8;
-            const diff_bits: u8 = @bitCast(cur_pos != prev_pos);
-            zc += @popCount(diff_bits);
-        }
-        while (zi < frame_len) : (zi += 1) {
-            if ((seg[zi] >= 0) != (seg[zi - 1] >= 0)) zc += 1;
-        }
-        const rms: f32 = @floatCast(@sqrt(sq / @as(f64, @floatFromInt(frame_len))));
+        const b2_off = (fi + 2) * hop;
+        const h2 = computeHop(pcm_16k[b2_off .. b2_off + hop], zero_v8);
+        const sq = h0.sq + h1.sq + h2.sq;
+        const b1_off = (fi + 1) * hop;
+        const cross01: usize = if ((pcm_16k[b1_off] >= 0) != (pcm_16k[b1_off - 1] >= 0)) 1 else 0;
+        const cross12: usize = if ((pcm_16k[b2_off] >= 0) != (pcm_16k[b2_off - 1] >= 0)) 1 else 0;
+        const zc = h0.zc + h1.zc + h2.zc + cross01 + cross12;
+
+        const rms: f32 = @floatCast(@sqrt(sq * inv_frame_f64));
         frame_rms[fi] = rms;
         frame_db[fi] = 20.0 * @log10(@max(rms, 1e-6));
-        const zcr = @as(f32, @floatFromInt(zc)) / @as(f32, @floatFromInt(frame_len));
+        const zcr = @as(f32, @floatFromInt(zc)) * inv_frame_f32;
         // Human speech typically has ZCR in [0.005, 0.45]; pure ultra-high hiss > 0.55 is non-speech
         speech_flags[fi] = (rms >= opts.min_rms) and (zcr <= 0.55);
+
+        h0 = h1;
+        h1 = h2;
     }
 
     // 2. Estimate noise floor (15th percentile) & speech peak (95th percentile) via zero-alloc

@@ -196,30 +196,35 @@ pub fn dtwAlignStrided(
     }
 }
 
-inline fn sortPair(a: *f32, b: *f32) void {
+inline fn sortPair(comptime T: type, a: *T, b: *T) void {
     const lo = @min(a.*, b.*);
     const hi = @max(a.*, b.*);
     a.* = lo;
     b.* = hi;
 }
 
-/// Optimal 13-comparator branchless median-of-7 network (compiles to branchless `fmin`/`fmax`).
-inline fn medianOf7(v_in: [7]f32) f32 {
+/// Optimal 13-comparator branchless median-of-7 network (works on both scalar `f32` AND
+/// `@Vector(VecLen, f32)`, compiling to branchless SIMD `fmin`/`fmax` across 4 or 8 frames at once!).
+inline fn medianOf7Generic(comptime T: type, v_in: [7]T) T {
     var v = v_in;
-    sortPair(&v[0], &v[5]);
-    sortPair(&v[0], &v[3]);
-    sortPair(&v[1], &v[6]);
-    sortPair(&v[2], &v[4]);
-    sortPair(&v[0], &v[1]);
-    sortPair(&v[3], &v[5]);
-    sortPair(&v[2], &v[6]);
-    sortPair(&v[2], &v[3]);
-    sortPair(&v[3], &v[6]);
-    sortPair(&v[4], &v[5]);
-    sortPair(&v[1], &v[4]);
-    sortPair(&v[1], &v[3]);
-    sortPair(&v[3], &v[4]);
+    sortPair(T, &v[0], &v[5]);
+    sortPair(T, &v[0], &v[3]);
+    sortPair(T, &v[1], &v[6]);
+    sortPair(T, &v[2], &v[4]);
+    sortPair(T, &v[0], &v[1]);
+    sortPair(T, &v[3], &v[5]);
+    sortPair(T, &v[2], &v[6]);
+    sortPair(T, &v[2], &v[3]);
+    sortPair(T, &v[3], &v[6]);
+    sortPair(T, &v[4], &v[5]);
+    sortPair(T, &v[1], &v[4]);
+    sortPair(T, &v[1], &v[3]);
+    sortPair(T, &v[3], &v[4]);
     return v[3];
+}
+
+inline fn medianOf7(v_in: [7]f32) f32 {
+    return medianOf7Generic(f32, v_in);
 }
 
 fn medianFilter7(src: []const f32, dst: []f32) void {
@@ -245,18 +250,27 @@ fn medianFilter7(src: []const f32, dst: []f32) void {
         }
         dst[i] = medianOf7(win);
     }
-    // Interior fast path (zero bounds checks!)
-    for (3..n - 3) |i| {
+    // Interior SIMD fast path: processes `VecLen` frames per branchless 13-comparator network!
+    var i: usize = 3;
+    const interior_end = n - 3;
+    while (i + VecLen <= interior_end) : (i += VecLen) {
+        var v: [7]Vec = undefined;
+        inline for (0..7) |k| {
+            v[k] = src[i - 3 + k ..][0..VecLen].*;
+        }
+        dst[i..][0..VecLen].* = medianOf7Generic(Vec, v);
+    }
+    while (i < interior_end) : (i += 1) {
         dst[i] = medianOf7(src[i - 3 ..][0..7].*);
     }
     // Right boundary (n-3..n)
-    for (n - 3..n) |i| {
+    for (n - 3..n) |bi| {
         var win: [7]f32 = undefined;
         for (0..7) |k| {
-            const idx = @min(i + k - 3, n - 1);
+            const idx = @min(bi + k - 3, n - 1);
             win[k] = src[idx];
         }
-        dst[i] = medianOf7(win);
+        dst[bi] = medianOf7(win);
     }
 }
 
