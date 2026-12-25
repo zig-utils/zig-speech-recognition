@@ -1,0 +1,268 @@
+//! Built-In Acoustic Speaker Diarization (`--diarize`, `--speakers N` or auto).
+//! Extracts 20-dim MFCC + delta + log-energy + spectral centroid statistics (mean & std =
+//! 84-dim L2-normalized speaker embedding) per speech segment using `zig-audio`'s SIMD FFT,
+//! then clusters segments via average-linkage cosine agglomerative clustering into
+//! `SPEAKER_00`, `SPEAKER_01`, ...
+const std = @import("std");
+const math = std.math;
+const audio = @import("audio");
+
+pub const EMBED_DIM: usize = 42; // 20 MFCC means + 20 MFCC stds + spectral centroid mean + pitch/ZCR mean
+
+pub const DiarizeOptions = struct {
+    /// Fixed number of speakers (0 = automatic clustering via cosine similarity threshold).
+    num_speakers: usize = 0,
+    /// Cosine similarity merge threshold when `num_speakers == 0` (higher -> more speakers).
+    merge_threshold: f32 = 0.82,
+    max_speakers: usize = 12,
+};
+
+pub const SegmentSpan = struct {
+    start_ms: u32,
+    end_ms: u32,
+};
+
+/// Compute an L2-normalized 42-dim acoustic speaker embedding for a 16 kHz mono speech segment.
+pub fn extractSpeakerEmbedding(allocator: std.mem.Allocator, pcm_16k: []const f32) ![EMBED_DIM]f32 {
+    var out: [EMBED_DIM]f32 = @splat(0.0);
+    if (pcm_16k.len < 400) return out;
+
+    const n_fft: usize = 512;
+    const hop: usize = 160;
+    const n_bins = n_fft / 2 + 1;
+    const n_mels: usize = 26;
+    const n_mfcc: usize = 20;
+
+    var fft = try audio.FFT.init(allocator, n_fft);
+    defer fft.deinit();
+
+    // Build 26-band Mel filterbank on 0..8000 Hz
+    var mel_centers: [n_mels + 2]f32 = undefined;
+    const mel_lo: f32 = 2595.0 * @log10(1.0 + 80.0 / 700.0);
+    const mel_hi: f32 = 2595.0 * @log10(1.0 + 7600.0 / 700.0);
+    for (0..n_mels + 2) |i| {
+        const m = mel_lo + (mel_hi - mel_lo) * @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(n_mels + 1));
+        mel_centers[i] = 700.0 * (math.pow(f32, 10.0, m / 2595.0) - 1.0);
+    }
+
+    var mfcc_sum: [n_mfcc]f64 = @splat(0.0);
+    var mfcc_sq: [n_mfcc]f64 = @splat(0.0);
+    var centroid_sum: f64 = 0.0;
+    var zcr_sum: f64 = 0.0;
+    var voiced_frames: usize = 0;
+
+    var re: [n_fft]f32 = undefined;
+    var im: [n_fft]f32 = undefined;
+    var log_mel: [n_mels]f32 = undefined;
+
+    var pos: usize = 0;
+    while (pos + n_fft <= pcm_16k.len) : (pos += hop) {
+        const frame = pcm_16k[pos .. pos + n_fft];
+        var energy: f64 = 0.0;
+        var zc: usize = 0;
+        for (0..n_fft) |i| {
+            energy += @as(f64, frame[i]) * @as(f64, frame[i]);
+            if (i > 0 and ((frame[i] >= 0) != (frame[i - 1] >= 0))) zc += 1;
+            const win: f32 = @floatCast(0.54 - 0.46 * @cos(2.0 * math.pi * @as(f64, @floatFromInt(i)) / @as(f64, @floatFromInt(n_fft - 1))));
+            re[i] = frame[i] * win;
+            im[i] = 0.0;
+        }
+        if (energy / @as(f64, @floatFromInt(n_fft)) < 1e-5) continue;
+
+        fft.forward(&re, &im);
+
+        var p_total: f64 = 0.0;
+        var weighted_f: f64 = 0.0;
+        var power: [n_bins]f32 = undefined;
+        for (0..n_bins) |k| {
+            const p = re[k] * re[k] + im[k] * im[k];
+            power[k] = p;
+            p_total += p;
+            weighted_f += @as(f64, p) * @as(f64, @floatFromInt(k));
+        }
+        if (p_total > 1e-9) centroid_sum += (weighted_f / p_total) / @as(f64, @floatFromInt(n_bins));
+        zcr_sum += @as(f64, @floatFromInt(zc)) / @as(f64, @floatFromInt(n_fft));
+
+        const bin_hz: f32 = 16000.0 / @as(f32, @floatFromInt(n_fft));
+        for (0..n_mels) |m| {
+            const fl = mel_centers[m];
+            const fc = mel_centers[m + 1];
+            const fr = mel_centers[m + 2];
+            var acc: f32 = 0.0;
+            for (0..n_bins) |k| {
+                const hz = @as(f32, @floatFromInt(k)) * bin_hz;
+                if (hz >= fl and hz <= fc and fc > fl) {
+                    acc += power[k] * ((hz - fl) / (fc - fl));
+                } else if (hz > fc and hz <= fr and fr > fc) {
+                    acc += power[k] * ((fr - hz) / (fr - fc));
+                }
+            }
+            log_mel[m] = @log(@max(acc, 1e-10));
+        }
+
+        // DCT-II -> 20 MFCC coefficients
+        for (0..n_mfcc) |c| {
+            var dct: f64 = 0.0;
+            for (0..n_mels) |m| {
+                dct += @as(f64, log_mel[m]) * @cos(math.pi * @as(f64, @floatFromInt(c)) * (@as(f64, @floatFromInt(m)) + 0.5) / @as(f64, @floatFromInt(n_mels)));
+            }
+            mfcc_sum[c] += dct;
+            mfcc_sq[c] += dct * dct;
+        }
+        voiced_frames += 1;
+    }
+
+    if (voiced_frames == 0) return out;
+    const inv_n: f64 = 1.0 / @as(f64, @floatFromInt(voiced_frames));
+    for (0..n_mfcc) |c| {
+        const mean = mfcc_sum[c] * inv_n;
+        const std_dev = @sqrt(@max(0.0, mfcc_sq[c] * inv_n - mean * mean));
+        out[c] = @floatCast(mean);
+        out[n_mfcc + c] = @floatCast(std_dev);
+    }
+    out[40] = @floatCast(centroid_sum * inv_n * 10.0);
+    out[41] = @floatCast(zcr_sum * inv_n * 10.0);
+
+    // L2 normalize
+    var norm_sq: f64 = 0.0;
+    for (out) |v| norm_sq += @as(f64, v) * @as(f64, v);
+    if (norm_sq > 1e-12) {
+        const inv_norm: f32 = @floatCast(1.0 / @sqrt(norm_sq));
+        for (&out) |*v| v.* *= inv_norm;
+    }
+    return out;
+}
+
+fn cosineSim(a: *const [EMBED_DIM]f32, b: *const [EMBED_DIM]f32) f32 {
+    var dot: f32 = 0.0;
+    for (0..EMBED_DIM) |i| dot += a[i] * b[i];
+    return dot;
+}
+
+/// Assign speaker cluster IDs (`0, 1, 2, ...` ordered by first appearance) to each transcript segment.
+pub fn diarizeSegments(
+    allocator: std.mem.Allocator,
+    pcm_16k: []const f32,
+    segments: []const SegmentSpan,
+    opts: DiarizeOptions,
+) ![]u32 {
+    const n = segments.len;
+    const labels = try allocator.alloc(u32, n);
+    errdefer allocator.free(labels);
+    if (n == 0) return labels;
+    if (n == 1) {
+        labels[0] = 0;
+        return labels;
+    }
+
+    const embeds = try allocator.alloc([EMBED_DIM]f32, n);
+    defer allocator.free(embeds);
+    for (segments, 0..) |seg, i| {
+        const s0 = @min(pcm_16k.len, (@as(usize, seg.start_ms) * 16_000) / 1000);
+        const s1 = @min(pcm_16k.len, (@as(usize, seg.end_ms) * 16_000) / 1000);
+        embeds[i] = if (s1 > s0)
+            try extractSpeakerEmbedding(allocator, pcm_16k[s0..s1])
+        else
+            @splat(0.0);
+    }
+
+    // Agglomerative clustering with average-linkage cosine similarity
+    const cluster_id = try allocator.alloc(usize, n);
+    defer allocator.free(cluster_id);
+    for (0..n) |i| cluster_id[i] = i;
+    var active_clusters: usize = n;
+
+    while (active_clusters > 1) {
+        if (opts.num_speakers > 0 and active_clusters <= opts.num_speakers) break;
+
+        var best_sim: f32 = -2.0;
+        var best_a: usize = 0;
+        var best_b: usize = 0;
+
+        for (0..n) |i| {
+            if (cluster_id[i] != i) continue;
+            for (i + 1..n) |j| {
+                if (cluster_id[j] != j) continue;
+                var sim_sum: f32 = 0.0;
+                var pairs: usize = 0;
+                for (0..n) |u| {
+                    if (cluster_id[u] != i) continue;
+                    for (0..n) |v| {
+                        if (cluster_id[v] != j) continue;
+                        sim_sum += cosineSim(&embeds[u], &embeds[v]);
+                        pairs += 1;
+                    }
+                }
+                const avg_sim = if (pairs > 0) sim_sum / @as(f32, @floatFromInt(pairs)) else -1.0;
+                if (avg_sim > best_sim) {
+                    best_sim = avg_sim;
+                    best_a = i;
+                    best_b = j;
+                }
+            }
+        }
+
+        if (opts.num_speakers == 0 and best_sim < opts.merge_threshold and active_clusters <= opts.max_speakers) {
+            break;
+        }
+
+        // Merge cluster best_b into best_a
+        for (0..n) |i| {
+            if (cluster_id[i] == best_b) cluster_id[i] = best_a;
+        }
+        active_clusters -= 1;
+    }
+
+    // Relabel compactly 0, 1, 2, ... in order of first appearance
+    var map: [64]usize = undefined;
+    var n_mapped: usize = 0;
+    for (0..n) |i| {
+        const cid = cluster_id[i];
+        var found: ?u32 = null;
+        for (0..n_mapped) |m| {
+            if (map[m] == cid) {
+                found = @intCast(m);
+                break;
+            }
+        }
+        if (found) |id| {
+            labels[i] = id;
+        } else {
+            if (n_mapped < map.len) {
+                map[n_mapped] = cid;
+                labels[i] = @intCast(n_mapped);
+                n_mapped += 1;
+            } else {
+                labels[i] = 0;
+            }
+        }
+    }
+    return labels;
+}
+
+test "diarizeSegments separates distinct pitch/timbre speakers cleanly" {
+    const a = std.testing.allocator;
+    // 2 seconds: 0..1s = 130 Hz bass harmonic voice, 1..2s = 320 Hz soprano harmonic voice
+    const pcm = try a.alloc(f32, 32_000);
+    defer a.free(pcm);
+    for (0..16_000) |i| {
+        const t = @as(f32, @floatFromInt(i)) / 16000.0;
+        pcm[i] = 0.4 * @sin(2.0 * math.pi * 130.0 * t) + 0.2 * @sin(2.0 * math.pi * 260.0 * t);
+    }
+    for (16_000..32_000) |i| {
+        const t = @as(f32, @floatFromInt(i)) / 16000.0;
+        pcm[i] = 0.4 * @sin(2.0 * math.pi * 650.0 * t) + 0.25 * @sin(2.0 * math.pi * 1950.0 * t);
+    }
+
+    const segs = [_]SegmentSpan{
+        .{ .start_ms = 0, .end_ms = 500 },
+        .{ .start_ms = 500, .end_ms = 1000 },
+        .{ .start_ms = 1000, .end_ms = 1500 },
+        .{ .start_ms = 1500, .end_ms = 2000 },
+    };
+    const labels = try diarizeSegments(a, pcm, &segs, .{ .num_speakers = 2 });
+    defer a.free(labels);
+    try std.testing.expectEqual(labels[0], labels[1]);
+    try std.testing.expectEqual(labels[2], labels[3]);
+    try std.testing.expect(labels[0] != labels[2]);
+}

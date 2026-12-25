@@ -1,0 +1,200 @@
+//! Real-Time Streaming ASR Session (`StreamSession`) using the SOTA **LocalAgreement-2**
+//! confirmation algorithm (longest common word prefix across consecutive overlapping hypotheses)
+//! + rolling 30s PCM ring buffer + VAD silence trimming!
+const std = @import("std");
+const wm_mod = @import("../model/WhisperModel.zig");
+const mel_mod = @import("../audio/mel.zig");
+const engine = @import("../model/Engine.zig");
+const kv_mod = @import("../tensor/kv_cache.zig");
+const decoder = @import("decoder.zig");
+
+pub const StreamOptions = struct {
+    /// Minimum newly arrived audio before re-decoding (ms).
+    step_ms: u32 = 1000,
+    /// Maximum rolling audio buffer retained before forced commit (ms).
+    max_window_ms: u32 = 24_000,
+    /// Number of consecutive matching hypotheses required to confirm words (default 2).
+    agreement_n: usize = 2,
+    decode: decoder.DecodeOptions = .{
+        .without_timestamps = true,
+        .temperature_fallback = false,
+    },
+};
+
+pub const StreamUpdate = struct {
+    /// Newly confirmed (immutable) words emitted on this step.
+    confirmed_text: []u8,
+    /// Current unconfirmed tentative hypothesis (may change on next chunk).
+    tentative_text: []u8,
+    /// Total audio cursor processed so far (ms).
+    audio_cursor_ms: u32,
+
+    pub fn deinit(self: *const StreamUpdate, allocator: std.mem.Allocator) void {
+        allocator.free(self.confirmed_text);
+        allocator.free(self.tentative_text);
+    }
+};
+
+pub const StreamSession = struct {
+    allocator: std.mem.Allocator,
+    model: *const wm_mod.WhisperModel,
+    opts: StreamOptions,
+    pcm_buf: std.ArrayList(f32) = .empty,
+    samples_since_decode: usize = 0,
+    total_samples_seen: u64 = 0,
+    prev_hypothesis: []u8 = &.{},
+    confirmed_prefix_len: usize = 0,
+
+    pub fn init(allocator: std.mem.Allocator, model: *const wm_mod.WhisperModel, opts: StreamOptions) StreamSession {
+        return .{
+            .allocator = allocator,
+            .model = model,
+            .opts = opts,
+        };
+    }
+
+    pub fn deinit(self: *StreamSession) void {
+        self.pcm_buf.deinit(self.allocator);
+        if (self.prev_hypothesis.len > 0) self.allocator.free(self.prev_hypothesis);
+    }
+
+    pub fn reset(self: *StreamSession) void {
+        self.pcm_buf.clearRetainingCapacity();
+        self.samples_since_decode = 0;
+        self.total_samples_seen = 0;
+        if (self.prev_hypothesis.len > 0) {
+            self.allocator.free(self.prev_hypothesis);
+            self.prev_hypothesis = &.{};
+        }
+        self.confirmed_prefix_len = 0;
+    }
+
+    /// Feed arbitrary 16 kHz mono float32 PCM samples and receive any newly confirmed
+    /// + tentative streaming text!
+    pub fn pushPcm(self: *StreamSession, samples_16k: []const f32) !StreamUpdate {
+        try self.pcm_buf.appendSlice(self.allocator, samples_16k);
+        self.samples_since_decode += samples_16k.len;
+        self.total_samples_seen += samples_16k.len;
+
+        const cursor_ms: u32 = @intCast((self.total_samples_seen * 1000) / 16_000);
+        const step_samples: usize = (@as(usize, self.opts.step_ms) * 16_000) / 1000;
+        if (self.samples_since_decode < step_samples or self.pcm_buf.items.len < 3200) {
+            return .{
+                .confirmed_text = try self.allocator.dupe(u8, ""),
+                .tentative_text = try self.allocator.dupe(u8, self.prev_hypothesis[self.confirmed_prefix_len..]),
+                .audio_cursor_ms = cursor_ms,
+            };
+        }
+        self.samples_since_decode = 0;
+
+        // Decode active rolling window with dynamic audio_ctx for low latency!
+        const hyp = try self.decodeCurrentBuffer();
+        defer self.allocator.free(hyp);
+
+        const common_len = longestCommonWordPrefix(self.prev_hypothesis, hyp);
+        var newly_confirmed: []u8 = undefined;
+        if (common_len > self.confirmed_prefix_len) {
+            newly_confirmed = try self.allocator.dupe(u8, std.mem.trim(u8, hyp[self.confirmed_prefix_len..common_len], " "));
+            self.confirmed_prefix_len = common_len;
+        } else {
+            newly_confirmed = try self.allocator.dupe(u8, "");
+        }
+        errdefer self.allocator.free(newly_confirmed);
+
+        const tentative = try self.allocator.dupe(u8, std.mem.trim(u8, hyp[self.confirmed_prefix_len..], " "));
+        errdefer self.allocator.free(tentative);
+
+        if (self.prev_hypothesis.len > 0) self.allocator.free(self.prev_hypothesis);
+        self.prev_hypothesis = try self.allocator.dupe(u8, hyp);
+
+        // Trim rolling window if it exceeds `max_window_ms`
+        const max_samples: usize = (@as(usize, self.opts.max_window_ms) * 16_000) / 1000;
+        if (self.pcm_buf.items.len > max_samples) {
+            const drop = self.pcm_buf.items.len - (max_samples / 2);
+            std.mem.copyForwards(f32, self.pcm_buf.items[0 .. self.pcm_buf.items.len - drop], self.pcm_buf.items[drop..]);
+            self.pcm_buf.items.len -= drop;
+            self.confirmed_prefix_len = 0;
+            if (self.prev_hypothesis.len > 0) {
+                self.allocator.free(self.prev_hypothesis);
+                self.prev_hypothesis = &.{};
+            }
+        }
+
+        return .{
+            .confirmed_text = newly_confirmed,
+            .tentative_text = tentative,
+            .audio_cursor_ms = cursor_ms,
+        };
+    }
+
+    /// Flush end-of-stream: confirms all remaining tentative words.
+    pub fn flush(self: *StreamSession) !StreamUpdate {
+        const cursor_ms: u32 = @intCast((self.total_samples_seen * 1000) / 16_000);
+        if (self.pcm_buf.items.len < 800) {
+            const rem = if (self.prev_hypothesis.len > self.confirmed_prefix_len)
+                std.mem.trim(u8, self.prev_hypothesis[self.confirmed_prefix_len..], " ")
+            else
+                "";
+            const out = try self.allocator.dupe(u8, rem);
+            self.reset();
+            return .{
+                .confirmed_text = out,
+                .tentative_text = try self.allocator.dupe(u8, ""),
+                .audio_cursor_ms = cursor_ms,
+            };
+        }
+
+        const hyp = try self.decodeCurrentBuffer();
+        defer self.allocator.free(hyp);
+        const start = @min(self.confirmed_prefix_len, hyp.len);
+        const out = try self.allocator.dupe(u8, std.mem.trim(u8, hyp[start..], " "));
+        self.reset();
+        return .{
+            .confirmed_text = out,
+            .tentative_text = try self.allocator.dupe(u8, ""),
+            .audio_cursor_ms = cursor_ms,
+        };
+    }
+
+    fn decodeCurrentBuffer(self: *StreamSession) ![]u8 {
+        const h = self.model.hparams;
+        const mel = try mel_mod.computeLogMel(self.allocator, self.pcm_buf.items, h.n_mels, self.model.mel_filters, true);
+        defer mel.deinit(self.allocator);
+
+        // Dynamic audio_ctx: encode only active speech length + 1.5s margin!
+        const active_enc_frames = @min(@as(usize, h.n_audio_ctx), (self.pcm_buf.items.len / 320) + 75);
+        const enc = try engine.encodeMel(self.allocator, self.model, mel.data, mel.n_frames, active_enc_frames, self.opts.decode.n_threads);
+        defer enc.deinit(self.allocator);
+
+        var cross_kv = try kv_mod.CrossKVCache.init(self.allocator, h.n_text_layer, enc.enc_len, h.n_text_state);
+        defer cross_kv.deinit(self.allocator);
+        engine.precomputeCrossKV(self.model, &enc, &cross_kv, self.opts.decode.n_threads);
+
+        const dur_ms: u32 = @intCast((self.pcm_buf.items.len * 1000) / 16_000);
+        const res = try decoder.decodeChunk(self.allocator, self.model, &cross_kv, dur_ms, self.opts.decode);
+        defer res.deinit(self.allocator);
+        return self.allocator.dupe(u8, std.mem.trim(u8, res.text, " \t\r\n"));
+    }
+};
+
+/// Return the byte length of the longest common word-aligned prefix between `a` and `b`.
+pub fn longestCommonWordPrefix(a: []const u8, b: []const u8) usize {
+    const limit = @min(a.len, b.len);
+    var last_boundary: usize = 0;
+    var i: usize = 0;
+    while (i < limit and a[i] == b[i]) : (i += 1) {
+        if (a[i] == ' ') last_boundary = i;
+    }
+    if (i == limit) {
+        const a_at_end = (i == a.len) or (a[i] == ' ');
+        const b_at_end = (i == b.len) or (b[i] == ' ');
+        if (a_at_end and b_at_end) return i;
+    }
+    return last_boundary;
+}
+
+test "longestCommonWordPrefix confirms only whole agreed words" {
+    try std.testing.expectEqual(@as(usize, 11), longestCommonWordPrefix("hello world foo", "hello world bar"));
+    try std.testing.expectEqual(@as(usize, 5), longestCommonWordPrefix("hello world", "hello wor"));
+    try std.testing.expectEqual(@as(usize, 0), longestCommonWordPrefix("alpha", "beta"));
+}

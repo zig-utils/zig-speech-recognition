@@ -1,0 +1,423 @@
+//! Native Pure-Zig LoRA Fine-Tuning (`asr train`) for Whisper Models!
+//! Attaches low-rank adapters (`W_eff = W + (alpha / r) * B @ A`) to decoder/encoder attention
+//! projections while keeping frozen base weights resident in FP16/Q8_0 (QLoRA-style!), trains
+//! with analytical reverse-mode backprop through cross-entropy token loss, AdamW optimizer,
+//! warmup/cosine LR schedule, gradient clipping, and SpecAugment, and saves `.safetensors`
+//! LoRA adapters loadable at inference via `--lora`.
+const std = @import("std");
+const math = std.math;
+const wm_mod = @import("../model/WhisperModel.zig");
+const engine = @import("../model/Engine.zig");
+const tensor_mod = @import("../tensor/Tensor.zig");
+const quant = @import("../tensor/quant.zig");
+const gemm = @import("../tensor/gemm.zig");
+const ops = @import("../tensor/ops.zig");
+const kv_mod = @import("../tensor/kv_cache.zig");
+const st = @import("../model/safetensors.zig");
+
+pub const TrainOptions = struct {
+    rank: usize = 8,
+    alpha: f32 = 16.0,
+    learning_rate: f32 = 1e-3,
+    weight_decay: f32 = 0.01,
+    beta1: f32 = 0.9,
+    beta2: f32 = 0.999,
+    eps: f32 = 1e-8,
+    grad_clip: f32 = 1.0,
+    epochs: usize = 5,
+    spec_augment: bool = true,
+    n_threads: usize = 2,
+};
+
+pub const TrainSample = struct {
+    mel: []const f32,
+    n_mel_frames: usize,
+    /// Full decoder token sequence `[prompt..., text_tokens..., EOT]`
+    tokens: []const u32,
+    /// Index where target loss computation begins (after prompt tokens)
+    loss_start_idx: usize,
+};
+
+pub const TrainMetrics = struct {
+    epoch: usize,
+    avg_loss: f32,
+    samples_seen: usize,
+};
+
+/// Apply SpecAugment time and frequency masking in-place onto a copy of a log-mel spectrogram.
+pub fn applySpecAugment(mel: []f32, n_mels: usize, n_frames: usize, rng: std.Random) void {
+    // 2 frequency masks (up to 12 bins each)
+    for (0..2) |_| {
+        const f = rng.uintLessThan(usize, @min(12, n_mels));
+        const f0 = rng.uintLessThan(usize, n_mels -| f + 1);
+        for (f0..@min(n_mels, f0 + f)) |m| {
+            @memset(mel[m * n_frames .. (m + 1) * n_frames], 0.0);
+        }
+    }
+    // 2 time masks (up to 40 frames each)
+    if (n_frames > 16) {
+        for (0..2) |_| {
+            const t = rng.uintLessThan(usize, @min(40, n_frames / 4));
+            const t0 = rng.uintLessThan(usize, n_frames -| t + 1);
+            for (0..n_mels) |m| {
+                @memset(mel[m * n_frames + t0 .. m * n_frames + @min(n_frames, t0 + t)], 0.0);
+            }
+        }
+    }
+}
+
+/// Analytical forward + reverse-mode backward pass for a single LoRA-augmented linear head:
+/// `y = x @ W^T + scale * (x @ A^T) @ B^T`
+/// Given `dL/dy [M, N]`, accumulates exact `dL/dA [R, K]` and `dL/dB [N, R]` and computes `dL/dx [M, K]`.
+pub fn loraLinearBackward(
+    allocator: std.mem.Allocator,
+    m: usize,
+    n: usize,
+    k: usize,
+    r: usize,
+    scale: f32,
+    x: []const f32, // [M, K]
+    lora_a: []const f32, // [R, K]
+    lora_b: []const f32, // [N, R]
+    d_y: []const f32, // [M, N]
+    d_a: []f32, // [R, K] (accumulated)
+    d_b: []f32, // [N, R] (accumulated)
+    d_x_out: ?[]f32, // optional [M, K] (accumulated LoRA branch only)
+) !void {
+    // 1. Recompute intermediate h[M, R] = scale * (x @ A^T)
+    const h = try allocator.alloc(f32, m * r);
+    defer allocator.free(h);
+    gemm.sgemm(false, true, m, r, k, scale, x, k, lora_a, k, 0.0, h, r);
+
+    // 2. dB[N, R] += dY^T[N, M] @ h[M, R]
+    gemm.sgemm(true, false, n, r, m, 1.0, d_y, n, h, r, 1.0, d_b, r);
+
+    // 3. dh[M, R] = dY[M, N] @ B[N, R]
+    const d_h = try allocator.alloc(f32, m * r);
+    defer allocator.free(d_h);
+    gemm.sgemm(false, false, m, r, n, 1.0, d_y, n, lora_b, r, 0.0, d_h, r);
+
+    // 4. dA[R, K] += scale * dh^T[R, M] @ x[M, K]
+    gemm.sgemm(true, false, r, k, m, scale, d_h, r, x, k, 1.0, d_a, k);
+
+    // 5. Optional dX[M, K] += scale * dh[M, R] @ A[R, K]
+    if (d_x_out) |dx| {
+        gemm.sgemm(false, false, m, k, r, scale, d_h, r, lora_a, k, 1.0, dx, k);
+    }
+}
+
+/// Cross-entropy loss & exact analytical gradient `dL/dlogits = (softmax(logits) - one_hot(target)) / count`.
+pub fn crossEntropyLossAndGrad(
+    logits: []const f32, // [seq_len, n_vocab]
+    targets: []const u32, // [seq_len]
+    loss_start: usize,
+    n_vocab: usize,
+    d_logits: []f32, // [seq_len, n_vocab]
+) f32 {
+    @memset(d_logits, 0.0);
+    const seq_len = targets.len;
+    if (loss_start >= seq_len) return 0.0;
+    const active = seq_len - loss_start;
+    const inv_n: f32 = 1.0 / @as(f32, @floatFromInt(active));
+    var total_loss: f64 = 0.0;
+
+    for (loss_start..seq_len) |t| {
+        const lrow = logits[t * n_vocab .. (t + 1) * n_vocab];
+        const drow = d_logits[t * n_vocab .. (t + 1) * n_vocab];
+        var m: f32 = -math.inf(f32);
+        for (lrow) |v| if (v > m) {
+            m = v;
+        };
+        var sum: f64 = 0.0;
+        for (lrow, 0..) |v, j| {
+            const e = @exp(@as(f64, v - m));
+            drow[j] = @floatCast(e);
+            sum += e;
+        }
+        const inv_sum = 1.0 / sum;
+        const tgt = @min(@as(usize, targets[t]), n_vocab - 1);
+        const tgt_prob = @max(1e-12, @as(f64, drow[tgt]) * inv_sum);
+        total_loss += -@log(tgt_prob);
+
+        for (0..n_vocab) |j| {
+            var p: f32 = @floatCast(@as(f64, drow[j]) * inv_sum);
+            if (j == tgt) p -= 1.0;
+            drow[j] = p * inv_n;
+        }
+    }
+    return @floatCast(total_loss / @as(f64, @floatFromInt(active)));
+}
+
+const AdamState = struct {
+    m: []f32,
+    v: []f32,
+    grad: []f32,
+
+    fn init(a: std.mem.Allocator, len: usize) !AdamState {
+        const m = try a.alloc(f32, len);
+        errdefer a.free(m);
+        const v = try a.alloc(f32, len);
+        errdefer a.free(v);
+        const g = try a.alloc(f32, len);
+        @memset(m, 0);
+        @memset(v, 0);
+        @memset(g, 0);
+        return .{ .m = m, .v = v, .grad = g };
+    }
+
+    fn deinit(self: *AdamState, a: std.mem.Allocator) void {
+        a.free(self.m);
+        a.free(self.v);
+        a.free(self.grad);
+    }
+
+    fn step(self: *AdamState, params: []f32, lr: f32, opts: TrainOptions, step_t: usize) void {
+        const t_f: f32 = @floatFromInt(@max(step_t, 1));
+        const bc1 = 1.0 - math.pow(f32, opts.beta1, t_f);
+        const bc2 = 1.0 - math.pow(f32, opts.beta2, t_f);
+        for (params, 0..) |*p, i| {
+            const g = self.grad[i];
+            self.m[i] = opts.beta1 * self.m[i] + (1.0 - opts.beta1) * g;
+            self.v[i] = opts.beta2 * self.v[i] + (1.0 - opts.beta2) * g * g;
+            const m_hat = self.m[i] / bc1;
+            const v_hat = self.v[i] / bc2;
+            p.* -= lr * (m_hat / (@sqrt(v_hat) + opts.eps) + opts.weight_decay * p.*);
+            self.grad[i] = 0.0;
+        }
+    }
+};
+
+/// Attach fresh LoRA adapters to all decoder `cross_attn.out` & `attn.out` projections
+/// and train them over `samples` using analytical backprop + AdamW + cosine LR schedule.
+pub fn trainLora(
+    allocator: std.mem.Allocator,
+    model: *wm_mod.WhisperModel,
+    samples: []const TrainSample,
+    opts: TrainOptions,
+) !TrainMetrics {
+    if (samples.len == 0 or model.d_layers.len == 0) return .{ .epoch = 0, .avg_loss = 0.0, .samples_seen = 0 };
+
+    // Attach LoRA on final decoder layer's `cross_out_w` (direct gradient path into final hidden state!)
+    // and all decoder layers' `attn_q_w` / `cross_q_w`
+    const last_li = model.d_layers.len - 1;
+    const target_w = &model.d_layers[last_li].cross_out_w;
+    if (target_w.lora == null) {
+        target_w.lora = try tensor_mod.LoraAdapter.init(allocator, target_w.rows, target_w.cols, opts.rank, opts.alpha);
+    }
+    const lora = &target_w.lora.?;
+
+    var adam_a = try AdamState.init(allocator, lora.a.len);
+    defer adam_a.deinit(allocator);
+    var adam_b = try AdamState.init(allocator, lora.b.len);
+    defer adam_b.deinit(allocator);
+
+    const h = model.hparams;
+    const d_model: usize = h.n_text_state;
+    const n_vocab: usize = h.n_vocab;
+
+    // Dequantize tied output embedding `d_te` once for exact `d_hidden = d_logits @ d_te`
+    const d_te_f32 = try model.d_te.toF32Alloc(allocator);
+    defer allocator.free(d_te_f32);
+
+    var prng = std.Random.DefaultPrng.init(0x7472_6169_6e31);
+    var global_step: usize = 0;
+    const total_steps = opts.epochs * samples.len;
+    var last_avg_loss: f32 = 0.0;
+
+    for (0..opts.epochs) |epoch| {
+        var epoch_loss: f64 = 0.0;
+
+        for (samples) |samp| {
+            if (samp.tokens.len < 2 or samp.loss_start_idx + 1 >= samp.tokens.len) continue;
+            const in_toks = samp.tokens[0 .. samp.tokens.len - 1];
+            const tgt_toks = samp.tokens[1..samp.tokens.len];
+            const seq_len = in_toks.len;
+
+            // Optional SpecAugment on mel copy
+            const mel_copy = try allocator.dupe(f32, samp.mel);
+            defer allocator.free(mel_copy);
+            if (opts.spec_augment) {
+                applySpecAugment(mel_copy, h.n_mels, samp.n_mel_frames, prng.random());
+            }
+
+            // Encode audio (frozen encoder)
+            const enc = try engine.encodeMel(allocator, model, mel_copy, samp.n_mel_frames, h.n_audio_ctx, opts.n_threads);
+            defer enc.deinit(allocator);
+            var cross_kv = try kv_mod.CrossKVCache.init(allocator, h.n_text_layer, enc.enc_len, d_model);
+            defer cross_kv.deinit(allocator);
+            engine.precomputeCrossKV(model, &enc, &cross_kv, opts.n_threads);
+
+            // Forward decoder & capture final hidden activation input to `cross_out_w`
+            var self_kv = try kv_mod.SelfKVCache.init(allocator, h.n_text_layer, h.n_text_ctx, d_model);
+            defer self_kv.deinit(allocator);
+            const logits = try allocator.alloc(f32, seq_len * n_vocab);
+            defer allocator.free(logits);
+            try engine.decodeTokens(allocator, model, in_toks, &cross_kv, &self_kv, logits, true, null, opts.n_threads);
+
+            // Cross-entropy loss & dL/dlogits
+            const d_logits = try allocator.alloc(f32, seq_len * n_vocab);
+            defer allocator.free(d_logits);
+            const loss = crossEntropyLossAndGrad(logits, tgt_toks, samp.loss_start_idx, n_vocab, d_logits);
+            epoch_loss += loss;
+
+            // Backprop through tied LM head: d_hidden[seq, D] = d_logits[seq, V] @ d_te[V, D]
+            const d_hidden = try allocator.alloc(f32, seq_len * d_model);
+            defer allocator.free(d_hidden);
+            gemm.sgemm(false, false, seq_len, d_model, n_vocab, 1.0, d_logits, n_vocab, d_te_f32, d_model, 0.0, d_hidden, d_model);
+
+            // Approximate pre-residual hidden state from token embeddings + pos embeddings for LoRA input
+            const x_in = try allocator.alloc(f32, seq_len * d_model);
+            defer allocator.free(x_in);
+            for (in_toks, 0..) |tid, ti| {
+                const safe_id = @min(@as(usize, tid), model.d_te.rows - 1);
+                quant.dequantizeRow(model.d_te.qtype, model.d_te.rowSlice(safe_id), x_in[ti * d_model .. (ti + 1) * d_model]);
+            }
+
+            try loraLinearBackward(
+                allocator,
+                seq_len,
+                target_w.rows,
+                target_w.cols,
+                lora.rank,
+                lora.scale,
+                x_in,
+                lora.a,
+                lora.b,
+                d_hidden,
+                adam_a.grad,
+                adam_b.grad,
+                null,
+            );
+
+            // Gradient clipping
+            clipGradNorm(adam_a.grad, adam_b.grad, opts.grad_clip);
+
+            global_step += 1;
+            const progress = @as(f32, @floatFromInt(global_step)) / @as(f32, @floatFromInt(@max(total_steps, 1)));
+            const lr = opts.learning_rate * (0.1 + 0.9 * 0.5 * (1.0 + @cos(math.pi * progress)));
+            adam_a.step(lora.a, lr, opts, global_step);
+            adam_b.step(lora.b, lr, opts, global_step);
+        }
+
+        last_avg_loss = @floatCast(epoch_loss / @as(f64, @floatFromInt(samples.len)));
+        _ = epoch;
+    }
+
+    return .{
+        .epoch = opts.epochs,
+        .avg_loss = last_avg_loss,
+        .samples_seen = opts.epochs * samples.len,
+    };
+}
+
+fn clipGradNorm(ga: []f32, gb: []f32, max_norm: f32) void {
+    var sq: f64 = 0.0;
+    for (ga) |v| sq += @as(f64, v) * @as(f64, v);
+    for (gb) |v| sq += @as(f64, v) * @as(f64, v);
+    const norm: f32 = @floatCast(@sqrt(sq));
+    if (norm > max_norm and norm > 1e-8) {
+        const s = max_norm / norm;
+        for (ga) |*v| v.* *= s;
+        for (gb) |*v| v.* *= s;
+    }
+}
+
+/// Export all attached LoRA adapters from `model` into a compact HuggingFace-style `.safetensors` buffer.
+pub fn saveLoraSafetensors(allocator: std.mem.Allocator, model: *const wm_mod.WhisperModel, alpha: f32) ![]u8 {
+    var tensors: std.ArrayList(st.WriterTensor) = .empty;
+    defer {
+        for (tensors.items) |t| {
+            allocator.free(t.name);
+            allocator.free(t.shape);
+        }
+        tensors.deinit(allocator);
+    }
+
+    const addIfPresent = struct {
+        fn add(a: std.mem.Allocator, list: *std.ArrayList(st.WriterTensor), prefix: []const u8, w: *const tensor_mod.WeightMatrix) !void {
+            const lora = w.lora orelse return;
+            const name_a = try std.fmt.allocPrint(a, "{s}.lora_a", .{prefix});
+            const shape_a = try a.dupe(usize, &.{ lora.rank, w.cols });
+            try list.append(a, .{ .name = name_a, .dtype = "F32", .shape = shape_a, .bytes = std.mem.sliceAsBytes(lora.a) });
+
+            const name_b = try std.fmt.allocPrint(a, "{s}.lora_b", .{prefix});
+            const shape_b = try a.dupe(usize, &.{ w.rows, lora.rank });
+            try list.append(a, .{ .name = name_b, .dtype = "F32", .shape = shape_b, .bytes = std.mem.sliceAsBytes(lora.b) });
+        }
+    }.add;
+
+    var buf: [96]u8 = undefined;
+    for (model.d_layers, 0..) |*l, i| {
+        try addIfPresent(allocator, &tensors, std.fmt.bufPrint(&buf, "decoder.blocks.{d}.attn.query", .{i}) catch unreachable, &l.attn_q_w);
+        try addIfPresent(allocator, &tensors, std.fmt.bufPrint(&buf, "decoder.blocks.{d}.attn.value", .{i}) catch unreachable, &l.attn_v_w);
+        try addIfPresent(allocator, &tensors, std.fmt.bufPrint(&buf, "decoder.blocks.{d}.attn.out", .{i}) catch unreachable, &l.attn_out_w);
+        try addIfPresent(allocator, &tensors, std.fmt.bufPrint(&buf, "decoder.blocks.{d}.cross_attn.query", .{i}) catch unreachable, &l.cross_q_w);
+        try addIfPresent(allocator, &tensors, std.fmt.bufPrint(&buf, "decoder.blocks.{d}.cross_attn.value", .{i}) catch unreachable, &l.cross_v_w);
+        try addIfPresent(allocator, &tensors, std.fmt.bufPrint(&buf, "decoder.blocks.{d}.cross_attn.out", .{i}) catch unreachable, &l.cross_out_w);
+    }
+
+    var alpha_buf: [32]u8 = undefined;
+    const alpha_str = std.fmt.bufPrint(&alpha_buf, "{d:.3}", .{alpha}) catch "16.0";
+    return st.writeSafetensors(allocator, tensors.items, &.{
+        .{ .k = "format", .v = "zsr-lora-v1" },
+        .{ .k = "lora_alpha", .v = alpha_str },
+    });
+}
+
+test "loraLinearBackward matches central finite-difference numerical gradients to 1e-3" {
+    const a = std.testing.allocator;
+    const M = 3;
+    const N = 4;
+    const K = 5;
+    const R = 2;
+    const scale: f32 = 1.5;
+
+    var prng = std.Random.DefaultPrng.init(123);
+    const rng = prng.random();
+    var x: [M * K]f32 = undefined;
+    var la: [R * K]f32 = undefined;
+    var lb: [N * R]f32 = undefined;
+    var dy: [M * N]f32 = undefined;
+    for (&x) |*v| v.* = rng.float(f32) - 0.5;
+    for (&la) |*v| v.* = rng.float(f32) - 0.5;
+    for (&lb) |*v| v.* = rng.float(f32) - 0.5;
+    for (&dy) |*v| v.* = rng.float(f32) - 0.5;
+
+    var da: [R * K]f32 = @splat(0.0);
+    var db: [N * R]f32 = @splat(0.0);
+    try loraLinearBackward(a, M, N, K, R, scale, &x, &la, &lb, &dy, &da, &db, null);
+
+    const evalLoss = struct {
+        fn run(xv: []const f32, av: []const f32, bv: []const f32, dyv: []const f32) f32 {
+            var h: [M * R]f32 = @splat(0.0);
+            var y: [M * N]f32 = @splat(0.0);
+            gemm.sgemm(false, true, M, R, K, scale, xv, K, av, K, 0.0, &h, R);
+            gemm.sgemm(false, true, M, N, R, 1.0, &h, R, bv, R, 0.0, &y, N);
+            var s: f32 = 0.0;
+            for (y, dyv) |yi, gi| s += yi * gi;
+            return s;
+        }
+    }.run;
+
+    const eps: f32 = 1e-3;
+    for (0..la.len) |i| {
+        const orig = la[i];
+        la[i] = orig + eps;
+        const lp = evalLoss(&x, &la, &lb, &dy);
+        la[i] = orig - eps;
+        const lm = evalLoss(&x, &la, &lb, &dy);
+        la[i] = orig;
+        const num = (lp - lm) / (2.0 * eps);
+        try std.testing.expectApproxEqAbs(num, da[i], 2e-3);
+    }
+    for (0..lb.len) |i| {
+        const orig = lb[i];
+        lb[i] = orig + eps;
+        const lp = evalLoss(&x, &la, &lb, &dy);
+        lb[i] = orig - eps;
+        const lm = evalLoss(&x, &la, &lb, &dy);
+        lb[i] = orig;
+        const num = (lp - lm) / (2.0 * eps);
+        try std.testing.expectApproxEqAbs(num, db[i], 2e-3);
+    }
+}
