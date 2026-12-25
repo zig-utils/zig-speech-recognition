@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.1.24 - 2026-12-25
+
+- feat(redact,hub,cli): zero-alloc non-capturing Redactor fast-path and Q4_1/Q5_1 + GGUF v3 CLI quantize (aa84a66)
+- perf(export): bulk-slice JSON/HTML/CSV/TSV escaping, pre-sized buffers, and accurate verbose_json task field (9b78894)
+- feat(quant,ggml,gguf): SIMD Q4_1/Q5_1 quantizers, pre-sized GGML export, and native GGUF v3 writer (15061e9)
+- perf(align,vad): SIMD VecLen medianFilter7 network and 3x-faster sliding 10ms hop-block VAD (f304708)
+
 ## v0.1.23 - 2026-12-25
 
 - feat(eval,cli): currency/percent/comma WER normalization and streaming SHA-256 asr models verify (7bc59f2)
