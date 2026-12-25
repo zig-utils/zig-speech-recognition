@@ -1,0 +1,142 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  build:
+    name: Build (${{ matrix.slug }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Bun loads FFI libraries into a glibc process, so Linux targets glibc 2.17.
+          - { target: x86_64-linux-gnu.2.17,  slug: linux-x64,     lib_dir: lib, lib_file: libzig-speech-recognition.so,    bin_file: asr }
+          - { target: aarch64-linux-gnu.2.17, slug: linux-arm64,   lib_dir: lib, lib_file: libzig-speech-recognition.so,    bin_file: asr }
+          - { target: x86_64-macos,           slug: darwin-x64,    lib_dir: lib, lib_file: libzig-speech-recognition.dylib, bin_file: asr }
+          - { target: aarch64-macos,          slug: darwin-arm64,  lib_dir: lib, lib_file: libzig-speech-recognition.dylib, bin_file: asr }
+          - { target: x86_64-windows,         slug: windows-x64,   lib_dir: bin, lib_file: zig-speech-recognition.dll,      bin_file: asr.exe }
+          - { target: aarch64-windows,        slug: windows-arm64, lib_dir: bin, lib_file: zig-speech-recognition.dll,      bin_file: asr.exe }
+          - { target: x86_64-freebsd,         slug: freebsd-x64,   lib_dir: lib, lib_file: libzig-speech-recognition.so,    bin_file: asr }
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Setup Pantry
+        uses: pantry-pm/pantry/packages/action@bb70619f679b5458ea847b13adb2652ed045cb56
+        with:
+          version: 0.11.236
+
+      - name: Cross-compile CLI and FFI library (${{ matrix.slug }})
+        run: |
+          set -euo pipefail
+          zig build -Doptimize=fast -Dtarget="${{ matrix.target }}"
+          zig build lib -Doptimize=fast -Dtarget="${{ matrix.target }}"
+          mkdir -p "prebuilt/${{ matrix.slug }}" dist
+          cp "zig-out/${{ matrix.lib_dir }}/${{ matrix.lib_file }}" "prebuilt/${{ matrix.slug }}/"
+          cp "zig-out/bin/${{ matrix.bin_file }}" "prebuilt/${{ matrix.slug }}/"
+          if [[ "${{ matrix.slug }}" == windows-* ]]; then
+            (cd zig-out/bin && zip -q "../../dist/asr-${{ matrix.slug }}.zip" "${{ matrix.bin_file }}")
+          else
+            tar -czf "dist/asr-${{ matrix.slug }}.tar.gz" -C "zig-out/bin" "${{ matrix.bin_file }}"
+          fi
+          tar -czf "dist/zig-speech-recognition-lib-${{ matrix.slug }}.tar.gz" -C "zig-out/${{ matrix.lib_dir }}" "${{ matrix.lib_file }}"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-${{ matrix.slug }}
+          path: |
+            prebuilt/${{ matrix.slug }}
+            dist/*
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Setup Pantry
+        uses: pantry-pm/pantry/packages/action@bb70619f679b5458ea847b13adb2652ed045cb56
+        with:
+          version: 0.11.236
+
+      - name: Validate the tag against build.zig.zon and package.json
+        run: |
+          set -euo pipefail
+          PKG_VER="$(bun -e "console.log((await Bun.file('package.json').json()).version)")"
+          ZON_VER="$(sed -nE 's/^[[:space:]]*\.version[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' build.zig.zon | head -n 1)"
+          test "v${PKG_VER}" = "${GITHUB_REF_NAME}"
+          test "v${ZON_VER}" = "${GITHUB_REF_NAME}"
+
+      - name: Download all 7 platform build artifacts
+        uses: actions/download-artifact@v7
+        with:
+          pattern: release-*
+          merge-multiple: true
+
+      - name: Restore execute bits on packaged binaries
+        run: |
+          chmod +x prebuilt/*/asr 2>/dev/null || true
+          ls -R prebuilt dist
+
+      - name: The binding loads the packaged Linux library
+        run: |
+          rm -rf zig-out
+          bun test ts
+
+      - name: Create the GitHub release
+        uses: pantry-pm/pantry/packages/action@bb70619f679b5458ea847b13adb2652ed045cb56
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          version: 0.11.236
+          install: false
+          release: true
+          release-tag: ${{ github.ref_name }}
+          release-changelog: CHANGELOG.md
+          release-attach-changelog: both
+          release-checksums: sha256
+          release-token: ${{ secrets.GITHUB_TOKEN }}
+          release-files: |
+            dist/asr-linux-x64.tar.gz
+            dist/asr-linux-arm64.tar.gz
+            dist/asr-darwin-x64.tar.gz
+            dist/asr-darwin-arm64.tar.gz
+            dist/asr-windows-x64.zip
+            dist/asr-windows-arm64.zip
+            dist/asr-freebsd-x64.tar.gz
+            dist/zig-speech-recognition-lib-linux-x64.tar.gz
+            dist/zig-speech-recognition-lib-linux-arm64.tar.gz
+            dist/zig-speech-recognition-lib-darwin-x64.tar.gz
+            dist/zig-speech-recognition-lib-darwin-arm64.tar.gz
+            dist/zig-speech-recognition-lib-windows-x64.tar.gz
+            dist/zig-speech-recognition-lib-windows-arm64.tar.gz
+            dist/zig-speech-recognition-lib-freebsd-x64.tar.gz
+
+      - name: Publish the Zig package to the pantry registry
+        uses: pantry-pm/pantry/packages/action@bb70619f679b5458ea847b13adb2652ed045cb56
+        with:
+          version: 0.11.236
+          install: false
+          publish: zig
+        env:
+          PANTRY_TOKEN: ${{ secrets.PANTRY_TOKEN }}
+
+      - name: Publish to the pantry registry
+        # Registry versions are immutable; a retry passes only if it built the very same payload.
+        run: pantry publish --verify-existing --ignore-scripts
+        env:
+          PANTRY_TOKEN: ${{ secrets.PANTRY_TOKEN }}
+
+      - name: Publish to npm
+        if: ${{ vars.NPM_PUBLISH == 'true' }}
+        run: pantry publish --npm --access public --ignore-scripts
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
