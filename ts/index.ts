@@ -55,6 +55,8 @@ const symbols = {
   zsr_transcribe_file_v1: { args: [FFIType.ptr, FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
   zsr_transcribe_bytes_v1: { args: [FFIType.ptr, FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
   zsr_transcribe_pcm_f32_v1: { args: [FFIType.ptr, FFIType.ptr, FFIType.u64, FFIType.u32, FFIType.u8, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
+  zsr_transcribe_pcm_s16le_v1: { args: [FFIType.ptr, FFIType.ptr, FFIType.u64, FFIType.u32, FFIType.u8, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
+  zsr_result_format_v1: { args: [FFIType.ptr, FFIType.ptr, FFIType.u64, FFIType.u32, FFIType.u32, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
   zsr_detect_language_bytes_v1: { args: [FFIType.ptr, FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
   zsr_result_free_v1: { args: [FFIType.ptr], returns: FFIType.void },
   zsr_stream_new_v1: { args: [FFIType.ptr, FFIType.u32, FFIType.ptr], returns: FFIType.i32 },
@@ -141,6 +143,8 @@ export interface ModelInfo {
   n_text_layer: number
 }
 
+export type OutputFormat = 'txt' | 'json' | 'verbose_json' | 'jsonl' | 'md' | 'html' | 'srt' | 'vtt' | 'tsv' | 'csv' | 'lrc' | 'ass'
+
 export interface TranscribeOptions {
   task?: 'transcribe' | 'translate'
   beamSize?: number
@@ -167,6 +171,10 @@ export interface TranscribeOptions {
   hotwordBoost?: number
   redact?: string[]
   draftModel?: SpeechModel
+  /** Optional subtitle/document export format rendered natively into `Transcript.formatted`. */
+  format?: OutputFormat
+  maxLineWidth?: number
+  maxWordsPerCue?: number
 }
 
 export interface StreamOptions {
@@ -216,6 +224,8 @@ export interface Transcript {
   timings?: StageTimings
   text: string
   segments: TranscriptSegment[]
+  /** Present when `opts.format` was requested (e.g. `srt`, `vtt`, `csv`, `html`, `ass`, `jsonl`). */
+  formatted?: string
 }
 
 export interface StreamUpdate {
@@ -279,7 +289,7 @@ function packOptions(opts?: TranscribeOptions): { buf: Uint8Array, refs: Uint8Ar
   return { buf, refs }
 }
 
-function readResult(resPtr: bigint): Transcript {
+function readResult(resPtr: bigint, opts?: TranscribeOptions): Transcript {
   try {
     // ResultC layout:
     // 0: text ptr, 8: text_len, 16: lang ptr, 24: lang_len, 32: json ptr, 40: json_len
@@ -287,7 +297,25 @@ function readResult(resPtr: bigint): Transcript {
     const jsonPtr = read.ptr(p, 32)
     const jsonLen = Number(read.u64(p, 40))
     const rawJson = new CString(jsonPtr, 0, jsonLen).toString()
-    return JSON.parse(rawJson) as Transcript
+    const tr = JSON.parse(rawJson) as Transcript
+    if (opts?.format) {
+      const fBytes = encoder.encode(opts.format)
+      const outPtr = new BigUint64Array(1)
+      const outLen = new BigUint64Array(1)
+      checkStatus(
+        lib.symbols.zsr_result_format_v1(
+          p,
+          ptr(fBytes),
+          fBytes.byteLength,
+          opts.maxLineWidth ?? 42,
+          opts.maxWordsPerCue ?? 0,
+          ptr(outPtr),
+          ptr(outLen),
+        ),
+      )
+      tr.formatted = takeOwnedString(outPtr, outLen)
+    }
+    return tr
   }
   finally {
     lib.symbols.zsr_result_free_v1(Number(resPtr) as any)
@@ -373,7 +401,7 @@ export class SpeechModel {
     const out = new BigUint64Array(1)
     checkStatus(lib.symbols.zsr_transcribe_file_v1(Number(this.rawHandle) as any, ptr(pBytes), pBytes.byteLength, ptr(buf), ptr(out)))
     void refs
-    return readResult(out[0]!)
+    return readResult(out[0]!, opts)
   }
 
   /** Transcribe any in-memory audio file bytes. */
@@ -382,7 +410,7 @@ export class SpeechModel {
     const out = new BigUint64Array(1)
     checkStatus(lib.symbols.zsr_transcribe_bytes_v1(Number(this.rawHandle) as any, ptr(bytes), bytes.byteLength, ptr(buf), ptr(out)))
     void refs
-    return readResult(out[0]!)
+    return readResult(out[0]!, opts)
   }
 
   /** Transcribe raw float32 PCM samples at arbitrary sample rate and channel count. */
@@ -391,7 +419,16 @@ export class SpeechModel {
     const out = new BigUint64Array(1)
     checkStatus(lib.symbols.zsr_transcribe_pcm_f32_v1(Number(this.rawHandle) as any, ptr(samples), samples.length, sampleRate, channels, ptr(buf), ptr(out)))
     void refs
-    return readResult(out[0]!)
+    return readResult(out[0]!, opts)
+  }
+
+  /** Transcribe raw 16-bit signed little-endian PCM (`Int16Array`) directly via SIMD ingest. */
+  transcribePcmS16(samples: Int16Array, sampleRate = 16000, channels = 1, opts?: TranscribeOptions): Transcript {
+    const { buf, refs } = packOptions(opts)
+    const out = new BigUint64Array(1)
+    checkStatus(lib.symbols.zsr_transcribe_pcm_s16le_v1(Number(this.rawHandle) as any, ptr(samples), samples.length, sampleRate, channels, ptr(buf), ptr(out)))
+    void refs
+    return readResult(out[0]!, opts)
   }
 
   /** Detect the spoken language of encoded audio bytes. */

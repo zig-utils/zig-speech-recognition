@@ -21,9 +21,16 @@ describe('zig-speech-recognition Bun FFI', () => {
       useVad: false,
       threads: 1,
       wordTimestamps: true,
+      format: 'vtt',
     })
     expect(tr.duration).toBeCloseTo(0.25, 2)
     expect(Array.isArray(tr.segments)).toBe(true)
+    expect(tr.formatted?.startsWith('WEBVTT')).toBe(true)
+
+    const pcmS16 = new Int16Array(pcm.length)
+    for (let i = 0; i < pcm.length; i++) pcmS16[i] = Math.round(pcm[i]! * 32767)
+    const trS16 = model.transcribePcmS16(pcmS16, 16000, 1, { useVad: false, threads: 1 })
+    expect(trS16.duration).toBeCloseTo(0.25, 2)
 
     using stream = model.createStream(500)
     const u1 = stream.pushPcm(pcm)

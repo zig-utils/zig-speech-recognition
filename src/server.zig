@@ -263,11 +263,12 @@ fn handleRequest(context: *anyopaque, ctx: *http.Ctx, req: *const http.Request, 
     }
 
     const content_type = req.header("content-type") orelse {
-        writeJsonError(res, 400, "Missing Content-Type header (expected multipart/form-data)");
+        writeJsonError(res, 400, "Missing Content-Type header (expected multipart/form-data or audio/*)");
         return;
     };
 
     const kind: JobKind = if (is_detect) .detect else if (is_translate) .translate else .transcribe;
+    const raw_q = extractRawAudioQuery(req.query);
 
     // Offload heavy inference onto a detached worker thread via `ctx.later()` so HTTP workers stay responsive
     // and SSE (`stream=true`) can flush chunks live over the socket!
@@ -283,12 +284,21 @@ fn handleRequest(context: *anyopaque, ctx: *http.Ctx, req: *const http.Request, 
             later.finish();
             return;
         };
+        const q_copy = RawAudioQuery{
+            .response_format = if (raw_q.response_format) |rf| later.allocator().dupe(u8, rf) catch null else null,
+            .language = if (raw_q.language) |l| later.allocator().dupe(u8, l) catch null else null,
+            .sample_rate = raw_q.sample_rate,
+            .channels = raw_q.channels,
+            .diarize = raw_q.diarize,
+            .word_timestamps = raw_q.word_timestamps,
+        };
         job.* = .{
             .state = state,
             .later = later,
             .content_type = ct_copy,
             .body = req.body,
             .kind = kind,
+            .query = q_copy,
         };
         const th = std.Thread.spawn(.{}, runInferenceJob, .{job}) catch {
             // Fallback to running synchronously on this thread if thread creation fails
@@ -303,11 +313,40 @@ fn handleRequest(context: *anyopaque, ctx: *http.Ctx, req: *const http.Request, 
     if (kind == .detect) {
         executeDetect(state, content_type, req.body, res);
     } else {
-        _ = executeTranscription(state, content_type, req.body, if (kind == .translate) .translate else .transcribe, res, null);
+        _ = executeTranscription(state, content_type, req.body, raw_q, if (kind == .translate) .translate else .transcribe, res, null);
     }
 }
 
 const JobKind = enum { transcribe, translate, detect };
+
+const RawAudioQuery = struct {
+    response_format: ?[]const u8 = null,
+    language: ?[]const u8 = null,
+    sample_rate: u32 = 16_000,
+    channels: u8 = 1,
+    diarize: bool = false,
+    word_timestamps: bool = false,
+};
+
+fn extractRawAudioQuery(query: anytype) RawAudioQuery {
+    var out = RawAudioQuery{};
+    for (query) |qp| {
+        if (std.ascii.eqlIgnoreCase(qp.key, "response_format") or std.ascii.eqlIgnoreCase(qp.key, "format")) {
+            out.response_format = qp.value;
+        } else if (std.ascii.eqlIgnoreCase(qp.key, "language")) {
+            out.language = qp.value;
+        } else if (std.ascii.eqlIgnoreCase(qp.key, "rate") or std.ascii.eqlIgnoreCase(qp.key, "sample_rate")) {
+            out.sample_rate = std.fmt.parseInt(u32, qp.value, 10) catch 16_000;
+        } else if (std.ascii.eqlIgnoreCase(qp.key, "channels")) {
+            out.channels = std.fmt.parseInt(u8, qp.value, 10) catch 1;
+        } else if (std.ascii.eqlIgnoreCase(qp.key, "diarize")) {
+            out.diarize = std.ascii.eqlIgnoreCase(qp.value, "true") or std.mem.eql(u8, qp.value, "1");
+        } else if (std.ascii.eqlIgnoreCase(qp.key, "word_timestamps")) {
+            out.word_timestamps = std.ascii.eqlIgnoreCase(qp.value, "true") or std.mem.eql(u8, qp.value, "1");
+        }
+    }
+    return out;
+}
 
 const InferenceJob = struct {
     state: *AppState,
@@ -315,6 +354,7 @@ const InferenceJob = struct {
     content_type: []const u8,
     body: []const u8,
     kind: JobKind,
+    query: RawAudioQuery,
 };
 
 fn runInferenceJob(job: *InferenceJob) void {
@@ -323,6 +363,7 @@ fn runInferenceJob(job: *InferenceJob) void {
     const ct = job.content_type;
     const body = job.body;
     const kind = job.kind;
+    const q = job.query;
     state.allocator.destroy(job);
 
     _ = state.in_flight.fetchAdd(1, .monotonic);
@@ -333,7 +374,7 @@ fn runInferenceJob(job: *InferenceJob) void {
         later.finish();
         return;
     }
-    const streamed = executeTranscription(state, ct, body, if (kind == .translate) .translate else .transcribe, &later.res, later);
+    const streamed = executeTranscription(state, ct, body, q, if (kind == .translate) .translate else .transcribe, &later.res, later);
     if (streamed) {
         later.finishStream();
     } else {
@@ -414,11 +455,78 @@ fn executeTranscription(
     state: *AppState,
     content_type: []const u8,
     body: []const u8,
+    raw_q: RawAudioQuery,
     task: speech.decode.decoder.Task,
     res: *http.Response,
     later_opt: ?*http.server.Later,
 ) bool {
     const a = state.allocator;
+
+    // Direct raw audio / PCM upload path (`audio/pcm`, `audio/l16`, `audio/*`, `application/octet-stream`)
+    // eliminates multipart framing overhead for WebRTC/telephony/edge gateways!
+    const is_multipart = std.ascii.indexOfIgnoreCase(content_type, "multipart/form-data") != null;
+    if (!is_multipart) {
+        const fmt_name = raw_q.response_format orelse "json";
+        const out_fmt = speech.OutputFormat.fromName(fmt_name) orelse {
+            writeJsonError(res, 400, "Unsupported response_format");
+            return false;
+        };
+        const is_raw_pcm = std.ascii.indexOfIgnoreCase(content_type, "audio/pcm") != null or
+            std.ascii.indexOfIgnoreCase(content_type, "audio/l16") != null;
+        const mono = if (is_raw_pcm)
+            speech.audio.ingest.fromRawS16Le(a, body, raw_q.sample_rate, raw_q.channels, .{ .remove_dc = true }) catch {
+                writeJsonError(res, 400, "Failed to decode raw s16le PCM body");
+                return false;
+            }
+        else
+            speech.audio.ingest.loadMono16kFromBytes(a, body, .{ .remove_dc = true }) catch {
+                writeJsonError(res, 400, "Failed to decode raw audio body");
+                return false;
+            };
+        defer mono.deinit(a);
+
+        state.infer_mutex.lock();
+        const transcript = speech.decode.Transcriber.transcribePcm16k(a, state.model, mono.samples, .{
+            .task = task,
+            .language = raw_q.language,
+            .word_timestamps = raw_q.word_timestamps or out_fmt == .ass,
+            .diarize = raw_q.diarize,
+            .silero_vad = state.silero_vad,
+            .draft_model = state.draft_model,
+            .n_threads = state.opts.inference_threads,
+        }) catch |err| {
+            state.infer_mutex.unlock();
+            var msg_buf: [128]u8 = undefined;
+            const msg = std.fmt.bufPrint(&msg_buf, "Transcription failed: {s}", .{@errorName(err)}) catch "Transcription failed";
+            writeJsonError(res, 500, msg);
+            return false;
+        };
+        state.infer_mutex.unlock();
+        defer transcript.deinit(a);
+
+        _ = state.transcriptions_ok.fetchAdd(1, .monotonic);
+        _ = state.audio_ms_total.fetchAdd(transcript.duration_ms, .monotonic);
+        _ = state.processing_ms_total.fetchAdd(transcript.processing_ms, .monotonic);
+
+        const rendered = speech.formats.renderWithOptions(a, transcript, out_fmt, .{}) catch {
+            writeJsonError(res, 500, "Failed to serialize transcript");
+            return false;
+        };
+        defer a.free(rendered);
+
+        var hdr_buf: [128]u8 = undefined;
+        if (std.fmt.bufPrint(&hdr_buf, "X-Audio-Duration-Ms: {d}", .{transcript.duration_ms})) |h| res.addHeader(h) catch {} else |_| {}
+        if (std.fmt.bufPrint(&hdr_buf, "X-Processing-Ms: {d}", .{transcript.processing_ms})) |h| res.addHeader(h) catch {} else |_| {}
+        if (std.fmt.bufPrint(&hdr_buf, "X-RTF: {d:.4}", .{transcript.rtf})) |h| res.addHeader(h) catch {} else |_| {}
+        if (std.fmt.bufPrint(&hdr_buf, "X-Model-Preset: {s}", .{state.model.modelPresetName()})) |h| res.addHeader(h) catch {} else |_| {}
+        if (std.fmt.bufPrint(&hdr_buf, "X-Detected-Language: {s}", .{transcript.language})) |h| res.addHeader(h) catch {} else |_| {}
+
+        res.status = 200;
+        res.content_type = out_fmt.contentType();
+        res.writeBody(rendered) catch {};
+        return false;
+    }
+
     var form = mime.multipart.parseFormData(a, content_type, body, .{
         .max_field_bytes = state.opts.max_body_bytes,
         .max_total_bytes = state.opts.max_body_bytes,
@@ -668,6 +776,8 @@ fn executeTranscription(
     if (std.fmt.bufPrint(&hdr_buf, "X-Audio-Duration-Ms: {d}", .{transcript.duration_ms})) |h| res.addHeader(h) catch {} else |_| {}
     if (std.fmt.bufPrint(&hdr_buf, "X-Processing-Ms: {d}", .{transcript.processing_ms})) |h| res.addHeader(h) catch {} else |_| {}
     if (std.fmt.bufPrint(&hdr_buf, "X-RTF: {d:.4}", .{transcript.rtf})) |h| res.addHeader(h) catch {} else |_| {}
+    if (std.fmt.bufPrint(&hdr_buf, "X-Model-Preset: {s}", .{state.model.modelPresetName()})) |h| res.addHeader(h) catch {} else |_| {}
+    if (std.fmt.bufPrint(&hdr_buf, "X-Detected-Language: {s}", .{transcript.language})) |h| res.addHeader(h) catch {} else |_| {}
 
     res.status = 200;
     res.content_type = out_fmt.contentType();

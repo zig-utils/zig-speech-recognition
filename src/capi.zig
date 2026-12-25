@@ -490,6 +490,114 @@ export fn zsr_transcribe_pcm_f32_v1(
     return .ok;
 }
 
+export fn zsr_transcribe_pcm_s16le_v1(
+    model: ?*const ModelHandle,
+    samples: ?[*]const i16,
+    sample_count: usize,
+    sample_rate: u32,
+    channels: u8,
+    opts: ?*const TranscribeOptionsC,
+    out_result: ?*?*ResultC,
+) Status {
+    clearLastError();
+    const h = model orelse return .invalid_argument;
+    const s = samples orelse return .invalid_argument;
+    const out = out_result orelse return .invalid_argument;
+    if (sample_count == 0 or sample_rate == 0 or channels == 0) return .invalid_argument;
+
+    const a = capiAllocator();
+    const bytes = std.mem.sliceAsBytes(s[0..sample_count]);
+    const mono = speech.audio.ingest.fromRawS16Le(a, bytes, sample_rate, channels, parsePreprocessOpts(opts)) catch |err| return mapError(err);
+    defer mono.deinit(a);
+
+    var hw: std.ArrayList([]const u8) = .empty;
+    defer hw.deinit(a);
+    var rc: std.ArrayList(speech.decode.redact.RedactCategory) = .empty;
+    defer rc.deinit(a);
+    const t_opts = parseCOpts(a, opts, &hw, &rc);
+
+    const tr = speech.decode.Transcriber.transcribePcm16k(a, &h.model, mono.samples, t_opts) catch |err| return mapError(err);
+    defer tr.deinit(a);
+
+    const owned = buildOwnedResult(a, tr) catch |err| return mapError(err);
+    out.* = &owned.c_res;
+    return .ok;
+}
+
+export fn zsr_result_format_v1(
+    result: ?*const ResultC,
+    format: ?[*]const u8,
+    format_len: usize,
+    max_line_width: u32,
+    max_words_per_cue: u32,
+    out_text: ?*?[*]u8,
+    out_len: ?*usize,
+) Status {
+    clearLastError();
+    const r = result orelse return .invalid_argument;
+    const fp = format orelse return .invalid_argument;
+    const ot = out_text orelse return .invalid_argument;
+    const ol = out_len orelse return .invalid_argument;
+    if (format_len == 0) return .invalid_argument;
+
+    const out_fmt = speech.OutputFormat.fromName(fp[0..format_len]) orelse return .unsupported;
+    const a = capiAllocator();
+    const owned: *const OwnedResult = @fieldParentPtr("c_res", r);
+
+    const segs = a.alloc(speech.Segment, owned.segments.len) catch return .out_of_memory;
+    defer a.free(segs);
+
+    var total_words: usize = 0;
+    for (owned.seg_words) |sw| total_words += sw.len;
+    const words_flat = a.alloc(speech.decode.align_mod.WordTiming, total_words) catch return .out_of_memory;
+    defer a.free(words_flat);
+
+    var w_off: usize = 0;
+    for (owned.segments, 0..) |cs, si| {
+        const w_len = owned.seg_words[si].len;
+        for (owned.seg_words[si], 0..) |cw, wi| {
+            words_flat[w_off + wi] = .{
+                .text = @constCast(cw.text[0..cw.text_len]),
+                .start_ms = cw.start_ms,
+                .end_ms = cw.end_ms,
+                .probability = cw.probability,
+            };
+        }
+        segs[si] = .{
+            .id = cs.id,
+            .start_ms = cs.start_ms,
+            .end_ms = cs.end_ms,
+            .text = owned.seg_strs[si],
+            .speaker = if (cs.speaker >= 0) @intCast(cs.speaker) else null,
+            .avg_logprob = cs.avg_logprob,
+            .no_speech_prob = cs.no_speech_prob,
+            .words = words_flat[w_off .. w_off + w_len],
+        };
+        w_off += w_len;
+    }
+
+    const tr_view = speech.Transcript{
+        .text = owned.text_z,
+        .language = owned.lang_z,
+        .language_prob = r.language_prob,
+        .duration_ms = r.duration_ms,
+        .processing_ms = r.processing_ms,
+        .rtf = r.rtf,
+        .segments = segs,
+    };
+
+    const rendered = speech.formats.renderWithOptions(a, tr_view, out_fmt, .{
+        .max_line_width = if (max_line_width == 0) 42 else max_line_width,
+        .max_words_per_cue = max_words_per_cue,
+    }) catch |err| return mapError(err);
+    defer a.free(rendered);
+
+    const z = dupeZ(a, rendered) catch return .out_of_memory;
+    ot.* = z.ptr;
+    ol.* = z.len;
+    return .ok;
+}
+
 export fn zsr_transcribe_bytes_v1(
     model: ?*const ModelHandle,
     data: ?[*]const u8,
@@ -756,6 +864,20 @@ test "C ABI version, synthetic model, transcribe PCM, and stream lifecycle" {
     defer zsr_result_free_v1(res);
     try std.testing.expect(res != null);
     try std.testing.expect(res.?.json_len > 10);
+
+    // Format exporter (vtt) & raw s16le PCM transcription
+    var vtt_ptr: ?[*]u8 = null;
+    var vtt_len: usize = 0;
+    try std.testing.expectEqual(Status.ok, zsr_result_format_v1(res, "vtt", 3, 42, 0, &vtt_ptr, &vtt_len));
+    defer zsr_string_free_v1(vtt_ptr, vtt_len);
+    try std.testing.expect(std.mem.startsWith(u8, vtt_ptr.?[0..vtt_len], "WEBVTT"));
+
+    var pcm_s16: [4000]i16 = undefined;
+    for (&pcm_s16, pcm) |*dst, s| dst.* = @intFromFloat(s * 32767.0);
+    var res_s16: ?*ResultC = null;
+    try std.testing.expectEqual(Status.ok, zsr_transcribe_pcm_s16le_v1(model, &pcm_s16, pcm_s16.len, 16000, 1, &opts, &res_s16));
+    defer zsr_result_free_v1(res_s16);
+    try std.testing.expect(res_s16 != null);
 
     var stream: ?*StreamHandle = null;
     try std.testing.expectEqual(Status.ok, zsr_stream_new_v1(model, 500, &stream));
