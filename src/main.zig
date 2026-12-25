@@ -98,7 +98,7 @@ fn runTranscribeOrTranslate(ctx: *cli.BaseCommand.ParseContext, task: speech.dec
 
     const fmt_str = ctx.getOption("format") orelse if (ctx.wantsJson()) "verbose_json" else "txt";
     const out_fmt = speech.OutputFormat.fromName(fmt_str) orelse {
-        ctx.setDiagnostic("unsupported --format (use txt, json, verbose_json, jsonl, md, html, srt, vtt, tsv, lrc, or ass)");
+        ctx.setDiagnostic("unsupported --format (use txt, json, verbose_json, jsonl, md, html, srt, vtt, tsv, csv, lrc, or ass)");
         return error.InvalidFormat;
     };
 
@@ -136,6 +136,10 @@ fn runTranscribeOrTranslate(ctx: *cli.BaseCommand.ParseContext, task: speech.dec
         std.fmt.parseInt(usize, bo, 10) catch 1
     else
         1;
+    const patience: f32 = if (ctx.getOption("patience")) |pt|
+        std.fmt.parseFloat(f32, pt) catch 1.0
+    else
+        1.0;
     const temperature: f32 = if (ctx.getOption("temperature")) |ts|
         std.fmt.parseFloat(f32, ts) catch 0.0
     else
@@ -199,6 +203,7 @@ fn runTranscribeOrTranslate(ctx: *cli.BaseCommand.ParseContext, task: speech.dec
         .hotword_boost = hotword_boost,
         .beam_size = beam_size,
         .best_of = best_of,
+        .patience = patience,
         .repetition_penalty = repetition_penalty,
         .temperature = temperature,
         .compression_ratio_threshold = comp_th,
@@ -311,11 +316,17 @@ fn actionDetect(ctx: *cli.BaseCommand.ParseContext) !void {
     const mono = try loadAudioFromPathOrStdin(app, audio_path, .{});
     defer mono.deinit(a);
 
-    const mel = try speech.audio.mel.computeLogMel(a, mono.samples, model.hparams.n_mels, model.mel_filters, true);
+    const h = model.hparams;
+    const det_samples = @min(mono.samples.len, 30 * 16_000);
+    const enc_ctx: usize = if (det_samples < 26 * 16_000)
+        @min(@as(usize, h.n_audio_ctx), @max(@as(usize, 150), (det_samples / 320) + 100))
+    else
+        h.n_audio_ctx;
+    const mel = try speech.audio.mel.computeLogMelEx(a, mono.samples[0..det_samples], h.n_mels, model.mel_filters, enc_ctx * 2, threads);
     defer mel.deinit(a);
-    const enc = try speech.model.Engine.encodeMel(a, &model, mel.data, mel.n_frames, model.hparams.n_audio_ctx, threads);
+    const enc = try speech.model.Engine.encodeMel(a, &model, mel.data, mel.n_frames, enc_ctx, threads);
     defer enc.deinit(a);
-    var cross_kv = try speech.tensor.kv_cache.CrossKVCache.init(a, model.hparams.n_text_layer, enc.enc_len, model.hparams.n_text_state);
+    var cross_kv = try speech.tensor.kv_cache.CrossKVCache.init(a, h.n_text_layer, enc.enc_len, h.n_text_state);
     defer cross_kv.deinit(a);
     speech.model.Engine.precomputeCrossKV(&model, &enc, &cross_kv, threads);
 
@@ -346,6 +357,8 @@ fn actionStream(ctx: *cli.BaseCommand.ParseContext) !void {
     };
     const sample_rate: u32 = if (ctx.getOption("rate")) |rs| std.fmt.parseInt(u32, rs, 10) catch 16_000 else 16_000;
     const step_ms: u32 = if (ctx.getOption("step-ms")) |ss| std.fmt.parseInt(u32, ss, 10) catch 1000 else 1000;
+    const agreement_n: usize = if (ctx.getOption("agreement-n")) |an| std.fmt.parseInt(usize, an, 10) catch 2 else 2;
+    const silence_commit_ms: u32 = if (ctx.getOption("silence-commit-ms")) |sc| std.fmt.parseInt(u32, sc, 10) catch 1200 else 1200;
     const threads: usize = if (ctx.getOption("threads")) |ts| std.fmt.parseInt(usize, ts, 10) catch 4 else 4;
 
     var model = try loadModelWithOptionalLora(app, model_path, ctx.getOption("lora"));
@@ -353,6 +366,8 @@ fn actionStream(ctx: *cli.BaseCommand.ParseContext) !void {
 
     var session = speech.StreamSession.init(a, &model, .{
         .step_ms = step_ms,
+        .agreement_n = agreement_n,
+        .silence_commit_ms = silence_commit_ms,
         .decode = .{
             .language = ctx.getOption("language"),
             .without_timestamps = true,
@@ -1010,7 +1025,7 @@ fn addCommonTranscribeOptions(cmd: *cli.BaseCommand) !void {
     _ = try cmd.addOption(cli.Option.init("draft-model", "draft-model", "Optional draft model for lossless speculative decoding", .string));
     _ = try cmd.addOption(cli.Option.init("silero-vad", "silero-vad", "Optional Silero VAD v5 .safetensors weights", .string));
     _ = try cmd.addOption(cli.Option.init("language", "language", "ISO-639-1 language code (e.g. en, es, ja) or omit for auto", .string).withShort('l'));
-    _ = try cmd.addOption(cli.Option.init("format", "format", "Output format: txt, json, verbose_json, jsonl, md, html, srt, vtt, tsv, lrc, ass", .string).withShort('f'));
+    _ = try cmd.addOption(cli.Option.init("format", "format", "Output format: txt, json, verbose_json, jsonl, md, html, srt, vtt, tsv, csv, lrc, ass", .string).withShort('f'));
     _ = try cmd.addOption(cli.Option.init("max-line-width", "max-line-width", "Max characters per wrapped SRT/VTT caption line (0 = no wrap, default 42)", .int));
     _ = try cmd.addOption(cli.Option.init("output", "output", "Write output to file instead of stdout", .string).withShort('o'));
     _ = try cmd.addOption(cli.Option.init("output-dir", "output-dir", "Write per-file outputs into this directory (ideal for batch multi-file runs)", .string));
@@ -1024,6 +1039,7 @@ fn addCommonTranscribeOptions(cmd: *cli.BaseCommand) !void {
     _ = try cmd.addOption(cli.Option.init("vad-speech-pad-ms", "vad-speech-pad-ms", "VAD padding added around speech spans in ms (default 200)", .int));
     _ = try cmd.addOption(cli.Option.init("beam-size", "beam-size", "Beam search width (1 = greedy)", .int));
     _ = try cmd.addOption(cli.Option.init("best-of", "best-of", "Number of candidates when temperature > 0 (default 1)", .int));
+    _ = try cmd.addOption(cli.Option.init("patience", "patience", "Beam search patience factor (default 1.0, e.g. 2.0 explores 2x finished beams)", .float));
     _ = try cmd.addOption(cli.Option.init("temperature", "temperature", "Initial decoding temperature (default 0.0)", .float));
     _ = try cmd.addOption(cli.Option.init("repetition-penalty", "repetition-penalty", "Repetition penalty for recent text tokens (default 1.0, e.g. 1.1)", .float));
     _ = try cmd.addOption(cli.Option.init("no-speech-threshold", "no-speech-threshold", "Silence probability cutoff (default 0.6)", .float));
@@ -1069,6 +1085,8 @@ fn buildRootCommand(allocator: std.mem.Allocator) !*cli.BaseCommand {
     _ = try stream.addOption(cli.Option.init("language", "language", "ISO-639-1 language code", .string).withShort('l'));
     _ = try stream.addOption(cli.Option.init("rate", "rate", "Input PCM sample rate (default 16000)", .int));
     _ = try stream.addOption(cli.Option.init("step-ms", "step-ms", "Decode step interval in ms (default 1000)", .int));
+    _ = try stream.addOption(cli.Option.init("agreement-n", "agreement-n", "LocalAgreement-N passes required to confirm words (2..8, default 2)", .int));
+    _ = try stream.addOption(cli.Option.init("silence-commit-ms", "silence-commit-ms", "Trailing silence ms that auto-commits tentative words (default 1200, 0 disables)", .int));
     _ = try stream.addOption(cli.Option.init("threads", "threads", "Worker threads", .int).withShort('t'));
     stream.action = actionStream;
     _ = try root.addCommand(stream);

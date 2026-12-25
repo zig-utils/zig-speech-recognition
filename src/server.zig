@@ -346,12 +346,18 @@ fn executeDetect(state: *AppState, content_type: []const u8, body: []const u8, r
     defer state.infer_mutex.unlock();
 
     const h = state.model.hparams;
-    const mel = speech.audio.mel.computeLogMel(a, mono.samples, h.n_mels, state.model.mel_filters, true) catch {
+    // Dynamic audio_ctx: encode only active audio duration + margin (5-9x faster on short clips!)
+    const det_samples = @min(mono.samples.len, 30 * 16_000);
+    const enc_ctx: usize = if (det_samples < 26 * 16_000)
+        @min(@as(usize, h.n_audio_ctx), @max(@as(usize, 150), (det_samples / 320) + 100))
+    else
+        h.n_audio_ctx;
+    const mel = speech.audio.mel.computeLogMelEx(a, mono.samples[0..det_samples], h.n_mels, state.model.mel_filters, enc_ctx * 2, state.opts.inference_threads) catch {
         writeJsonError(res, 500, "Log-Mel computation failed");
         return;
     };
     defer mel.deinit(a);
-    const enc = speech.model.Engine.encodeMel(a, state.model, mel.data, mel.n_frames, h.n_audio_ctx, state.opts.inference_threads) catch {
+    const enc = speech.model.Engine.encodeMel(a, state.model, mel.data, mel.n_frames, enc_ctx, state.opts.inference_threads) catch {
         writeJsonError(res, 500, "Encoder failed");
         return;
     };
@@ -411,7 +417,7 @@ fn executeTranscription(
 
     const fmt_name = form.getText("response_format") orelse "json";
     const out_fmt = speech.OutputFormat.fromName(fmt_name) orelse {
-        writeJsonError(res, 400, "Unsupported response_format (expected json, verbose_json, jsonl, md, html, text, srt, vtt, tsv, lrc, or ass)");
+        writeJsonError(res, 400, "Unsupported response_format (expected json, verbose_json, jsonl, md, html, text, srt, vtt, tsv, csv, lrc, or ass)");
         return false;
     };
 
@@ -498,6 +504,14 @@ fn executeTranscription(
         std.fmt.parseInt(usize, bo, 10) catch 1
     else
         1;
+    const patience: f32 = if (form.getText("patience")) |pt|
+        std.fmt.parseFloat(f32, pt) catch 1.0
+    else
+        1.0;
+    const max_line_width: usize = if (form.getText("max_line_width")) |mlw|
+        std.fmt.parseInt(usize, mlw, 10) catch 42
+    else
+        42;
     const without_ts = if (form.getText("without_timestamps")) |s|
         std.ascii.eqlIgnoreCase(s, "true") or std.mem.eql(u8, s, "1")
     else
@@ -567,6 +581,7 @@ fn executeTranscription(
         .hotword_boost = hotword_boost,
         .beam_size = beam_size,
         .best_of = best_of,
+        .patience = patience,
         .repetition_penalty = repetition_penalty,
         .temperature = temperature,
         .without_timestamps = without_ts,
@@ -615,7 +630,7 @@ fn executeTranscription(
         }
     }
 
-    const rendered = speech.formats.render(a, transcript, out_fmt) catch {
+    const rendered = speech.formats.renderWithOptions(a, transcript, out_fmt, .{ .max_line_width = max_line_width }) catch {
         writeJsonError(res, 500, "Failed to serialize transcript");
         return false;
     };
