@@ -38,6 +38,7 @@ pub const EncodeResult = struct {
 /// and real-time streaming steps (eliminates 10+ multi-MB alloc/free pairs per chunk!).
 pub const EncodeWorkspace = struct {
     c1: []f32 = &.{},
+    im2col: []f32 = &.{},
     norm: []f32 = &.{},
     q: []f32 = &.{},
     k: []f32 = &.{},
@@ -63,14 +64,18 @@ pub const EncodeWorkspace = struct {
         const q8_conv1_bytes = mel_frames * ((n_mels * 3 + 31) / 32) * 34;
         const q8_layer_bytes = enc_len * ((@max(@max(d_model * 3, d_model), ff_dim) + 31) / 32) * 34;
         const q8_need = @max(q8_conv1_bytes, q8_layer_bytes);
+        const im2col_need = @max(mel_frames * n_mels * 3, enc_len * d_model * 3);
         if (self.cap_mel_frames >= mel_frames and self.cap_enc_len >= enc_len and
-            self.d_model == d_model and self.ff_dim == ff_dim and self.q8_scratch.len >= q8_need)
+            self.d_model == d_model and self.ff_dim == ff_dim and
+            self.q8_scratch.len >= q8_need and self.im2col.len >= im2col_need)
         {
             return;
         }
         self.deinit(allocator);
         self.c1 = try allocator.alloc(f32, mel_frames * d_model);
         errdefer allocator.free(self.c1);
+        self.im2col = try allocator.alloc(f32, im2col_need);
+        errdefer allocator.free(self.im2col);
         self.norm = try allocator.alloc(f32, enc_len * d_model);
         errdefer allocator.free(self.norm);
         self.q = try allocator.alloc(f32, enc_len * d_model);
@@ -94,6 +99,7 @@ pub const EncodeWorkspace = struct {
 
     pub fn deinit(self: *EncodeWorkspace, allocator: std.mem.Allocator) void {
         if (self.c1.len > 0) allocator.free(self.c1);
+        if (self.im2col.len > 0) allocator.free(self.im2col);
         if (self.norm.len > 0) allocator.free(self.norm);
         if (self.q.len > 0) allocator.free(self.q);
         if (self.k.len > 0) allocator.free(self.k);
@@ -175,13 +181,13 @@ pub fn encodeMelWithWorkspace(
     const mlp_h = ws.mlp_h[0 .. enc_len * ff_dim];
     const q8_scratch = ws.q8_scratch;
 
-    // Zero-transpose seq-first Conv1 -> GELU -> Conv2 stem:
-    try ops.conv1dSeqFirstEx(allocator, mel_in, n_mels, use_mel_frames, &model.e_conv1_w, model.e_conv1_b, 3, 1, 1, c1, q8_scratch, n_threads);
+    // Zero-transpose, zero-scratch-alloc seq-first Conv1 -> GELU -> Conv2 stem:
+    try ops.conv1dSeqFirstScratch(allocator, mel_in, n_mels, use_mel_frames, &model.e_conv1_w, model.e_conv1_b, 3, 1, 1, c1, ws.im2col, q8_scratch, n_threads);
     ops.geluInplaceMT(c1, n_threads);
 
     const x = try allocator.alloc(f32, enc_len * d_model);
     errdefer allocator.free(x);
-    try ops.conv1dSeqToSeqEx(allocator, c1, d_model, use_mel_frames, &model.e_conv2_w, model.e_conv2_b, 3, 2, 1, x, q8_scratch, n_threads);
+    try ops.conv1dSeqToSeqScratch(allocator, c1, d_model, use_mel_frames, &model.e_conv2_w, model.e_conv2_b, 3, 2, 1, x, ws.im2col, q8_scratch, n_threads);
     ops.geluInplaceMT(x, n_threads);
     const pe_len = @min(x.len, model.e_pe.len);
     ops.addInplace(x[0..pe_len], model.e_pe[0..pe_len]);
@@ -480,14 +486,19 @@ pub fn decodeTokensRangeWithWorkspace(
     // Passing empty `logits_out` skips the 51,865-row vocab projection (huge speedup for DTW alignment!)
     if (logits_out.len == 0) return;
 
+    const vs = @min(vocab_start, n_vocab);
+    const ve = @min(vocab_end, n_vocab);
     if (compute_all_logits) {
         ops.layerNorm(x, model.d_ln_w, model.d_ln_b, norm, q_len, d_model, 1e-5);
-        gemm.linearForwardEx(q_len, &model.d_te, norm, null, logits_out[0 .. q_len * n_vocab], 0, n_vocab, ws.q8_scratch, n_threads);
+        for (0..q_len) |ti| {
+            const row = logits_out[ti * n_vocab .. (ti + 1) * n_vocab];
+            if (vs > 0) @memset(row[0..vs], -std.math.inf(f32));
+            if (ve < n_vocab) @memset(row[ve..n_vocab], -std.math.inf(f32));
+        }
+        gemm.linearForwardEx(q_len, &model.d_te, norm, null, logits_out[0 .. q_len * n_vocab], vs, ve, ws.q8_scratch, n_threads);
     } else {
         const last_x = x[(q_len - 1) * d_model .. q_len * d_model];
         ops.layerNorm(last_x, model.d_ln_w, model.d_ln_b, norm[0..d_model], 1, d_model, 1e-5);
-        const vs = @min(vocab_start, n_vocab);
-        const ve = @min(vocab_end, n_vocab);
         if (vs > 0) @memset(logits_out[0..vs], -std.math.inf(f32));
         if (ve < n_vocab) @memset(logits_out[ve..n_vocab], -std.math.inf(f32));
         gemm.linearForwardEx(1, &model.d_te, norm[0..d_model], null, logits_out[0..n_vocab], vs, ve, ws.q8_scratch, n_threads);

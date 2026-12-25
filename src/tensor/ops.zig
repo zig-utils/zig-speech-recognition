@@ -411,10 +411,36 @@ pub fn conv1dSeqFirstEx(
     q8_scratch: ?[]u8,
     n_threads: usize,
 ) !void {
+    return conv1dSeqFirstScratch(allocator, input, in_channels, in_len, weight, bias, kernel_size, stride, padding, output_seq_first, null, q8_scratch, n_threads);
+}
+
+pub fn conv1dSeqFirstScratch(
+    allocator: std.mem.Allocator,
+    input: []const f32,
+    in_channels: usize,
+    in_len: usize,
+    weight: *const WeightMatrix,
+    bias: ?[]const f32,
+    kernel_size: usize,
+    stride: usize,
+    padding: usize,
+    output_seq_first: []f32,
+    im2col_scratch: ?[]f32,
+    q8_scratch: ?[]u8,
+    n_threads: usize,
+) !void {
     const out_len = (in_len + 2 * padding - kernel_size) / stride + 1;
     const col_k = in_channels * kernel_size;
-    const cols = try allocator.alloc(f32, out_len * col_k);
-    defer allocator.free(cols);
+    const need = out_len * col_k;
+    var owned_cols: ?[]f32 = null;
+    defer if (owned_cols) |c| allocator.free(c);
+    const cols: []f32 = if (im2col_scratch != null and im2col_scratch.?.len >= need)
+        im2col_scratch.?[0..need]
+    else blk: {
+        const buf = try allocator.alloc(f32, need);
+        owned_cols = buf;
+        break :blk buf;
+    };
 
     const workers = @min(@max(n_threads, 1), thread_pool.MaxWorkers);
     const Im2ColCtx = struct {
@@ -479,10 +505,36 @@ pub fn conv1dSeqToSeqEx(
     q8_scratch: ?[]u8,
     n_threads: usize,
 ) !void {
+    return conv1dSeqToSeqScratch(allocator, input_seq_first, in_channels, in_len, weight, bias, kernel_size, stride, padding, output_seq_first, null, q8_scratch, n_threads);
+}
+
+pub fn conv1dSeqToSeqScratch(
+    allocator: std.mem.Allocator,
+    input_seq_first: []const f32,
+    in_channels: usize,
+    in_len: usize,
+    weight: *const WeightMatrix,
+    bias: ?[]const f32,
+    kernel_size: usize,
+    stride: usize,
+    padding: usize,
+    output_seq_first: []f32,
+    im2col_scratch: ?[]f32,
+    q8_scratch: ?[]u8,
+    n_threads: usize,
+) !void {
     const out_len = (in_len + 2 * padding - kernel_size) / stride + 1;
     const col_k = in_channels * kernel_size;
-    const cols = try allocator.alloc(f32, out_len * col_k);
-    defer allocator.free(cols);
+    const need = out_len * col_k;
+    var owned_cols: ?[]f32 = null;
+    defer if (owned_cols) |c| allocator.free(c);
+    const cols: []f32 = if (im2col_scratch != null and im2col_scratch.?.len >= need)
+        im2col_scratch.?[0..need]
+    else blk: {
+        const buf = try allocator.alloc(f32, need);
+        owned_cols = buf;
+        break :blk buf;
+    };
 
     const workers = @min(@max(n_threads, 1), thread_pool.MaxWorkers);
     const Im2ColCtx = struct {
@@ -512,7 +564,23 @@ pub fn conv1dSeqToSeqEx(
                     const s0 = r0.?;
                     const s1 = r1.?;
                     const s2 = r2.?;
-                    for (0..c.in_channels) |ch| {
+                    var ch: usize = 0;
+                    while (ch + 4 <= c.in_channels) : (ch += 4) {
+                        const base = ch * 3;
+                        dst_row[base + 0] = s0[ch + 0];
+                        dst_row[base + 1] = s1[ch + 0];
+                        dst_row[base + 2] = s2[ch + 0];
+                        dst_row[base + 3] = s0[ch + 1];
+                        dst_row[base + 4] = s1[ch + 1];
+                        dst_row[base + 5] = s2[ch + 1];
+                        dst_row[base + 6] = s0[ch + 2];
+                        dst_row[base + 7] = s1[ch + 2];
+                        dst_row[base + 8] = s2[ch + 2];
+                        dst_row[base + 9] = s0[ch + 3];
+                        dst_row[base + 10] = s1[ch + 3];
+                        dst_row[base + 11] = s2[ch + 3];
+                    }
+                    while (ch < c.in_channels) : (ch += 1) {
                         dst_row[ch * 3 + 0] = s0[ch];
                         dst_row[ch * 3 + 1] = s1[ch];
                         dst_row[ch * 3 + 2] = s2[ch];
@@ -920,16 +988,56 @@ pub fn flashAttentionMT(
                     const probs_base = (captured_idx * c.q_len + qi) * c.k_len;
                     const probs = c.align_capture.?.probs_out.?[probs_base .. probs_base + c.k_len];
                     var m_val: f32 = -math.inf(f32);
-                    for (0..max_k) |ki| {
+                    // 4-key unrolled Q·K dot cuts Q loads by 4x on every DTW alignment head!
+                    var ki: usize = 0;
+                    while (ki + 4 <= max_k) : (ki += 4) {
+                        const kv0 = c.k[(ki + 0) * d_model + h_off ..][0..c.head_dim];
+                        const kv1 = c.k[(ki + 1) * d_model + h_off ..][0..c.head_dim];
+                        const kv2 = c.k[(ki + 2) * d_model + h_off ..][0..c.head_dim];
+                        const kv3 = c.k[(ki + 3) * d_model + h_off ..][0..c.head_dim];
+                        var a0: Vec = @splat(0.0);
+                        var a1: Vec = @splat(0.0);
+                        var a2: Vec = @splat(0.0);
+                        var a3: Vec = @splat(0.0);
+                        var d: usize = 0;
+                        while (d + VecLen <= c.head_dim) : (d += VecLen) {
+                            const qv: Vec = q_vec[d..][0..VecLen].*;
+                            a0 = @mulAdd(Vec, qv, kv0[d..][0..VecLen].*, a0);
+                            a1 = @mulAdd(Vec, qv, kv1[d..][0..VecLen].*, a1);
+                            a2 = @mulAdd(Vec, qv, kv2[d..][0..VecLen].*, a2);
+                            a3 = @mulAdd(Vec, qv, kv3[d..][0..VecLen].*, a3);
+                        }
+                        var s0 = @reduce(.Add, a0);
+                        var s1 = @reduce(.Add, a1);
+                        var s2 = @reduce(.Add, a2);
+                        var s3 = @reduce(.Add, a3);
+                        while (d < c.head_dim) : (d += 1) {
+                            const qv = q_vec[d];
+                            s0 += qv * kv0[d];
+                            s1 += qv * kv1[d];
+                            s2 += qv * kv2[d];
+                            s3 += qv * kv3[d];
+                        }
+                        s0 *= scale;
+                        s1 *= scale;
+                        s2 *= scale;
+                        s3 *= scale;
+                        probs[ki + 0] = s0;
+                        probs[ki + 1] = s1;
+                        probs[ki + 2] = s2;
+                        probs[ki + 3] = s3;
+                        m_val = @max(m_val, @max(@max(s0, s1), @max(s2, s3)));
+                    }
+                    while (ki < max_k) : (ki += 1) {
                         const k_vec = c.k[ki * d_model + h_off ..][0..c.head_dim];
                         const s = simdDot(q_vec, k_vec) * scale;
                         probs[ki] = s;
                         if (s > m_val) m_val = s;
                     }
-                    for (max_k..c.k_len) |ki| probs[ki] = 0.0;
+                    if (max_k < c.k_len) @memset(probs[max_k..c.k_len], 0.0);
                     const mv: Vec = @splat(m_val);
                     var l_acc: Vec = @splat(0.0);
-                    var ki: usize = 0;
+                    ki = 0;
                     while (ki + VecLen <= max_k) : (ki += VecLen) {
                         const pv = @exp(@as(Vec, probs[ki..][0..VecLen].*) - mv);
                         probs[ki..][0..VecLen].* = pv;
@@ -942,10 +1050,34 @@ pub fn flashAttentionMT(
                         l_val += p;
                     }
                     const inv_l = 1.0 / l_val;
-                    for (0..max_k) |k_idx| {
-                        const p = probs[k_idx] * inv_l;
-                        probs[k_idx] = p;
-                        simdAxpy(out_vec, p, c.v[k_idx * d_model + h_off ..][0..c.head_dim]);
+                    simdScale(probs[0..max_k], inv_l);
+                    // 4-key unrolled P·V accumulation cuts out_vec load-store traffic by 4x!
+                    var k_idx: usize = 0;
+                    while (k_idx + 4 <= max_k) : (k_idx += 4) {
+                        const v0 = c.v[(k_idx + 0) * d_model + h_off ..][0..c.head_dim];
+                        const v1 = c.v[(k_idx + 1) * d_model + h_off ..][0..c.head_dim];
+                        const v2 = c.v[(k_idx + 2) * d_model + h_off ..][0..c.head_dim];
+                        const v3 = c.v[(k_idx + 3) * d_model + h_off ..][0..c.head_dim];
+                        const p0: Vec = @splat(probs[k_idx + 0]);
+                        const p1: Vec = @splat(probs[k_idx + 1]);
+                        const p2: Vec = @splat(probs[k_idx + 2]);
+                        const p3: Vec = @splat(probs[k_idx + 3]);
+                        var d: usize = 0;
+                        while (d + VecLen <= c.head_dim) : (d += VecLen) {
+                            var ov: Vec = out_vec[d..][0..VecLen].*;
+                            ov = @mulAdd(Vec, p0, v0[d..][0..VecLen].*, ov);
+                            ov = @mulAdd(Vec, p1, v1[d..][0..VecLen].*, ov);
+                            ov = @mulAdd(Vec, p2, v2[d..][0..VecLen].*, ov);
+                            ov = @mulAdd(Vec, p3, v3[d..][0..VecLen].*, ov);
+                            out_vec[d..][0..VecLen].* = ov;
+                        }
+                        while (d < c.head_dim) : (d += 1) {
+                            out_vec[d] += probs[k_idx + 0] * v0[d] + probs[k_idx + 1] * v1[d] +
+                                probs[k_idx + 2] * v2[d] + probs[k_idx + 3] * v3[d];
+                        }
+                    }
+                    while (k_idx < max_k) : (k_idx += 1) {
+                        simdAxpy(out_vec, probs[k_idx], c.v[k_idx * d_model + h_off ..][0..c.head_dim]);
                     }
                     continue;
                 }

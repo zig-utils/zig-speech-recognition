@@ -107,6 +107,86 @@ pub const MoonshineModel = struct {
         if (self.dec_norm_w.len > 0) a.free(self.dec_norm_w);
     }
 
+    /// Reusable scratch workspace for zero-allocation Moonshine waveform encoding.
+    pub const EncodeWorkspace = struct {
+        c1: []f32 = &.{},
+        c2: []f32 = &.{},
+        im2col: []f32 = &.{},
+        norm: []f32 = &.{},
+        q: []f32 = &.{},
+        k: []f32 = &.{},
+        v: []f32 = &.{},
+        attn_out: []f32 = &.{},
+        proj: []f32 = &.{},
+        gate: []f32 = &.{},
+        up: []f32 = &.{},
+        q8_scratch: []u8 = &.{},
+
+        pub fn ensureCapacity(
+            self: *EncodeWorkspace,
+            allocator: std.mem.Allocator,
+            t1: usize,
+            t2: usize,
+            t_enc: usize,
+            d: usize,
+            c2_ch: usize,
+            ff_dim: usize,
+        ) !void {
+            const need_c1 = t1 * d;
+            const need_c2 = t2 * c2_ch;
+            const need_i2c = @max(t1 * 127, @max(t2 * d * 7, t_enc * c2_ch * 3));
+            const need_enc = t_enc * d;
+            const need_ff = t_enc * ff_dim;
+            const max_q_k = @max(@max(d, ff_dim), @max(d * 7, c2_ch * 3));
+            const need_q8 = @max(t1 * ((127 + 31) / 32) * 34, @max(t2, t_enc) * ((max_q_k + 31) / 32) * 34);
+            if (self.c1.len >= need_c1 and self.c2.len >= need_c2 and self.im2col.len >= need_i2c and
+                self.norm.len >= need_enc and self.gate.len >= need_ff and self.q8_scratch.len >= need_q8)
+            {
+                return;
+            }
+            self.deinit(allocator);
+            self.c1 = try allocator.alloc(f32, need_c1);
+            errdefer allocator.free(self.c1);
+            self.c2 = try allocator.alloc(f32, need_c2);
+            errdefer allocator.free(self.c2);
+            self.im2col = try allocator.alloc(f32, need_i2c);
+            errdefer allocator.free(self.im2col);
+            self.norm = try allocator.alloc(f32, need_enc);
+            errdefer allocator.free(self.norm);
+            self.q = try allocator.alloc(f32, need_enc);
+            errdefer allocator.free(self.q);
+            self.k = try allocator.alloc(f32, need_enc);
+            errdefer allocator.free(self.k);
+            self.v = try allocator.alloc(f32, need_enc);
+            errdefer allocator.free(self.v);
+            self.attn_out = try allocator.alloc(f32, need_enc);
+            errdefer allocator.free(self.attn_out);
+            self.proj = try allocator.alloc(f32, need_enc);
+            errdefer allocator.free(self.proj);
+            self.gate = try allocator.alloc(f32, need_ff);
+            errdefer allocator.free(self.gate);
+            self.up = try allocator.alloc(f32, need_ff);
+            errdefer allocator.free(self.up);
+            self.q8_scratch = try allocator.alloc(u8, need_q8);
+        }
+
+        pub fn deinit(self: *EncodeWorkspace, allocator: std.mem.Allocator) void {
+            if (self.c1.len > 0) allocator.free(self.c1);
+            if (self.c2.len > 0) allocator.free(self.c2);
+            if (self.im2col.len > 0) allocator.free(self.im2col);
+            if (self.norm.len > 0) allocator.free(self.norm);
+            if (self.q.len > 0) allocator.free(self.q);
+            if (self.k.len > 0) allocator.free(self.k);
+            if (self.v.len > 0) allocator.free(self.v);
+            if (self.attn_out.len > 0) allocator.free(self.attn_out);
+            if (self.proj.len > 0) allocator.free(self.proj);
+            if (self.gate.len > 0) allocator.free(self.gate);
+            if (self.up.len > 0) allocator.free(self.up);
+            if (self.q8_scratch.len > 0) allocator.free(self.q8_scratch);
+            self.* = .{};
+        }
+    };
+
     /// Forward pass of Moonshine's variable-length waveform encoder (returns `[t_enc, d_model]`).
     pub fn encodeAudio(
         self: *const MoonshineModel,
@@ -114,15 +194,44 @@ pub const MoonshineModel = struct {
         pcm_16k: []const f32,
         n_threads: usize,
     ) !struct { data: []f32, t_enc: usize } {
+        var ws: EncodeWorkspace = .{};
+        defer ws.deinit(allocator);
+        return self.encodeAudioWithWorkspace(allocator, &ws, pcm_16k, n_threads);
+    }
+
+    /// 100% transpose-free, zero-scratch-allocation Moonshine waveform encoder!
+    pub fn encodeAudioWithWorkspace(
+        self: *const MoonshineModel,
+        allocator: std.mem.Allocator,
+        ws: *EncodeWorkspace,
+        pcm_16k: []const f32,
+        n_threads: usize,
+    ) !struct { data: []f32, t_enc: usize } {
         const d = self.cfg.d_model;
         const h_dim = d / self.cfg.n_heads;
+        const c2_ch = self.conv2_w.rows;
 
-        // Stage 1: Conv1d(1 -> d, k=127, s=64) + SIMD tanh
         if (pcm_16k.len < 384) return error.AudioTooShort;
         const t1 = (pcm_16k.len - 127) / 64 + 1;
-        const c1 = try allocator.alloc(f32, d * t1);
-        defer allocator.free(c1);
-        try ops.conv1d(allocator, pcm_16k, 1, pcm_16k.len, &self.conv1_w, null, 127, 64, 0, c1, n_threads);
+        if (t1 < 7) return error.AudioTooShort;
+        const t2 = (t1 - 7) / 3 + 1;
+        if (t2 < 3) return error.AudioTooShort;
+        const t_enc = (t2 - 3) / 2 + 1;
+
+        try ws.ensureCapacity(allocator, t1, t2, t_enc, d, c2_ch, self.cfg.ff_dim);
+        const c1 = ws.c1[0 .. t1 * d];
+        const c2 = ws.c2[0 .. t2 * c2_ch];
+        const norm = ws.norm[0 .. t_enc * d];
+        const q = ws.q[0 .. t_enc * d];
+        const k = ws.k[0 .. t_enc * d];
+        const v = ws.v[0 .. t_enc * d];
+        const attn_out = ws.attn_out[0 .. t_enc * d];
+        const proj = ws.proj[0 .. t_enc * d];
+        const gate = ws.gate[0 .. t_enc * self.cfg.ff_dim];
+        const up = ws.up[0 .. t_enc * self.cfg.ff_dim];
+
+        // Stage 1: Conv1d(1 -> d, k=127, s=64) directly into seq-first `[t1, d]` + SIMD tanh!
+        try ops.conv1dSeqFirstScratch(allocator, pcm_16k, 1, pcm_16k.len, &self.conv1_w, null, 127, 64, 0, c1, ws.im2col, ws.q8_scratch, n_threads);
         {
             const V4 = @Vector(4, f32);
             const lo_v: V4 = @splat(-10.0);
@@ -138,40 +247,15 @@ pub const MoonshineModel = struct {
             while (i < c1.len) : (i += 1) c1[i] = std.math.tanh(c1[i]);
         }
 
-        // Stage 2: Conv1d(d -> 2*d or d, k=7, s=3) + multi-threaded GELU
-        const c2_ch = self.conv2_w.rows;
-        const t2 = (t1 - 7) / 3 + 1;
-        const c2 = try allocator.alloc(f32, c2_ch * t2);
-        defer allocator.free(c2);
-        try ops.conv1d(allocator, c1, d, t1, &self.conv2_w, null, 7, 3, 0, c2, n_threads);
+        // Stage 2: Seq-to-Seq Conv1d(d -> c2_ch, k=7, s=3) + multi-threaded GELU (zero transpose!)
+        try ops.conv1dSeqToSeqScratch(allocator, c1, d, t1, &self.conv2_w, null, 7, 3, 0, c2, ws.im2col, ws.q8_scratch, n_threads);
         ops.geluInplaceMT(c2, n_threads);
 
-        // Stage 3: Conv1d directly in sequence-first `[t_enc, d]` layout + multi-threaded GELU (zero transpose!)
-        const t_enc = (t2 - 3) / 2 + 1;
+        // Stage 3: Seq-to-Seq Conv1d(c2_ch -> d, k=3, s=2) + multi-threaded GELU (zero transpose!)
         const x = try allocator.alloc(f32, t_enc * d);
         errdefer allocator.free(x);
-        try ops.conv1dSeqFirst(allocator, c2, c2_ch, t2, &self.conv3_w, null, 3, 2, 0, x, n_threads);
+        try ops.conv1dSeqToSeqScratch(allocator, c2, c2_ch, t2, &self.conv3_w, null, 3, 2, 0, x, ws.im2col, ws.q8_scratch, n_threads);
         ops.geluInplaceMT(x, n_threads);
-
-        const norm = try allocator.alloc(f32, t_enc * d);
-        defer allocator.free(norm);
-        const q = try allocator.alloc(f32, t_enc * d);
-        defer allocator.free(q);
-        const k = try allocator.alloc(f32, t_enc * d);
-        defer allocator.free(k);
-        const v = try allocator.alloc(f32, t_enc * d);
-        defer allocator.free(v);
-        const attn_out = try allocator.alloc(f32, t_enc * d);
-        defer allocator.free(attn_out);
-        const proj = try allocator.alloc(f32, t_enc * d);
-        defer allocator.free(proj);
-        const gate = try allocator.alloc(f32, t_enc * self.cfg.ff_dim);
-        defer allocator.free(gate);
-        const up = try allocator.alloc(f32, t_enc * self.cfg.ff_dim);
-        defer allocator.free(up);
-        const max_q_k = @max(d, self.cfg.ff_dim);
-        const q8_scratch = try allocator.alloc(u8, t_enc * ((max_q_k + 31) / 32) * 34);
-        defer allocator.free(q8_scratch);
 
         for (self.enc_blocks) |*blk| {
             ops.rmsNormMT(x, blk.norm1_w, norm, t_enc, d, 1e-5, n_threads);
@@ -180,11 +264,11 @@ pub const MoonshineModel = struct {
                 .{ .w = &blk.k_w, .bias = null, .y = k },
                 .{ .w = &blk.v_w, .bias = null, .y = v },
             };
-            gemm.linearForwardMultiEx(t_enc, norm, &qkv, q8_scratch, n_threads);
+            gemm.linearForwardMultiEx(t_enc, norm, &qkv, ws.q8_scratch, n_threads);
             ops.applyRoPE(q, t_enc, self.cfg.n_heads, h_dim, self.cfg.rotary_dim, 0, self.cfg.rope_theta);
             ops.applyRoPE(k, t_enc, self.cfg.n_heads, h_dim, self.cfg.rotary_dim, 0, self.cfg.rope_theta);
             ops.flashAttentionMT(q, k, v, attn_out, t_enc, t_enc, self.cfg.n_heads, h_dim, false, 0, null, n_threads);
-            gemm.linearForwardEx(t_enc, &blk.o_w, attn_out, null, proj, 0, blk.o_w.rows, q8_scratch, n_threads);
+            gemm.linearForwardEx(t_enc, &blk.o_w, attn_out, null, proj, 0, blk.o_w.rows, ws.q8_scratch, n_threads);
             ops.addInplace(x, proj);
 
             ops.rmsNormMT(x, blk.norm2_w, norm, t_enc, d, 1e-5, n_threads);
@@ -192,9 +276,9 @@ pub const MoonshineModel = struct {
                 .{ .w = &blk.gate_w, .bias = null, .y = gate },
                 .{ .w = &blk.up_w, .bias = null, .y = up },
             };
-            gemm.linearForwardMultiEx(t_enc, norm, &gu, q8_scratch, n_threads);
+            gemm.linearForwardMultiEx(t_enc, norm, &gu, ws.q8_scratch, n_threads);
             ops.swiglu(gate, up, gate);
-            gemm.linearForwardEx(t_enc, &blk.down_w, gate, null, proj, 0, blk.down_w.rows, q8_scratch, n_threads);
+            gemm.linearForwardEx(t_enc, &blk.down_w, gate, null, proj, 0, blk.down_w.rows, ws.q8_scratch, n_threads);
             ops.addInplace(x, proj);
         }
 
@@ -210,6 +294,17 @@ pub const MoonshineModel = struct {
         cross_kv: *kv.CrossKVCache,
         n_threads: usize,
     ) void {
+        self.precomputeCrossKVWithScratch(enc_hidden, t_enc, cross_kv, null, n_threads);
+    }
+
+    pub fn precomputeCrossKVWithScratch(
+        self: *const MoonshineModel,
+        enc_hidden: []const f32,
+        t_enc: usize,
+        cross_kv: *kv.CrossKVCache,
+        q8_scratch: ?[]u8,
+        n_threads: usize,
+    ) void {
         cross_kv.enc_len = t_enc;
         var targets_buf: [64]gemm.LinearTarget = undefined;
         var n_t: usize = 0;
@@ -219,12 +314,12 @@ pub const MoonshineModel = struct {
                 targets_buf[n_t + 1] = .{ .w = &blk.cross_v_w, .bias = null, .y = cross_kv.layerV(li) };
                 n_t += 2;
             } else {
-                gemm.linearForward(t_enc, &blk.cross_k_w, enc_hidden, null, cross_kv.layerK(li), n_threads);
-                gemm.linearForward(t_enc, &blk.cross_v_w, enc_hidden, null, cross_kv.layerV(li), n_threads);
+                gemm.linearForwardEx(t_enc, &blk.cross_k_w, enc_hidden, null, cross_kv.layerK(li), 0, blk.cross_k_w.rows, q8_scratch, n_threads);
+                gemm.linearForwardEx(t_enc, &blk.cross_v_w, enc_hidden, null, cross_kv.layerV(li), 0, blk.cross_v_w.rows, q8_scratch, n_threads);
             }
         }
         if (n_t > 0) {
-            gemm.linearForwardMulti(t_enc, enc_hidden, targets_buf[0..n_t], n_threads);
+            gemm.linearForwardMultiEx(t_enc, enc_hidden, targets_buf[0..n_t], q8_scratch, n_threads);
         }
     }
 
@@ -358,12 +453,14 @@ pub const MoonshineModel = struct {
         max_tokens: usize,
         n_threads: usize,
     ) ![]u8 {
-        const enc = try self.encodeAudio(allocator, pcm_16k, n_threads);
+        var enc_ws: EncodeWorkspace = .{};
+        defer enc_ws.deinit(allocator);
+        const enc = try self.encodeAudioWithWorkspace(allocator, &enc_ws, pcm_16k, n_threads);
         defer allocator.free(enc.data);
 
         var cross_kv = try kv.CrossKVCache.init(allocator, self.dec_blocks.len, enc.t_enc, self.cfg.d_model);
         defer cross_kv.deinit(allocator);
-        self.precomputeCrossKV(enc.data, enc.t_enc, &cross_kv, n_threads);
+        self.precomputeCrossKVWithScratch(enc.data, enc.t_enc, &cross_kv, enc_ws.q8_scratch, n_threads);
 
         const cap_steps = @max(@as(usize, 8), max_tokens + 2);
         var self_kv = try kv.SelfKVCache.init(allocator, self.dec_blocks.len, cap_steps, self.cfg.d_model);
