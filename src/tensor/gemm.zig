@@ -347,6 +347,7 @@ pub fn linearForwardEx(
     // Pre-quantize all M activation rows into Q8_0 ONCE (parallelized for large encoder M!).
     const use_q8_act = switch (w.qtype) {
         .q8_0, .q4_0, .q4_1, .q5_0, .q5_1 => (k % 32 == 0) and (k <= 8192),
+        .q4_k, .q5_k, .q6_k => (k % 256 == 0) and (k <= 8192),
         else => false,
     };
     const q_row_bytes: usize = if (use_q8_act) (k / 32) * 34 else 0;
@@ -489,6 +490,9 @@ pub fn linearForwardMultiEx(
         if (t.w.cols != k or t.w.qtype == .f32) all_quant_same = false;
         switch (t.w.qtype) {
             .q8_0, .q4_0, .q4_1, .q5_0, .q5_1 => {},
+            .q4_k, .q5_k, .q6_k => {
+                if (k % 256 != 0) use_q8_act = false;
+            },
             else => use_q8_act = false,
         }
     }
