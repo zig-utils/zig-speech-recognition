@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.1.10 - 2026-12-25
+
+- perf(tensor): replace CAS loop with single-instruction fetchAdd and 256-row tile cap for 140x RT throughput (09ef72d)
+- feat(app): add server CORS/DSP/telemetry headers, repetition-penalty CLI, cached model badges, interactive HTML5 export, and C/Bun ABI options (ba66e89)
+- feat(hub): stream model downloads directly to atomic .part file with incremental SHA-256 and cache inspection helper (93eda9b)
+- perf(decode): SIMD argmax + pruned-exp 51k logit sampling, early silence exit, repetition penalty, and multilingual hallucination filter (76d3927)
+- perf(tensor): add guided work-stealing, 4-way SDOT+ADDP microkernels, SIMD Q5 unpack, 4x tiled Flash-Attention, and zero-copy conv2/KV (75d2a91)
+
 ## v0.1.9 - 2026-12-25
 
 - perf(tensor): scale worker count by MAC volume and cap spin-park active workers to eliminate M=1 decoder barrier overhead (6ac5377)
