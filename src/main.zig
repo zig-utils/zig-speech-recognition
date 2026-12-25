@@ -878,10 +878,12 @@ fn actionModelsQuantize(ctx: *cli.BaseCommand.ParseContext) !void {
         .f16
     else if (std.ascii.eqlIgnoreCase(q_name, "q8_0"))
         .q8_0
+    else if (std.ascii.eqlIgnoreCase(q_name, "q5_0"))
+        .q5_0
     else if (std.ascii.eqlIgnoreCase(q_name, "q4_0"))
         .q4_0
     else {
-        ctx.setDiagnostic("unsupported --type (use f32, f16, q8_0, or q4_0)");
+        ctx.setDiagnostic("unsupported --type (use f32, f16, q8_0, q5_0, or q4_0)");
         return error.InvalidArgument;
     };
 
@@ -925,7 +927,12 @@ fn actionBench(ctx: *cli.BaseCommand.ParseContext) !void {
         break :blk buf;
     };
 
+    const beam_size: usize = if (ctx.getOption("beam-size")) |bs| std.fmt.parseInt(usize, bs, 10) catch 1 else 1;
+    const patience: f32 = if (ctx.getOption("patience")) |pt| std.fmt.parseFloat(f32, pt) catch 1.0 else 1.0;
+
     const opts = speech.TranscribeOptions{
+        .beam_size = beam_size,
+        .patience = patience,
         .dynamic_audio_ctx = !ctx.hasOption("no-dynamic-ctx"),
         .word_timestamps = ctx.hasOption("word-timestamps"),
         .use_vad = !ctx.hasOption("no-vad"),
@@ -1144,10 +1151,10 @@ fn buildRootCommand(allocator: std.mem.Allocator) !*cli.BaseCommand {
     models_info.action = actionModelsInfo;
     _ = try models_cmd.addCommand(models_info);
 
-    const models_quant = try cli.BaseCommand.init(allocator, "quantize", "Convert/quantize a model to GGML f32, f16, q8_0, or q4_0");
+    const models_quant = try cli.BaseCommand.init(allocator, "quantize", "Convert/quantize a model to GGML f32, f16, q8_0, q5_0, or q4_0");
     _ = try models_quant.addArgument(cli.Argument.init("input", "Input model path", .string));
     _ = try models_quant.addArgument(cli.Argument.init("output", "Output GGML path", .string));
-    _ = try models_quant.addOption(cli.Option.init("type", "type", "Target quantization: f32, f16, q8_0, q4_0", .string));
+    _ = try models_quant.addOption(cli.Option.init("type", "type", "Target quantization: f32, f16, q8_0, q5_0, q4_0", .string));
     models_quant.action = actionModelsQuantize;
     _ = try models_cmd.addCommand(models_quant);
 
@@ -1161,6 +1168,8 @@ fn buildRootCommand(allocator: std.mem.Allocator) !*cli.BaseCommand {
     _ = try bench_cmd.addOption(cli.Option.init("model", "model", "Whisper model path or preset alias", .string).withShort('m'));
     _ = try bench_cmd.addOption(cli.Option.init("threads", "threads", "Inference worker threads (default 4)", .int).withShort('t'));
     _ = try bench_cmd.addOption(cli.Option.init("iters", "iters", "Timed benchmark iterations after warmup (default 3)", .int));
+    _ = try bench_cmd.addOption(cli.Option.init("beam-size", "beam-size", "Beam search width (default 1 = greedy)", .int));
+    _ = try bench_cmd.addOption(cli.Option.init("patience", "patience", "Beam search patience factor (default 1.0)", .float));
     _ = try bench_cmd.addOption(cli.Option.init("word-timestamps", "word-timestamps", "Include DTW word alignment pass", .bool));
     _ = try bench_cmd.addOption(cli.Option.init("no-vad", "no-vad", "Disable VAD chunking", .bool));
     _ = try bench_cmd.addOption(cli.Option.init("no-dynamic-ctx", "no-dynamic-ctx", "Benchmark full 30s Whisper window", .bool));

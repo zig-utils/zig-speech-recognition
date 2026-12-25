@@ -33,12 +33,18 @@ pub const AppState = struct {
     opts: ServerOptions,
     /// Guard concurrent heavy inference calls to avoid oversubscribing RAM/CPU cores.
     infer_mutex: http.io.Mutex = .{},
+    started_ns: u64 = 0,
     requests_total: std.atomic.Value(u64) = .init(0),
     in_flight: std.atomic.Value(u64) = .init(0),
     transcriptions_ok: std.atomic.Value(u64) = .init(0),
     audio_ms_total: std.atomic.Value(u64) = .init(0),
     processing_ms_total: std.atomic.Value(u64) = .init(0),
 };
+
+fn monotonicNs() u64 {
+    const inst = std.Io.Clock.awake.now(std.Io.Threaded.global_single_threaded.io());
+    return @intCast(@max(0, inst.nanoseconds));
+}
 
 pub const ServerHandle = struct {
     http_server: http.Server,
@@ -59,6 +65,7 @@ pub const ServerHandle = struct {
             .draft_model = draft_model,
             .silero_vad = silero_vad,
             .opts = opts,
+            .started_ns = monotonicNs(),
         };
 
         var srv = http.Server.init(allocator, .{
@@ -177,7 +184,18 @@ fn handleRequest(context: *anyopaque, ctx: *http.Ctx, req: *const http.Request, 
         speech.formats.appendJsonStr(res.gpa, &out, vstr) catch return;
         out.appendSlice(res.gpa, ",\"model\":") catch return;
         speech.formats.appendJsonStr(res.gpa, &out, state.opts.model_name) catch return;
-        out.appendSlice(res.gpa, "}\n") catch return;
+        const uptime_ms: u64 = if (state.started_ns > 0) (monotonicNs() -| state.started_ns) / std.time.ns_per_ms else 0;
+        out.print(
+            res.gpa,
+            ",\"preset\":\"{s}\",\"params\":{d},\"uptime_ms\":{d},\"requests_total\":{d},\"in_flight\":{d}}}\n",
+            .{
+                state.model.modelPresetName(),
+                state.model.paramCount(),
+                uptime_ms,
+                state.requests_total.load(.monotonic),
+                state.in_flight.load(.monotonic),
+            },
+        ) catch return;
         res.writeBody(out.items) catch {};
         return;
     }
