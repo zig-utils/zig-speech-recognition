@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.1.21 - 2026-12-25
+
+- fix(vad,server): explicit V4 result before array coercion in Silero STFT and ASCII containsIgnoreCase helper (2f118c4)
+
 ## v0.1.20 - 2026-12-25
 
 - feat(capi,ts,server): native 12-format CAPI/Bun exporter, raw s16le PCM FFI/HTTP ingest, and preset/lang headers (2639b9d)
