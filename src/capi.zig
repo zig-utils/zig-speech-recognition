@@ -302,6 +302,44 @@ export fn zsr_model_info_v1(model: ?*const ModelHandle, out_json: ?*[*]u8, out_l
     return .ok;
 }
 
+export fn zsr_model_save_v1(
+    model: ?*const ModelHandle,
+    path: ?[*]const u8,
+    path_len: usize,
+    qtype_name: ?[*]const u8,
+    qtype_len: usize,
+) Status {
+    clearLastError();
+    const h = model orelse return .invalid_argument;
+    const p = path orelse return .invalid_argument;
+    if (path_len == 0) return .invalid_argument;
+    const q_str: []const u8 = if (qtype_name != null and qtype_len > 0) qtype_name.?[0..qtype_len] else "q8_0";
+    const qtype: speech.tensor.quant.QuantType = if (std.ascii.eqlIgnoreCase(q_str, "f32"))
+        .f32
+    else if (std.ascii.eqlIgnoreCase(q_str, "f16"))
+        .f16
+    else if (std.ascii.eqlIgnoreCase(q_str, "q8_0"))
+        .q8_0
+    else if (std.ascii.eqlIgnoreCase(q_str, "q5_1"))
+        .q5_1
+    else if (std.ascii.eqlIgnoreCase(q_str, "q5_0"))
+        .q5_0
+    else if (std.ascii.eqlIgnoreCase(q_str, "q4_1"))
+        .q4_1
+    else if (std.ascii.eqlIgnoreCase(q_str, "q4_0"))
+        .q4_0
+    else {
+        setLastError("Unsupported quantization type (expected f32, f16, q8_0, q5_1, q5_0, q4_1, or q4_0)");
+        return .unsupported;
+    };
+
+    const a = capiAllocator();
+    var threaded = std.Io.Threaded.init(a, .{});
+    defer threaded.deinit();
+    speech.model.hub.saveModelToFile(a, threaded.io(), p[0..path_len], &h.model, qtype) catch |err| return mapError(err);
+    return .ok;
+}
+
 export fn zsr_model_free_v1(model: ?*ModelHandle) void {
     const h = model orelse return;
     const a = capiAllocator();
@@ -806,6 +844,32 @@ export fn zsr_stream_push_pcm_f32_v1(
     return .ok;
 }
 
+export fn zsr_stream_push_pcm_s16le_v1(
+    stream: ?*StreamHandle,
+    samples: ?[*]const i16,
+    sample_count: usize,
+    sample_rate: u32,
+    channels: u8,
+    out_update: ?*?*StreamUpdateC,
+) Status {
+    clearLastError();
+    const sh = stream orelse return .invalid_argument;
+    const s = samples orelse return .invalid_argument;
+    const out = out_update orelse return .invalid_argument;
+    if (sample_rate == 0 or channels == 0) return .invalid_argument;
+
+    const a = capiAllocator();
+    const raw_bytes = std.mem.sliceAsBytes(s[0..sample_count]);
+    const mono = speech.audio.ingest.fromRawS16Le(a, raw_bytes, sample_rate, channels, .{}) catch |err| return mapError(err);
+    defer mono.deinit(a);
+
+    const upd = sh.session.pushPcm(mono.samples) catch |err| return mapError(err);
+    defer upd.deinit(a);
+    const owned = wrapStreamUpdate(a, upd) catch |err| return mapError(err);
+    out.* = &owned.c_upd;
+    return .ok;
+}
+
 export fn zsr_stream_flush_v1(stream: ?*StreamHandle, out_update: ?*?*StreamUpdateC) Status {
     clearLastError();
     const sh = stream orelse return .invalid_argument;
@@ -886,4 +950,13 @@ test "C ABI version, synthetic model, transcribe PCM, and stream lifecycle" {
     try std.testing.expectEqual(Status.ok, zsr_stream_push_pcm_f32_v1(stream, &pcm, pcm.len, &upd));
     defer zsr_stream_update_free_v1(upd);
     try std.testing.expect(upd != null);
+
+    var upd_s16: ?*StreamUpdateC = null;
+    try std.testing.expectEqual(Status.ok, zsr_stream_push_pcm_s16le_v1(stream, &pcm_s16, pcm_s16.len, 16000, 1, &upd_s16));
+    defer zsr_stream_update_free_v1(upd_s16);
+    try std.testing.expect(upd_s16 != null);
+    try std.testing.expectEqual(@as(u32, 500), upd_s16.?.audio_cursor_ms);
+
+    // Unsupported quant type check on zsr_model_save_v1
+    try std.testing.expectEqual(Status.unsupported, zsr_model_save_v1(model, "out.gguf", 8, "bad_q", 5));
 }

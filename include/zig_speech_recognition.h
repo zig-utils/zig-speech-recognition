@@ -106,6 +106,8 @@ zsr_status_t zsr_model_load_bytes_v1(const uint8_t *data, size_t data_len, const
 zsr_status_t zsr_model_new_synthetic_v1(zsr_model_t **out_model);
 zsr_status_t zsr_model_attach_lora_file_v1(zsr_model_t *model, const char *path, size_t path_len, uint32_t *out_attached);
 zsr_status_t zsr_model_info_v1(const zsr_model_t *model, char **out_json, size_t *out_len);
+/* Quantize and save model to GGML (.bin/.ggml) or 32-byte-aligned GGUF v3 (.gguf). */
+zsr_status_t zsr_model_save_v1(const zsr_model_t *model, const char *path, size_t path_len, const char *qtype, size_t qtype_len);
 void zsr_model_free_v1(zsr_model_t *model);
 
 /* Offline transcription, format rendering & language detection (any format decoded by zig-audio or raw PCM). */
@@ -129,6 +131,7 @@ zsr_status_t zsr_stream_new_ex_v1(
     zsr_stream_t **out_stream
 );
 zsr_status_t zsr_stream_push_pcm_f32_v1(zsr_stream_t *stream, const float *samples_16k, size_t sample_count, zsr_stream_update_v1 **out_update);
+zsr_status_t zsr_stream_push_pcm_s16le_v1(zsr_stream_t *stream, const int16_t *samples, size_t sample_count, uint32_t sample_rate, uint8_t channels, zsr_stream_update_v1 **out_update);
 zsr_status_t zsr_stream_flush_v1(zsr_stream_t *stream, zsr_stream_update_v1 **out_update);
 void zsr_stream_update_free_v1(zsr_stream_update_v1 *update);
 void zsr_stream_free_v1(zsr_stream_t *stream);

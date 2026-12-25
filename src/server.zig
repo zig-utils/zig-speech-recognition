@@ -290,10 +290,13 @@ fn handleRequest(context: *anyopaque, ctx: *http.Ctx, req: *const http.Request, 
         const q_copy = RawAudioQuery{
             .response_format = if (raw_q.response_format) |rf| later.allocator().dupe(u8, rf) catch null else null,
             .language = if (raw_q.language) |l| later.allocator().dupe(u8, l) catch null else null,
+            .redact = if (raw_q.redact) |rc| later.allocator().dupe(u8, rc) catch null else null,
             .sample_rate = raw_q.sample_rate,
             .channels = raw_q.channels,
             .diarize = raw_q.diarize,
             .word_timestamps = raw_q.word_timestamps,
+            .max_line_width = raw_q.max_line_width,
+            .max_words_per_cue = raw_q.max_words_per_cue,
         };
         job.* = .{
             .state = state,
@@ -326,10 +329,13 @@ const JobKind = enum { transcribe, translate, detect };
 const RawAudioQuery = struct {
     response_format: ?[]const u8 = null,
     language: ?[]const u8 = null,
+    redact: ?[]const u8 = null,
     sample_rate: u32 = 16_000,
     channels: u8 = 1,
     diarize: bool = false,
     word_timestamps: bool = false,
+    max_line_width: usize = 42,
+    max_words_per_cue: usize = 0,
 };
 
 fn extractRawAudioQuery(query: anytype) RawAudioQuery {
@@ -339,10 +345,16 @@ fn extractRawAudioQuery(query: anytype) RawAudioQuery {
             out.response_format = qp.value;
         } else if (std.ascii.eqlIgnoreCase(qp.key, "language")) {
             out.language = qp.value;
+        } else if (std.ascii.eqlIgnoreCase(qp.key, "redact")) {
+            out.redact = qp.value;
         } else if (std.ascii.eqlIgnoreCase(qp.key, "rate") or std.ascii.eqlIgnoreCase(qp.key, "sample_rate")) {
             out.sample_rate = std.fmt.parseInt(u32, qp.value, 10) catch 16_000;
         } else if (std.ascii.eqlIgnoreCase(qp.key, "channels")) {
             out.channels = std.fmt.parseInt(u8, qp.value, 10) catch 1;
+        } else if (std.ascii.eqlIgnoreCase(qp.key, "max_line_width")) {
+            out.max_line_width = std.fmt.parseInt(usize, qp.value, 10) catch 42;
+        } else if (std.ascii.eqlIgnoreCase(qp.key, "max_words_per_cue")) {
+            out.max_words_per_cue = std.fmt.parseInt(usize, qp.value, 10) catch 0;
         } else if (std.ascii.eqlIgnoreCase(qp.key, "diarize")) {
             out.diarize = std.ascii.eqlIgnoreCase(qp.value, "true") or std.mem.eql(u8, qp.value, "1");
         } else if (std.ascii.eqlIgnoreCase(qp.key, "word_timestamps")) {
@@ -503,12 +515,19 @@ fn executeTranscription(
             };
         defer mono.deinit(a);
 
+        const raw_redact = if (raw_q.redact) |rc|
+            speech.decode.redact.RedactCategory.parseList(a, rc) catch a.alloc(speech.decode.redact.RedactCategory, 0) catch unreachable
+        else
+            a.alloc(speech.decode.redact.RedactCategory, 0) catch unreachable;
+        defer a.free(raw_redact);
+
         state.infer_mutex.lock();
         const transcript = speech.decode.Transcriber.transcribePcm16k(a, state.model, mono.samples, .{
             .task = task,
             .language = raw_q.language,
-            .word_timestamps = raw_q.word_timestamps or out_fmt == .ass,
+            .word_timestamps = raw_q.word_timestamps or out_fmt == .ass or raw_q.max_words_per_cue > 0,
             .diarize = raw_q.diarize,
+            .redact = raw_redact,
             .silero_vad = state.silero_vad,
             .draft_model = state.draft_model,
             .n_threads = state.opts.inference_threads,
@@ -526,7 +545,10 @@ fn executeTranscription(
         _ = state.audio_ms_total.fetchAdd(transcript.duration_ms, .monotonic);
         _ = state.processing_ms_total.fetchAdd(transcript.processing_ms, .monotonic);
 
-        const rendered = speech.formats.renderWithOptions(a, transcript, out_fmt, .{}) catch {
+        const rendered = speech.formats.renderWithOptions(a, transcript, out_fmt, .{
+            .max_line_width = raw_q.max_line_width,
+            .max_words_per_cue = raw_q.max_words_per_cue,
+        }) catch {
             writeJsonError(res, 500, "Failed to serialize transcript");
             return false;
         };

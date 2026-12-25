@@ -35,6 +35,8 @@ describe('zig-speech-recognition Bun FFI', () => {
     using stream = model.createStream(500)
     const u1 = stream.pushPcm(pcm)
     expect(u1.audioCursorMs).toBe(250)
+    const u1b = stream.pushPcmS16(pcmS16, 16000, 1)
+    expect(u1b.audioCursorMs).toBe(500)
     const u2 = stream.flush()
     expect(typeof u2.confirmedText).toBe('string')
   })

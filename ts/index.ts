@@ -51,6 +51,7 @@ const symbols = {
   zsr_model_new_synthetic_v1: { args: [FFIType.ptr], returns: FFIType.i32 },
   zsr_model_attach_lora_file_v1: { args: [FFIType.ptr, FFIType.ptr, FFIType.u64, FFIType.ptr], returns: FFIType.i32 },
   zsr_model_info_v1: { args: [FFIType.ptr, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
+  zsr_model_save_v1: { args: [FFIType.ptr, FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.u64], returns: FFIType.i32 },
   zsr_model_free_v1: { args: [FFIType.ptr], returns: FFIType.void },
   zsr_transcribe_file_v1: { args: [FFIType.ptr, FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
   zsr_transcribe_bytes_v1: { args: [FFIType.ptr, FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
@@ -62,6 +63,7 @@ const symbols = {
   zsr_stream_new_v1: { args: [FFIType.ptr, FFIType.u32, FFIType.ptr], returns: FFIType.i32 },
   zsr_stream_new_ex_v1: { args: [FFIType.ptr, FFIType.u32, FFIType.u32, FFIType.u32, FFIType.u32, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
   zsr_stream_push_pcm_f32_v1: { args: [FFIType.ptr, FFIType.ptr, FFIType.u64, FFIType.ptr], returns: FFIType.i32 },
+  zsr_stream_push_pcm_s16le_v1: { args: [FFIType.ptr, FFIType.ptr, FFIType.u64, FFIType.u32, FFIType.u8, FFIType.ptr], returns: FFIType.i32 },
   zsr_stream_flush_v1: { args: [FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
   zsr_stream_update_free_v1: { args: [FFIType.ptr], returns: FFIType.void },
   zsr_stream_free_v1: { args: [FFIType.ptr], returns: FFIType.void },
@@ -142,6 +144,8 @@ export interface ModelInfo {
   n_text_head: number
   n_text_layer: number
 }
+
+export type QuantType = 'f32' | 'f16' | 'q8_0' | 'q5_1' | 'q5_0' | 'q4_1' | 'q4_0'
 
 export type OutputFormat = 'txt' | 'json' | 'verbose_json' | 'jsonl' | 'md' | 'html' | 'srt' | 'vtt' | 'tsv' | 'csv' | 'lrc' | 'ass'
 
@@ -394,6 +398,13 @@ export class SpeechModel {
     return JSON.parse(takeOwnedString(outPtr, outLen)) as ModelInfo
   }
 
+  /** Quantize and save this model to GGML (`.bin`/`.ggml`) or 32-byte-aligned GGUF v3 (`.gguf`). */
+  save(path: string, qtype: QuantType = 'q8_0'): void {
+    const pBytes = encoder.encode(path)
+    const qBytes = encoder.encode(qtype)
+    checkStatus(lib.symbols.zsr_model_save_v1(Number(this.rawHandle) as any, ptr(pBytes), pBytes.byteLength, ptr(qBytes), qBytes.byteLength))
+  }
+
   /** Transcribe any audio file on disk (WAV, FLAC, MP3, OGG, Opus, M4A, AAC, WebM, AIFF). */
   transcribeFile(path: string, opts?: TranscribeOptions): Transcript {
     const pBytes = encoder.encode(path)
@@ -487,6 +498,14 @@ export class StreamSession {
     if (this.handle === 0n) throw new Error('StreamSession has already been freed')
     const out = new BigUint64Array(1)
     checkStatus(lib.symbols.zsr_stream_push_pcm_f32_v1(Number(this.handle) as any, ptr(samples16k), samples16k.length, ptr(out)))
+    return readStreamUpdate(out[0]!)
+  }
+
+  /** Push raw 16-bit signed little-endian PCM (`Int16Array`) at any sample rate/channel count via SIMD ingest. */
+  pushPcmS16(samples: Int16Array, sampleRate = 16000, channels = 1): StreamUpdate {
+    if (this.handle === 0n) throw new Error('StreamSession has already been freed')
+    const out = new BigUint64Array(1)
+    checkStatus(lib.symbols.zsr_stream_push_pcm_s16le_v1(Number(this.handle) as any, ptr(samples), samples.length, sampleRate, channels, ptr(out)))
     return readStreamUpdate(out[0]!)
   }
 
