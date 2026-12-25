@@ -21,26 +21,42 @@ pub const HotwordTrie = struct {
             seqs.deinit(allocator);
         }
 
+        const addUnique = struct {
+            fn push(a: std.mem.Allocator, list: *std.ArrayList([]u32), tok: *const tok_mod.Tokenizer, s: []const u8) !void {
+                const enc = try tok.encode(a, s);
+                if (enc.len == 0) {
+                    a.free(enc);
+                    return;
+                }
+                for (list.items) |existing| {
+                    if (std.mem.eql(u32, existing, enc)) {
+                        a.free(enc);
+                        return;
+                    }
+                }
+                try list.append(a, enc);
+            }
+        }.push;
+
         for (phrases) |raw_phrase| {
             const phrase = std.mem.trim(u8, raw_phrase, " \t\r\n");
             if (phrase.len == 0) continue;
 
-            // Variant 1: bare phrase
-            const bare = try tokenizer.encode(allocator, phrase);
-            if (bare.len > 0) {
-                try seqs.append(allocator, bare);
-            } else {
-                allocator.free(bare);
-            }
-
-            // Variant 2: space-prefixed phrase (most mid-sentence Whisper tokens start with " ")
+            // Variant 1 & 2: exact bare + leading-space phrase
+            try addUnique(allocator, &seqs, tokenizer, phrase);
             const spaced_str = try std.fmt.allocPrint(allocator, " {s}", .{phrase});
             defer allocator.free(spaced_str);
-            const spaced = try tokenizer.encode(allocator, spaced_str);
-            if (spaced.len > 0) {
-                try seqs.append(allocator, spaced);
-            } else {
-                allocator.free(spaced);
+            try addUnique(allocator, &seqs, tokenizer, spaced_str);
+
+            // Variant 3 & 4: lowercase bare + leading-space phrase (improves mid-sentence recall!)
+            const lower_str = try allocator.alloc(u8, phrase.len);
+            defer allocator.free(lower_str);
+            for (phrase, 0..) |c, i| lower_str[i] = std.ascii.toLower(c);
+            if (!std.mem.eql(u8, lower_str, phrase)) {
+                try addUnique(allocator, &seqs, tokenizer, lower_str);
+                const lower_spaced = try std.fmt.allocPrint(allocator, " {s}", .{lower_str});
+                defer allocator.free(lower_spaced);
+                try addUnique(allocator, &seqs, tokenizer, lower_spaced);
             }
         }
 

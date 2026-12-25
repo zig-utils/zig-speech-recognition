@@ -107,11 +107,16 @@ pub fn transcribePcm16k(
     const t0_ns = monotonicNs();
     const duration_ms: u32 = @intCast((pcm_16k.len * 1000) / 16_000);
 
-    // 1. Optional hotword prefix trie
+    // 1. Optional hotword prefix trie & precompiled PII redactor (compiled ONCE per recording!)
     var hw_trie: ?hotwords_mod.HotwordTrie = null;
     defer if (hw_trie) |*t| t.deinit(allocator);
     if (opts.hotwords.len > 0) {
         hw_trie = try hotwords_mod.HotwordTrie.init(allocator, &model.tokenizer, opts.hotwords, opts.hotword_boost);
+    }
+    var redactor: ?redact_mod.Redactor = null;
+    defer if (redactor) |*r| r.deinit();
+    if (opts.redact.len > 0) {
+        redactor = try redact_mod.Redactor.init(allocator, opts.redact);
     }
 
     // 2. VAD pause-aware segmentation (or fixed 30s chunking if --no-vad)
@@ -298,8 +303,8 @@ pub fn transcribePcm16k(
                 continue;
             }
 
-            const seg_text = if (opts.redact.len > 0)
-                try redact_mod.redactText(allocator, sub_trim, opts.redact)
+            const seg_text = if (redactor) |*r|
+                try r.redact(allocator, sub_trim)
             else
                 try allocator.dupe(u8, sub_trim);
             errdefer allocator.free(seg_text);
