@@ -58,6 +58,7 @@ const symbols = {
   zsr_detect_language_bytes_v1: { args: [FFIType.ptr, FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
   zsr_result_free_v1: { args: [FFIType.ptr], returns: FFIType.void },
   zsr_stream_new_v1: { args: [FFIType.ptr, FFIType.u32, FFIType.ptr], returns: FFIType.i32 },
+  zsr_stream_new_ex_v1: { args: [FFIType.ptr, FFIType.u32, FFIType.u32, FFIType.u32, FFIType.u32, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
   zsr_stream_push_pcm_f32_v1: { args: [FFIType.ptr, FFIType.ptr, FFIType.u64, FFIType.ptr], returns: FFIType.i32 },
   zsr_stream_flush_v1: { args: [FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
   zsr_stream_update_free_v1: { args: [FFIType.ptr], returns: FFIType.void },
@@ -144,7 +145,10 @@ export interface TranscribeOptions {
   task?: 'transcribe' | 'translate'
   beamSize?: number
   bestOf?: number
+  patience?: number
   useVad?: boolean
+  vadMinSilenceMs?: number
+  vadSpeechPadMs?: number
   dynamicAudioCtx?: boolean
   wordTimestamps?: boolean
   withoutTimestamps?: boolean
@@ -160,8 +164,17 @@ export interface TranscribeOptions {
   language?: string
   prompt?: string
   hotwords?: string[]
+  hotwordBoost?: number
   redact?: string[]
   draftModel?: SpeechModel
+}
+
+export interface StreamOptions {
+  stepMs?: number
+  agreementN?: number
+  silenceCommitMs?: number
+  threads?: number
+  language?: string
 }
 
 export interface WordTiming {
@@ -259,6 +272,10 @@ function packOptions(opts?: TranscribeOptions): { buf: Uint8Array, refs: Uint8Ar
   buf[76] = (opts?.highpass ?? false) ? 1 : 0
   buf[77] = (opts?.normalize ?? false) ? 1 : 0
   buf[78] = (opts?.conditionOnPreviousText ?? true) ? 0 : 1
+  view.setFloat32(80, opts?.patience ?? 0.0, true)
+  view.setFloat32(84, opts?.hotwordBoost ?? 0.0, true)
+  view.setUint32(88, opts?.vadMinSilenceMs ?? 0, true)
+  view.setUint32(92, opts?.vadSpeechPadMs ?? 0, true)
   return { buf, refs }
 }
 
@@ -386,10 +403,27 @@ export class SpeechModel {
     return { language: takeOwnedString(outPtr, outLen), probability: outProb[0]! }
   }
 
-  /** Create a real-time LocalAgreement-2 streaming session backed by this model. */
-  createStream(stepMs = 1000): StreamSession {
+  /** Create a real-time LocalAgreement-N streaming session backed by this model. */
+  createStream(stepMsOrOpts: number | StreamOptions = 1000): StreamSession {
     const out = new BigUint64Array(1)
-    checkStatus(lib.symbols.zsr_stream_new_v1(Number(this.rawHandle) as any, stepMs, ptr(out)))
+    if (typeof stepMsOrOpts === 'number') {
+      checkStatus(lib.symbols.zsr_stream_new_v1(Number(this.rawHandle) as any, stepMsOrOpts, ptr(out)))
+    }
+    else {
+      const langBytes = stepMsOrOpts.language ? encoder.encode(`${stepMsOrOpts.language}\0`) : null
+      checkStatus(
+        lib.symbols.zsr_stream_new_ex_v1(
+          Number(this.rawHandle) as any,
+          stepMsOrOpts.stepMs ?? 1000,
+          stepMsOrOpts.agreementN ?? 2,
+          stepMsOrOpts.silenceCommitMs ?? 1200,
+          stepMsOrOpts.threads ?? 4,
+          langBytes ? ptr(langBytes) : 0,
+          ptr(out),
+        ),
+      )
+      void langBytes
+    }
     return new StreamSession(out[0]!)
   }
 

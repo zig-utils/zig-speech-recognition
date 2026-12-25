@@ -36,7 +36,7 @@ typedef struct zsr_transcribe_options_v1 {
     const char *language;         /* NULL for auto-detect, or ISO code ("en", "es", ...) */
     const char *prompt;           /* Optional initial prompt */
     const char *hotwords;         /* Comma-separated hotwords to boost */
-    const char *redact;           /* Comma-separated PII categories: email,phone,ssn,card,ip */
+    const char *redact;           /* Comma-separated PII categories: email,phone,ssn,card,ip,url,dob or all */
     const zsr_model_t *draft_model; /* Optional draft model for lossless speculative decoding */
     uint32_t speakers;            /* Optional fixed speaker count (0 = auto; >0 implies diarize) */
     uint32_t best_of;             /* Candidate samples when temperature > 0 (0 or 1 = single) */
@@ -45,7 +45,10 @@ typedef struct zsr_transcribe_options_v1 {
     uint8_t normalize;            /* 1 = normalize quiet audio loudness to -20 dBFS RMS */
     uint8_t no_condition_on_prev; /* 1 = disable previous-chunk prompt conditioning */
     uint8_t _pad0;
-    uint64_t _reserved[2];
+    float patience;               /* Beam search patience factor (0 or 1.0 = default) */
+    float hotword_boost;          /* Logit boost for hotword continuations (0 = default 2.5) */
+    uint32_t vad_min_silence_ms;  /* VAD turn-split silence duration in ms (0 = default 400) */
+    uint32_t vad_speech_pad_ms;   /* VAD padding around speech spans in ms (0 = default 200) */
 } zsr_transcribe_options_v1;
 
 typedef struct zsr_word_v1 {
@@ -112,8 +115,17 @@ zsr_status_t zsr_transcribe_pcm_f32_v1(const zsr_model_t *model, const float *sa
 zsr_status_t zsr_detect_language_bytes_v1(const zsr_model_t *model, const uint8_t *data, size_t data_len, char **out_lang, size_t *out_lang_len, float *out_prob);
 void zsr_result_free_v1(zsr_result_v1 *result);
 
-/* Real-time LocalAgreement-2 streaming sessions (16 kHz mono float32 PCM chunks). */
+/* Real-time LocalAgreement-N streaming sessions (16 kHz mono float32 PCM chunks). */
 zsr_status_t zsr_stream_new_v1(const zsr_model_t *model, uint32_t step_ms, zsr_stream_t **out_stream);
+zsr_status_t zsr_stream_new_ex_v1(
+    const zsr_model_t *model,
+    uint32_t step_ms,
+    uint32_t agreement_n,
+    uint32_t silence_commit_ms,
+    uint32_t threads,
+    const char *language,
+    zsr_stream_t **out_stream
+);
 zsr_status_t zsr_stream_push_pcm_f32_v1(zsr_stream_t *stream, const float *samples_16k, size_t sample_count, zsr_stream_update_v1 **out_update);
 zsr_status_t zsr_stream_flush_v1(zsr_stream_t *stream, zsr_stream_update_v1 **out_update);
 void zsr_stream_update_free_v1(zsr_stream_update_v1 *update);

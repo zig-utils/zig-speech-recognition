@@ -38,7 +38,10 @@ pub const TranscribeOptionsC = extern struct {
     normalize: u8 = 0,
     no_condition_on_prev: u8 = 0,
     _pad0: u8 = 0,
-    _reserved: [2]u64 = @splat(0),
+    patience: f32 = 0.0,
+    hotword_boost: f32 = 0.0,
+    vad_min_silence_ms: u32 = 0,
+    vad_speech_pad_ms: u32 = 0,
 };
 
 comptime {
@@ -317,6 +320,10 @@ fn parseCOpts(
     out.task = if (c.task == 1) .translate else .transcribe;
     out.beam_size = if (c.beam_size == 0) 1 else c.beam_size;
     out.best_of = if (c.best_of == 0) 1 else c.best_of;
+    out.patience = if (c.patience > 0.0) c.patience else 1.0;
+    out.hotword_boost = if (c.hotword_boost > 0.0) c.hotword_boost else 2.5;
+    if (c.vad_min_silence_ms > 0) out.vad.min_silence_ms = c.vad_min_silence_ms;
+    if (c.vad_speech_pad_ms > 0) out.vad.speech_pad_ms = c.vad_speech_pad_ms;
     out.use_vad = c.use_vad != 0;
     out.dynamic_audio_ctx = c.dynamic_audio_ctx != 0;
     out.word_timestamps = c.word_timestamps != 0;
@@ -567,11 +574,17 @@ export fn zsr_detect_language_bytes_v1(
     const mono = speech.audio.ingest.loadMono16kFromBytes(a, d[0..data_len], .{}) catch |err| return mapError(err);
     defer mono.deinit(a);
 
-    const mel = speech.audio.mel.computeLogMel(a, mono.samples, h.model.hparams.n_mels, h.model.mel_filters, true) catch |err| return mapError(err);
+    const hp = h.model.hparams;
+    const det_samples = @min(mono.samples.len, 30 * 16_000);
+    const enc_ctx: usize = if (det_samples < 26 * 16_000)
+        @min(@as(usize, hp.n_audio_ctx), @max(@as(usize, 150), (det_samples / 320) + 100))
+    else
+        hp.n_audio_ctx;
+    const mel = speech.audio.mel.computeLogMelEx(a, mono.samples[0..det_samples], hp.n_mels, h.model.mel_filters, enc_ctx * 2, 4) catch |err| return mapError(err);
     defer mel.deinit(a);
-    const enc = speech.model.Engine.encodeMel(a, &h.model, mel.data, mel.n_frames, h.model.hparams.n_audio_ctx, 4) catch |err| return mapError(err);
+    const enc = speech.model.Engine.encodeMel(a, &h.model, mel.data, mel.n_frames, enc_ctx, 4) catch |err| return mapError(err);
     defer enc.deinit(a);
-    var cross_kv = speech.tensor.kv_cache.CrossKVCache.init(a, h.model.hparams.n_text_layer, enc.enc_len, h.model.hparams.n_text_state) catch |err| return mapError(err);
+    var cross_kv = speech.tensor.kv_cache.CrossKVCache.init(a, hp.n_text_layer, enc.enc_len, hp.n_text_state) catch |err| return mapError(err);
     defer cross_kv.deinit(a);
     speech.model.Engine.precomputeCrossKV(&h.model, &enc, &cross_kv, 4);
 
@@ -605,14 +618,41 @@ export fn zsr_result_free_v1(result: ?*ResultC) void {
 }
 
 export fn zsr_stream_new_v1(model: ?*const ModelHandle, step_ms: u32, out_stream: ?*?*StreamHandle) Status {
+    return zsr_stream_new_ex_v1(model, step_ms, 2, 1200, 4, null, out_stream);
+}
+
+export fn zsr_stream_new_ex_v1(
+    model: ?*const ModelHandle,
+    step_ms: u32,
+    agreement_n: u32,
+    silence_commit_ms: u32,
+    threads: u32,
+    language: ?[*:0]const u8,
+    out_stream: ?*?*StreamHandle,
+) Status {
     clearLastError();
     const h = model orelse return .invalid_argument;
     const out = out_stream orelse return .invalid_argument;
     const a = capiAllocator();
     const sh = a.create(StreamHandle) catch return .out_of_memory;
+    const lang_opt: ?[]const u8 = if (language) |l| blk: {
+        const s = std.mem.span(l);
+        break :blk if (s.len > 0) a.dupe(u8, s) catch {
+            a.destroy(sh);
+            return .out_of_memory;
+        } else null;
+    } else null;
     sh.* = .{
         .session = speech.StreamSession.init(a, &h.model, .{
             .step_ms = if (step_ms == 0) 1000 else step_ms,
+            .agreement_n = if (agreement_n < 2) 2 else @min(@as(usize, agreement_n), 8),
+            .silence_commit_ms = silence_commit_ms,
+            .decode = .{
+                .language = lang_opt,
+                .without_timestamps = true,
+                .temperature_fallback = false,
+                .n_threads = if (threads == 0) 4 else threads,
+            },
         }),
     };
     out.* = sh;
@@ -682,6 +722,7 @@ export fn zsr_stream_update_free_v1(update: ?*StreamUpdateC) void {
 export fn zsr_stream_free_v1(stream: ?*StreamHandle) void {
     const sh = stream orelse return;
     const a = capiAllocator();
+    if (sh.session.opts.decode.language) |lang| a.free(lang);
     sh.session.deinit();
     a.destroy(sh);
 }
