@@ -246,7 +246,8 @@ fn sgemmTT(m: usize, n: usize, k: usize, alpha: f32, a: []const f32, lda: usize,
 }
 
 /// Linear projection: `Y[m, n] = X[m, k] @ W[n, k]^T + bias[n] (+ LoRA residual if attached)`.
-/// Automatically dispatches across Metal GPU → Apple Accelerate AMX → multi-threaded SIMD/Quant kernels!
+/// Automatically dispatches across Metal GPU → Apple Accelerate AMX (including tiled quantized/F16!)
+/// → multi-threaded 4×4 cache-tiled SIMD/Quant kernels!
 pub fn linearForward(
     m: usize,
     w: *const WeightMatrix,
@@ -269,19 +270,54 @@ pub fn linearForward(
     if (w.qtype == .f32) {
         const wf = w.asF32().?;
         sgemm(false, true, m, n, k, 1.0, x, k, wf, k, 0.0, y, n);
-        if (bias) |b| {
-            for (0..m) |i| {
-                const yrow = y[i * n .. (i + 1) * n];
-                for (0..n) |j| yrow[j] += b[j];
-            }
-        }
+        addBiasSimd(m, n, bias, y);
         applyLoraResidual(m, w, x, y);
         return;
     }
 
-    // Tier 1: Quantized/F16/BF16 fused 4-row SIMD linear projection via persistent worker pool!
-    // Pre-quantize all M activation rows into Q8_0 ONCE (instead of once per worker chunk).
-    const use_q8_act = (w.qtype == .q8_0 or w.qtype == .q4_0) and (k % 32 == 0) and (k <= 8192);
+    // Tier 2b: Apple Accelerate AMX tiled dequant-SGEMM for large-M encoder/prefill projections!
+    // Dequantizes 256 weight rows at a time in parallel into L2 scratch and fires Apple AMX (~2 TFLOPS).
+    if (comptime build_options.use_accelerate and builtin.os.tag == .macos) {
+        if (m >= 32 and m * n * k >= 262_144) {
+            const tile_n: usize = @min(n, 256);
+            if (std.heap.smp_allocator.alloc(f32, tile_n * k)) |w_tile| {
+                defer std.heap.smp_allocator.free(w_tile);
+                var j0: usize = 0;
+                while (j0 < n) : (j0 += tile_n) {
+                    const rows = @min(tile_n, n - j0);
+                    for (0..rows) |r| {
+                        quant.dequantizeRow(w.qtype, w.rowSlice(j0 + r), w_tile[r * k .. (r + 1) * k]);
+                    }
+                    cblas_sgemm(
+                        CblasRowMajor,
+                        CblasNoTrans,
+                        CblasTrans,
+                        @intCast(m),
+                        @intCast(rows),
+                        @intCast(k),
+                        1.0,
+                        x.ptr,
+                        @intCast(k),
+                        w_tile.ptr,
+                        @intCast(k),
+                        0.0,
+                        y.ptr + j0,
+                        @intCast(n),
+                    );
+                }
+                addBiasSimd(m, n, bias, y);
+                applyLoraResidual(m, w, x, y);
+                return;
+            } else |_| {}
+        }
+    }
+
+    // Tier 1: Quantized/F16/BF16 fused 4x4 weight-reusing SIMD linear projection via persistent worker pool!
+    // Pre-quantize all M activation rows into Q8_0 ONCE (used by Q8_0, Q4_0, Q4_1, Q5_0, Q5_1).
+    const use_q8_act = switch (w.qtype) {
+        .q8_0, .q4_0, .q4_1, .q5_0, .q5_1 => (k % 32 == 0) and (k <= 8192),
+        else => false,
+    };
     const q_row_bytes: usize = if (use_q8_act) (k / 32) * 34 else 0;
     const total_q_bytes = m * q_row_bytes;
 
@@ -308,9 +344,10 @@ pub fn linearForward(
     if (workers <= 1 or work_items * k < 32_768) {
         linearQuantSlice(0, n, m, w, x, x_q8_all, q_row_bytes, bias, y);
     } else {
-        // Tile N in blocks of 16 rows (aligned to 4-row SIMD microkernel) across persistent worker pool!
+        // Tile N in blocks of 16 rows (aligned to 4x4 SIMD microkernel) with low-contention chunking!
         const tile_rows: usize = 16;
         const n_tiles = (n + tile_rows - 1) / tile_rows;
+        const steal_chunk = @max(@as(usize, 1), n_tiles / (workers * 8));
         const Ctx = struct {
             m: usize,
             w: *const WeightMatrix,
@@ -329,7 +366,7 @@ pub fn linearForward(
             .bias = bias,
             .y = y,
         };
-        thread_pool.parallelFor(n_tiles, 1, workers, @ptrCast(&ctx), struct {
+        thread_pool.parallelFor(n_tiles, steal_chunk, workers, @ptrCast(&ctx), struct {
             fn run(raw: *anyopaque, tile_idx: usize) void {
                 const c: *const Ctx = @ptrCast(@alignCast(raw));
                 const start = tile_idx * tile_rows;
@@ -340,6 +377,20 @@ pub fn linearForward(
     }
 
     applyLoraResidual(m, w, x, y);
+}
+
+fn addBiasSimd(m: usize, n: usize, bias: ?[]const f32, y: []f32) void {
+    const b = bias orelse return;
+    for (0..m) |i| {
+        const yrow = y[i * n .. (i + 1) * n];
+        var j: usize = 0;
+        while (j + VecLen <= n) : (j += VecLen) {
+            const yv: Vec = yrow[j..][0..VecLen].*;
+            const bv: Vec = b[j..][0..VecLen].*;
+            yrow[j..][0..VecLen].* = yv + bv;
+        }
+        while (j < n) : (j += 1) yrow[j] += b[j];
+    }
 }
 
 fn linearQuantSlice(
@@ -356,37 +407,56 @@ fn linearQuantSlice(
     const n = w.rows;
     const k = w.cols;
 
-    for (0..m) |i| {
-        const xrow = x[i * k .. (i + 1) * k];
-        const yrow = y[i * n .. (i + 1) * n];
-        const x_q8: ?[]const u8 = if (x_q8_all) |qa| qa[i * q_row_bytes .. (i + 1) * q_row_bytes] else null;
+    // Outer loop over 4 weight rows so W[j..j+4] stays hot in L1 across all M activation rows!
+    var j = n_start;
+    while (j + 4 <= n_end) : (j += 4) {
+        const w0 = w.rowSlice(j + 0);
+        const w1 = w.rowSlice(j + 1);
+        const w2 = w.rowSlice(j + 2);
+        const w3 = w.rowSlice(j + 3);
+        const b0: f32 = if (bias) |b| b[j + 0] else 0.0;
+        const b1: f32 = if (bias) |b| b[j + 1] else 0.0;
+        const b2: f32 = if (bias) |b| b[j + 2] else 0.0;
+        const b3: f32 = if (bias) |b| b[j + 3] else 0.0;
 
-        var j = n_start;
-        while (j + 4 <= n_end) : (j += 4) {
-            const dots = quant.vecDot4(
-                w.qtype,
-                w.rowSlice(j + 0),
-                w.rowSlice(j + 1),
-                w.rowSlice(j + 2),
-                w.rowSlice(j + 3),
-                xrow,
-                x_q8,
-            );
-            if (bias) |b| {
-                yrow[j + 0] = dots[0] + b[j + 0];
-                yrow[j + 1] = dots[1] + b[j + 1];
-                yrow[j + 2] = dots[2] + b[j + 2];
-                yrow[j + 3] = dots[3] + b[j + 3];
-            } else {
-                yrow[j + 0] = dots[0];
-                yrow[j + 1] = dots[1];
-                yrow[j + 2] = dots[2];
-                yrow[j + 3] = dots[3];
+        var i: usize = 0;
+        while (i + 4 <= m) : (i += 4) {
+            const x0 = x[(i + 0) * k .. (i + 1) * k];
+            const x1 = x[(i + 1) * k .. (i + 2) * k];
+            const x2 = x[(i + 2) * k .. (i + 3) * k];
+            const x3 = x[(i + 3) * k .. (i + 4) * k];
+            const xq0: ?[]const u8 = if (x_q8_all) |qa| qa[(i + 0) * q_row_bytes .. (i + 1) * q_row_bytes] else null;
+            const xq1: ?[]const u8 = if (x_q8_all) |qa| qa[(i + 1) * q_row_bytes .. (i + 2) * q_row_bytes] else null;
+            const xq2: ?[]const u8 = if (x_q8_all) |qa| qa[(i + 2) * q_row_bytes .. (i + 3) * q_row_bytes] else null;
+            const xq3: ?[]const u8 = if (x_q8_all) |qa| qa[(i + 3) * q_row_bytes .. (i + 4) * q_row_bytes] else null;
+
+            const block = quant.matMul4x4(w.qtype, w0, w1, w2, w3, x0, x1, x2, x3, xq0, xq1, xq2, xq3);
+            inline for (0..4) |mi| {
+                const yrow = y[(i + mi) * n .. (i + mi + 1) * n];
+                yrow[j + 0] = block[mi][0] + b0;
+                yrow[j + 1] = block[mi][1] + b1;
+                yrow[j + 2] = block[mi][2] + b2;
+                yrow[j + 3] = block[mi][3] + b3;
             }
         }
-        while (j < n_end) : (j += 1) {
-            const dot = quant.vecDot(w.qtype, w.rowSlice(j), xrow, x_q8);
-            yrow[j] = dot + (if (bias) |b| b[j] else 0.0);
+        while (i < m) : (i += 1) {
+            const xrow = x[i * k .. (i + 1) * k];
+            const yrow = y[i * n .. (i + 1) * n];
+            const x_q8: ?[]const u8 = if (x_q8_all) |qa| qa[i * q_row_bytes .. (i + 1) * q_row_bytes] else null;
+            const dots = quant.vecDot4(w.qtype, w0, w1, w2, w3, xrow, x_q8);
+            yrow[j + 0] = dots[0] + b0;
+            yrow[j + 1] = dots[1] + b1;
+            yrow[j + 2] = dots[2] + b2;
+            yrow[j + 3] = dots[3] + b3;
+        }
+    }
+    while (j < n_end) : (j += 1) {
+        const wrow = w.rowSlice(j);
+        const bj: f32 = if (bias) |b| b[j] else 0.0;
+        for (0..m) |i| {
+            const xrow = x[i * k .. (i + 1) * k];
+            const x_q8: ?[]const u8 = if (x_q8_all) |qa| qa[i * q_row_bytes .. (i + 1) * q_row_bytes] else null;
+            y[i * n + j] = quant.vecDot(w.qtype, wrow, xrow, x_q8) + bj;
         }
     }
 }
@@ -401,11 +471,16 @@ fn applyLoraResidual(m: usize, w: *const WeightMatrix, x: []const f32, y: []f32)
     for (0..m) |i| {
         const xrow = x[i * k .. (i + 1) * k];
         const yrow = y[i * n .. (i + 1) * n];
-        // h = x @ A^T  (r elements)
+        // h = x @ A^T  (r elements, SIMD)
         for (0..r) |ri| {
             const arow = lora.a[ri * k .. (ri + 1) * k];
-            var acc: f32 = 0.0;
-            for (0..k) |p| acc += xrow[p] * arow[p];
+            var acc_v: Vec = @splat(0.0);
+            var p: usize = 0;
+            while (p + VecLen <= k) : (p += VecLen) {
+                acc_v = @mulAdd(Vec, xrow[p..][0..VecLen].*, arow[p..][0..VecLen].*, acc_v);
+            }
+            var acc = @reduce(.Add, acc_v);
+            while (p < k) : (p += 1) acc += xrow[p] * arow[p];
             hidden[ri] = acc * lora.scale;
         }
         // y += h @ B^T
@@ -457,8 +532,9 @@ test "linearForward with F32, Q8_0, and LoRA matches exact reference" {
     var wm_q8 = try WeightMatrix.initEmpty(a, N, K, .q8_0);
     defer wm_q8.deinit(a);
     const rb = wm_q8.rowBytes();
+    const q8_dst = wm_q8.mutableBytes();
     for (0..N) |j| {
-        quant.quantizeRowQ8_0(w_data[j * K .. (j + 1) * K], wm_q8.bytes[j * rb .. (j + 1) * rb]);
+        quant.quantizeRowQ8_0(w_data[j * K .. (j + 1) * K], q8_dst[j * rb .. (j + 1) * rb]);
     }
     const y_q8 = try a.alloc(f32, M * N);
     defer a.free(y_q8);

@@ -1,7 +1,8 @@
 //! Optional native Apple Metal GPU compute backend (`-Dmetal=true` on macOS).
-//! Compiles embedded MSL compute shaders (`matmul_f32`, `matmul_f16`, `matmul_q8_0`, `matmul_q4_0`)
-//! at runtime via Objective-C runtime (`objc_msgSend`) with zero Xcode or C++ dependencies.
-//! Gracefully reports unavailable on non-macOS or when `-Dmetal=false`.
+//! Compiles embedded vectorized MSL compute shaders (`matmul_f32`, `matmul_f16`, `matmul_q8_0`,
+//! `matmul_q4_0`, `matmul_q5_0`, `matmul_q5_1`) at runtime via Objective-C runtime (`objc_msgSend`)
+//! with persistent GPU weight/bias `MTLBuffer` caching and zero-allocation reusable unified-memory
+//! scratch buffers. Zero Xcode or C++ dependencies!
 const std = @import("std");
 const builtin = @import("builtin");
 const build_options = @import("build_options");
@@ -64,8 +65,6 @@ const msl_source: [:0]const u8 =
     \\    Y[row * p.N + col] = acc;
     \\}
     \\
-    \\struct BlockQ8_0 { half d; char qs[32]; };
-    \\
     \\kernel void matmul_q8_0(
     \\    device const float* X [[buffer(0)]],
     \\    device const uchar* W [[buffer(1)]],
@@ -85,9 +84,13 @@ const msl_source: [:0]const u8 =
     \\        device const uchar* blk = wrow + b * 34;
     \\        half d = *(device const half*)blk;
     \\        device const char* qs = (device const char*)(blk + 2);
-    \\        float s = 0.0f;
-    \\        for (uint j = 0; j < 32; ++j) s = fma(float(qs[j]), xrow[b * 32 + j], s);
-    \\        total += s * float(d);
+    \\        device const float* xb = xrow + b * 32;
+    \\        float4 acc4 = float4(0.0f);
+    \\        for (uint j = 0; j < 32; j += 4) {
+    \\            float4 q4 = float4(float(qs[j]), float(qs[j+1]), float(qs[j+2]), float(qs[j+3]));
+    \\            acc4 = fma(q4, *(device const float4*)(xb + j), acc4);
+    \\        }
+    \\        total = fma(acc4.x + acc4.y + acc4.z + acc4.w, float(d), total);
     \\    }
     \\    if (p.has_bias != 0) total += B[col];
     \\    Y[row * p.N + col] = total;
@@ -111,15 +114,89 @@ const msl_source: [:0]const u8 =
     \\    for (uint b = 0; b < nb; ++b) {
     \\        device const uchar* blk = wrow + b * 18;
     \\        half d = *(device const half*)blk;
+    \\        device const float* xb = xrow + b * 32;
+    \\        float4 s0 = float4(0.0f);
+    \\        float4 s1 = float4(0.0f);
+    \\        for (uint j = 0; j < 16; j += 4) {
+    \\            uchar b0 = blk[2 + j], b1 = blk[3 + j], b2 = blk[4 + j], b3 = blk[5 + j];
+    \\            float4 lo = float4(int(b0 & 15) - 8, int(b1 & 15) - 8, int(b2 & 15) - 8, int(b3 & 15) - 8);
+    \\            float4 hi = float4(int(b0 >> 4) - 8, int(b1 >> 4) - 8, int(b2 >> 4) - 8, int(b3 >> 4) - 8);
+    \\            s0 = fma(lo, *(device const float4*)(xb + j), s0);
+    \\            s1 = fma(hi, *(device const float4*)(xb + 16 + j), s1);
+    \\        }
+    \\        float4 st = s0 + s1;
+    \\        total = fma(st.x + st.y + st.z + st.w, float(d), total);
+    \\    }
+    \\    if (p.has_bias != 0) total += B[col];
+    \\    Y[row * p.N + col] = total;
+    \\}
+    \\
+    \\kernel void matmul_q5_0(
+    \\    device const float* X [[buffer(0)]],
+    \\    device const uchar* W [[buffer(1)]],
+    \\    device const float* B [[buffer(2)]],
+    \\    device float* Y [[buffer(3)]],
+    \\    constant MatmulParams& p [[buffer(4)]],
+    \\    uint2 gid [[thread_position_in_grid]])
+    \\{
+    \\    uint row = gid.y;
+    \\    uint col = gid.x;
+    \\    if (row >= p.M || col >= p.N) return;
+    \\    uint nb = p.K / 32;
+    \\    device const float* xrow = X + row * p.K;
+    \\    device const uchar* wrow = W + col * nb * 22;
+    \\    float total = 0.0f;
+    \\    for (uint b = 0; b < nb; ++b) {
+    \\        device const uchar* blk = wrow + b * 22;
+    \\        half d = *(device const half*)blk;
+    \\        uint qh = uint(blk[2]) | (uint(blk[3]) << 8) | (uint(blk[4]) << 16) | (uint(blk[5]) << 24);
+    \\        device const float* xb = xrow + b * 32;
     \\        float s = 0.0f;
     \\        for (uint j = 0; j < 16; ++j) {
-    \\            uchar byte = blk[2 + j];
-    \\            float w0 = float(int(byte & 0x0F) - 8);
-    \\            float w1 = float(int(byte >> 4) - 8);
-    \\            s = fma(w0, xrow[b * 32 + j], s);
-    \\            s = fma(w1, xrow[b * 32 + j + 16], s);
+    \\            uchar byte = blk[6 + j];
+    \\            int w0 = int((byte & 15) | (((qh >> j) & 1) << 4)) - 16;
+    \\            int w1 = int((byte >> 4) | (((qh >> (j + 16)) & 1) << 4)) - 16;
+    \\            s = fma(float(w0), xb[j], s);
+    \\            s = fma(float(w1), xb[j + 16], s);
     \\        }
-    \\        total += s * float(d);
+    \\        total = fma(s, float(d), total);
+    \\    }
+    \\    if (p.has_bias != 0) total += B[col];
+    \\    Y[row * p.N + col] = total;
+    \\}
+    \\
+    \\kernel void matmul_q5_1(
+    \\    device const float* X [[buffer(0)]],
+    \\    device const uchar* W [[buffer(1)]],
+    \\    device const float* B [[buffer(2)]],
+    \\    device float* Y [[buffer(3)]],
+    \\    constant MatmulParams& p [[buffer(4)]],
+    \\    uint2 gid [[thread_position_in_grid]])
+    \\{
+    \\    uint row = gid.y;
+    \\    uint col = gid.x;
+    \\    if (row >= p.M || col >= p.N) return;
+    \\    uint nb = p.K / 32;
+    \\    device const float* xrow = X + row * p.K;
+    \\    device const uchar* wrow = W + col * nb * 24;
+    \\    float total = 0.0f;
+    \\    for (uint b = 0; b < nb; ++b) {
+    \\        device const uchar* blk = wrow + b * 24;
+    \\        half d = *(device const half*)blk;
+    \\        half m = *(device const half*)(blk + 2);
+    \\        uint qh = uint(blk[4]) | (uint(blk[5]) << 8) | (uint(blk[6]) << 16) | (uint(blk[7]) << 24);
+    \\        device const float* xb = xrow + b * 32;
+    \\        float s = 0.0f;
+    \\        float sx = 0.0f;
+    \\        for (uint j = 0; j < 16; ++j) {
+    \\            uchar byte = blk[8 + j];
+    \\            float w0 = float((byte & 15) | (((qh >> j) & 1) << 4));
+    \\            float w1 = float((byte >> 4) | (((qh >> (j + 16)) & 1) << 4));
+    \\            s = fma(w0, xb[j], s);
+    \\            s = fma(w1, xb[j + 16], s);
+    \\            sx += xb[j] + xb[j + 16];
+    \\        }
+    \\        total = fma(s, float(d), total) + sx * float(m);
     \\    }
     \\    if (p.has_bias != 0) total += B[col];
     \\    Y[row * p.N + col] = total;
@@ -191,36 +268,51 @@ const Impl = if (enabled) struct {
     var pso_f16: id = null;
     var pso_q8: id = null;
     var pso_q4: id = null;
+    var pso_q5_0: id = null;
+    var pso_q5_1: id = null;
+    var dummy_bias_buf: id = null;
 
-    /// Persistent GPU weight MTLBuffer cache: eliminates re-uploading static model weights
-    /// on every linearForward call (10-20x reduction in Metal CPU->GPU copy overhead!).
+    // Persistent reusable unified-memory activation & output scratch buffers (zero per-call alloc!)
+    var scratch_x_buf: id = null;
+    var scratch_x_cap: usize = 0;
+    var scratch_y_buf: id = null;
+    var scratch_y_cap: usize = 0;
+
+    /// Persistent GPU weight/bias MTLBuffer cache (256 entries covers all weights & biases!).
     const CacheEntry = struct {
         ptr: usize = 0,
         len: usize = 0,
         buf: id = null,
     };
-    const CacheSize: usize = 128;
+    const CacheSize: usize = 256;
     var weight_cache: [CacheSize]CacheEntry = @splat(.{});
     var cache_cursor: usize = 0;
 
-    fn getOrCreateWeightBuf(w_bytes: []const u8) id {
-        const key_ptr = @intFromPtr(w_bytes.ptr);
-        const key_len = w_bytes.len;
-        state_lock.lockUncancelable(std.Io.Threaded.global_single_threaded.io());
-        defer state_lock.unlock(std.Io.Threaded.global_single_threaded.io());
-
+    fn getOrCreateStaticBufLocked(ptr: *const anyopaque, len: usize) id {
+        const key_ptr = @intFromPtr(ptr);
         for (&weight_cache) |entry| {
-            if (entry.buf != null and entry.ptr == key_ptr and entry.len == key_len) {
+            if (entry.buf != null and entry.ptr == key_ptr and entry.len == len) {
                 return entry.buf;
             }
         }
-        const new_buf = sendNewBufBytes(device, sel_registerName("newBufferWithBytes:length:options:"), w_bytes.ptr, w_bytes.len, 0);
+        const new_buf = sendNewBufBytes(device, sel_registerName("newBufferWithBytes:length:options:"), ptr, len, 0);
         if (new_buf == null) return null;
         const slot = &weight_cache[cache_cursor % CacheSize];
         cache_cursor +%= 1;
         if (slot.buf != null) send1Void(slot.buf, sel_registerName("release"));
-        slot.* = .{ .ptr = key_ptr, .len = key_len, .buf = new_buf };
+        slot.* = .{ .ptr = key_ptr, .len = len, .buf = new_buf };
         return new_buf;
+    }
+
+    fn ensureScratchLocked(buf: *id, cap: *usize, needed: usize) id {
+        if (buf.* != null and cap.* >= needed) return buf.*;
+        const alloc_sz = @max(needed, cap.* * 2);
+        const nb = sendNewBufLen(device, sel_registerName("newBufferWithLength:options:"), alloc_sz, 0);
+        if (nb == null) return null;
+        if (buf.* != null) send1Void(buf.*, sel_registerName("release"));
+        buf.* = nb;
+        cap.* = alloc_sz;
+        return nb;
     }
 
     fn nsString(s: [*:0]const u8) id {
@@ -256,7 +348,11 @@ const Impl = if (enabled) struct {
         pso_f16 = buildPso(lib, "matmul_f16");
         pso_q8 = buildPso(lib, "matmul_q8_0");
         pso_q4 = buildPso(lib, "matmul_q4_0");
-        ready = (pso_f32 != null and pso_f16 != null and pso_q8 != null and pso_q4 != null);
+        pso_q5_0 = buildPso(lib, "matmul_q5_0");
+        pso_q5_1 = buildPso(lib, "matmul_q5_1");
+        var zero_f: [1]f32 = .{0.0};
+        dummy_bias_buf = sendNewBufBytes(device, sel_registerName("newBufferWithBytes:length:options:"), &zero_f, 4, 0);
+        ready = (pso_f32 != null and pso_f16 != null and pso_q8 != null and pso_q4 != null and pso_q5_0 != null and pso_q5_1 != null and dummy_bias_buf != null);
         return ready;
     }
 
@@ -276,29 +372,28 @@ const Impl = if (enabled) struct {
             .f16 => pso_f16,
             .q8_0 => pso_q8,
             .q4_0 => pso_q4,
+            .q5_0 => pso_q5_0,
+            .q5_1 => pso_q5_1,
             else => return false,
         };
-        const sel_release = sel_registerName("release");
-        const sel_new_buf_bytes = sel_registerName("newBufferWithBytes:length:options:");
-        const sel_new_buf_len = sel_registerName("newBufferWithLength:options:");
 
-        const x_buf = sendNewBufBytes(device, sel_new_buf_bytes, x.ptr, x.len * 4, 0);
-        if (x_buf == null) return false;
-        defer send1Void(x_buf, sel_release);
+        state_lock.lockUncancelable(std.Io.Threaded.global_single_threaded.io());
+        defer state_lock.unlock(std.Io.Threaded.global_single_threaded.io());
 
-        const w_buf = getOrCreateWeightBuf(w_bytes);
-        if (w_buf == null) return false;
+        const x_bytes_len = x.len * 4;
+        const y_bytes_len = y.len * 4;
+        const x_buf = ensureScratchLocked(&scratch_x_buf, &scratch_x_cap, x_bytes_len) orelse return false;
+        const y_buf = ensureScratchLocked(&scratch_y_buf, &scratch_y_cap, y_bytes_len) orelse return false;
+        const w_buf = getOrCreateStaticBufLocked(w_bytes.ptr, w_bytes.len) orelse return false;
+        const b_buf = if (bias) |b|
+            getOrCreateStaticBufLocked(b.ptr, b.len * 4) orelse return false
+        else
+            dummy_bias_buf;
 
-        var dummy_bias: [1]f32 = .{0.0};
-        const b_ptr: *const anyopaque = if (bias) |b| b.ptr else &dummy_bias;
-        const b_len: usize = if (bias) |b| b.len * 4 else 4;
-        const b_buf = sendNewBufBytes(device, sel_new_buf_bytes, b_ptr, b_len, 0);
-        if (b_buf == null) return false;
-        defer send1Void(b_buf, sel_release);
-
-        const y_buf = sendNewBufLen(device, sel_new_buf_len, y.len * 4, 0);
-        if (y_buf == null) return false;
-        defer send1Void(y_buf, sel_release);
+        const sel_contents = sel_registerName("contents");
+        const x_dst_raw = send0(x_buf, sel_contents) orelse return false;
+        const x_dst: [*]f32 = @ptrCast(@alignCast(x_dst_raw));
+        @memcpy(x_dst[0..x.len], x);
 
         const cmd = send0(queue, sel_registerName("commandBuffer"));
         if (cmd == null) return false;
@@ -332,7 +427,7 @@ const Impl = if (enabled) struct {
         send1Void(cmd, sel_registerName("commit"));
         send1Void(cmd, sel_registerName("waitUntilCompleted"));
 
-        const contents = send0(y_buf, sel_registerName("contents")) orelse return false;
+        const contents = send0(y_buf, sel_contents) orelse return false;
         const src_ptr: [*]const f32 = @ptrCast(@alignCast(contents));
         @memcpy(y, src_ptr[0..y.len]);
         return true;
@@ -370,7 +465,7 @@ pub fn matmul(
     y: []f32,
 ) bool {
     if (!enabled) return false;
-    // Only dispatch to GPU when compute volume outweighs Metal command buffer submission overhead
-    if (m * n * k < 262_144) return false;
+    // Keep tiny M=1 decoder GEMVs on zero-latency CPU SIMD; send large encoder/prefill GEMMs to Metal GPU!
+    if (m < 8 or m * n * k < 524_288) return false;
     return Impl.dispatchMatmul(qtype, m, n, k, x, w_bytes, bias, y);
 }

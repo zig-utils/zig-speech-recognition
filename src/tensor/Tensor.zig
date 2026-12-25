@@ -83,7 +83,7 @@ pub const WeightMatrix = struct {
     rows: usize = 0,
     cols: usize = 0,
     qtype: QuantType = .f32,
-    bytes: []u8 = &.{},
+    bytes: []const u8 = &.{},
     owned: bool = true,
     lora: ?LoraAdapter = null,
 
@@ -101,7 +101,7 @@ pub const WeightMatrix = struct {
     }
 
     pub fn deinit(self: *WeightMatrix, allocator: std.mem.Allocator) void {
-        if (self.owned and self.bytes.len > 0) allocator.free(self.bytes);
+        if (self.owned and self.bytes.len > 0) allocator.free(@constCast(self.bytes));
         if (self.lora) |*l| l.deinit(allocator);
         self.* = .{};
     }
@@ -113,6 +113,11 @@ pub const WeightMatrix = struct {
     pub fn rowSlice(self: *const WeightMatrix, r: usize) []const u8 {
         const rb = self.rowBytes();
         return self.bytes[r * rb .. (r + 1) * rb];
+    }
+
+    pub fn mutableBytes(self: *WeightMatrix) []u8 {
+        std.debug.assert(self.owned);
+        return @constCast(self.bytes);
     }
 
     pub fn asF32(self: *const WeightMatrix) ?[]const f32 {

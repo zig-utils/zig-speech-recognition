@@ -43,13 +43,76 @@ inline fn simdScale(dst: []f32, scale: f32) void {
     while (i < dst.len) : (i += 1) dst[i] *= scale;
 }
 
-/// Exact Gaussian Error Linear Unit: `0.5 * x * (1 + erf(x / sqrt(2)))` (matches PyTorch & OpenAI Whisper).
+/// Fast SIMD Gaussian Error Linear Unit: `0.5 * x * (1 + erf(x / sqrt(2)))` (max error < 1.5e-6).
+/// Uses `@Vector(VecLen, f32)` Abramowitz & Stegun 7.1.26 and parallelizes across the worker pool
+/// on large encoder MLP activations.
 pub fn geluInplace(x: []f32) void {
-    const inv_sqrt2: f64 = 0.70710678118654752440;
-    for (x) |*v| {
-        const xf: f64 = v.*;
-        v.* = @floatCast(0.5 * xf * (1.0 + erfApprox(xf * inv_sqrt2)));
+    geluInplaceMT(x, 1);
+}
+
+pub fn geluInplaceMT(x: []f32, n_threads: usize) void {
+    if (x.len == 0) return;
+    const workers = @min(@max(n_threads, 1), thread_pool.MaxWorkers);
+    if (workers > 1 and x.len >= 32_768) {
+        const tile: usize = 4096;
+        const n_tiles = (x.len + tile - 1) / tile;
+        const Ctx = struct { data: []f32 };
+        var ctx = Ctx{ .data = x };
+        thread_pool.parallelFor(n_tiles, 1, workers, @ptrCast(&ctx), struct {
+            fn run(raw: *anyopaque, ti: usize) void {
+                const c: *const Ctx = @ptrCast(@alignCast(raw));
+                const s = ti * tile;
+                const e = @min(c.data.len, s + tile);
+                geluSliceSimd(c.data[s..e]);
+            }
+        }.run);
+        return;
     }
+    geluSliceSimd(x);
+}
+
+fn geluSliceSimd(x: []f32) void {
+    const inv_sqrt2: Vec = @splat(0.7071067811865475);
+    const half_v: Vec = @splat(0.5);
+    const one_v: Vec = @splat(1.0);
+    const neg_one_v: Vec = @splat(-1.0);
+    const zero_v: Vec = @splat(0.0);
+    const p_v: Vec = @splat(0.3275911);
+    const a1: Vec = @splat(0.254829592);
+    const a2: Vec = @splat(-0.284496736);
+    const a3: Vec = @splat(1.421413741);
+    const a4: Vec = @splat(-1.453152027);
+    const a5: Vec = @splat(1.061405429);
+
+    var i: usize = 0;
+    while (i + VecLen <= x.len) : (i += VecLen) {
+        const xv: Vec = x[i..][0..VecLen].*;
+        const z = xv * inv_sqrt2;
+        const az = @abs(z);
+        const t = one_v / @mulAdd(Vec, p_v, az, one_v);
+        var poly = @mulAdd(Vec, a5, t, a4);
+        poly = @mulAdd(Vec, poly, t, a3);
+        poly = @mulAdd(Vec, poly, t, a2);
+        poly = @mulAdd(Vec, poly, t, a1);
+        const y = one_v - poly * t * @exp(-(az * az));
+        const sign = @select(f32, z < zero_v, neg_one_v, one_v);
+        x[i..][0..VecLen].* = half_v * xv * (one_v + sign * y);
+    }
+    while (i < x.len) : (i += 1) {
+        const xf: f64 = x[i];
+        x[i] = @floatCast(0.5 * xf * (1.0 + erfApprox(xf * 0.70710678118654752440)));
+    }
+}
+
+/// SIMD residual addition: `dst[i] += src[i]`.
+pub fn addInplace(dst: []f32, src: []const f32) void {
+    var i: usize = 0;
+    while (i + VecLen <= dst.len) : (i += VecLen) {
+        const a: Vec = dst[i..][0..VecLen].*;
+        const b: Vec = src[i..][0..VecLen].*;
+        dst[i..][0..VecLen].* = a + b;
+    }
+    while (i < dst.len) : (i += 1) dst[i] += src[i];
 }
 
 /// Abramowitz & Stegun 7.1.26 erf approximation (max error < 1.5e-7).
@@ -62,20 +125,33 @@ inline fn erfApprox(x: f64) f64 {
 }
 
 pub fn siluInplace(x: []f32) void {
-    for (x) |*v| {
-        v.* = v.* / (1.0 + @exp(-v.*));
+    const one_v: Vec = @splat(1.0);
+    var i: usize = 0;
+    while (i + VecLen <= x.len) : (i += VecLen) {
+        const xv: Vec = x[i..][0..VecLen].*;
+        x[i..][0..VecLen].* = xv / (one_v + @exp(-xv));
+    }
+    while (i < x.len) : (i += 1) {
+        x[i] = x[i] / (1.0 + @exp(-x[i]));
     }
 }
 
 /// SwiGLU gated activation: `out[i] = silu(gate[i]) * up[i]`.
 pub fn swiglu(gate: []const f32, up: []const f32, out: []f32) void {
-    for (0..out.len) |i| {
+    const one_v: Vec = @splat(1.0);
+    var i: usize = 0;
+    while (i + VecLen <= out.len) : (i += VecLen) {
+        const gv: Vec = gate[i..][0..VecLen].*;
+        const uv: Vec = up[i..][0..VecLen].*;
+        out[i..][0..VecLen].* = (gv / (one_v + @exp(-gv))) * uv;
+    }
+    while (i < out.len) : (i += 1) {
         const g = gate[i];
         out[i] = (g / (1.0 + @exp(-g))) * up[i];
     }
 }
 
-/// Row-wise LayerNorm over `[rows, d]`: `y = (x - mean) / sqrt(var + eps) * gamma + beta`.
+/// SIMD row-wise LayerNorm over `[rows, d]`: `y = (x - mean) / sqrt(var + eps) * gamma + beta`.
 pub fn layerNorm(
     x: []const f32,
     gamma: []const f32,
@@ -85,27 +161,81 @@ pub fn layerNorm(
     d: usize,
     eps: f32,
 ) void {
-    const inv_d: f64 = 1.0 / @as(f64, @floatFromInt(d));
-    for (0..rows) |r| {
-        const xrow = x[r * d .. (r + 1) * d];
-        const yrow = y[r * d .. (r + 1) * d];
-        var sum: f64 = 0.0;
-        for (xrow) |v| sum += v;
-        const mean = sum * inv_d;
-        var var_sum: f64 = 0.0;
-        for (xrow) |v| {
-            const diff = @as(f64, v) - mean;
-            var_sum += diff * diff;
+    layerNormMT(x, gamma, beta, y, rows, d, eps, 1);
+}
+
+pub fn layerNormMT(
+    x: []const f32,
+    gamma: []const f32,
+    beta: []const f32,
+    y: []f32,
+    rows: usize,
+    d: usize,
+    eps: f32,
+    n_threads: usize,
+) void {
+    const Ctx = struct {
+        x: []const f32,
+        gamma: []const f32,
+        beta: []const f32,
+        y: []f32,
+        d: usize,
+        eps: f32,
+    };
+    const runRow = struct {
+        fn exec(raw: *anyopaque, r: usize) void {
+            const c: *const Ctx = @ptrCast(@alignCast(raw));
+            const d_val = c.d;
+            const xrow = c.x[r * d_val .. (r + 1) * d_val];
+            const yrow = c.y[r * d_val .. (r + 1) * d_val];
+
+            var sum_v: Vec = @splat(0.0);
+            var sq_v: Vec = @splat(0.0);
+            var j: usize = 0;
+            while (j + VecLen <= d_val) : (j += VecLen) {
+                const xv: Vec = xrow[j..][0..VecLen].*;
+                sum_v += xv;
+                sq_v = @mulAdd(Vec, xv, xv, sq_v);
+            }
+            var sum: f64 = @reduce(.Add, sum_v);
+            var sq: f64 = @reduce(.Add, sq_v);
+            while (j < d_val) : (j += 1) {
+                const v: f64 = xrow[j];
+                sum += v;
+                sq += v * v;
+            }
+            const inv_d: f64 = 1.0 / @as(f64, @floatFromInt(d_val));
+            const mean_f64 = sum * inv_d;
+            const var_f64 = @max(0.0, sq * inv_d - mean_f64 * mean_f64);
+            const mean: f32 = @floatCast(mean_f64);
+            const inv_std: f32 = @floatCast(1.0 / @sqrt(var_f64 + @as(f64, c.eps)));
+
+            const mean_v: Vec = @splat(mean);
+            const istd_v: Vec = @splat(inv_std);
+            j = 0;
+            while (j + VecLen <= d_val) : (j += VecLen) {
+                const xv: Vec = xrow[j..][0..VecLen].*;
+                const gv: Vec = c.gamma[j..][0..VecLen].*;
+                const bv: Vec = c.beta[j..][0..VecLen].*;
+                const norm_v = (xv - mean_v) * istd_v;
+                yrow[j..][0..VecLen].* = @mulAdd(Vec, norm_v, gv, bv);
+            }
+            while (j < d_val) : (j += 1) {
+                yrow[j] = (xrow[j] - mean) * inv_std * c.gamma[j] + c.beta[j];
+            }
         }
-        const inv_std: f64 = 1.0 / @sqrt(var_sum * inv_d + @as(f64, eps));
-        for (0..d) |j| {
-            const norm = (@as(f64, xrow[j]) - mean) * inv_std;
-            yrow[j] = @floatCast(norm * @as(f64, gamma[j]) + @as(f64, beta[j]));
-        }
+    }.exec;
+
+    var ctx = Ctx{ .x = x, .gamma = gamma, .beta = beta, .y = y, .d = d, .eps = eps };
+    const workers = @min(@max(n_threads, 1), thread_pool.MaxWorkers);
+    if (workers > 1 and rows >= 32 and rows * d >= 16_384) {
+        thread_pool.parallelFor(rows, 8, workers, @ptrCast(&ctx), runRow);
+    } else {
+        for (0..rows) |r| runRow(@ptrCast(&ctx), r);
     }
 }
 
-/// Row-wise RMSNorm over `[rows, d]` (used by Moonshine): `y = x / sqrt(mean(x^2) + eps) * gamma`.
+/// SIMD row-wise RMSNorm over `[rows, d]` (used by Moonshine): `y = x / sqrt(mean(x^2) + eps) * gamma`.
 pub fn rmsNorm(
     x: []const f32,
     gamma: []const f32,
@@ -118,11 +248,24 @@ pub fn rmsNorm(
     for (0..rows) |r| {
         const xrow = x[r * d .. (r + 1) * d];
         const yrow = y[r * d .. (r + 1) * d];
-        var sq: f64 = 0.0;
-        for (xrow) |v| sq += @as(f64, v) * @as(f64, v);
-        const inv_rms: f64 = 1.0 / @sqrt(sq * inv_d + @as(f64, eps));
-        for (0..d) |j| {
-            yrow[j] = @floatCast(@as(f64, xrow[j]) * inv_rms * @as(f64, gamma[j]));
+        var sq_v: Vec = @splat(0.0);
+        var j: usize = 0;
+        while (j + VecLen <= d) : (j += VecLen) {
+            const xv: Vec = xrow[j..][0..VecLen].*;
+            sq_v = @mulAdd(Vec, xv, xv, sq_v);
+        }
+        var sq: f64 = @reduce(.Add, sq_v);
+        while (j < d) : (j += 1) sq += @as(f64, xrow[j]) * @as(f64, xrow[j]);
+        const inv_rms: f32 = @floatCast(1.0 / @sqrt(sq * inv_d + @as(f64, eps)));
+        const ir_v: Vec = @splat(inv_rms);
+        j = 0;
+        while (j + VecLen <= d) : (j += VecLen) {
+            const xv: Vec = xrow[j..][0..VecLen].*;
+            const gv: Vec = gamma[j..][0..VecLen].*;
+            yrow[j..][0..VecLen].* = xv * ir_v * gv;
+        }
+        while (j < d) : (j += 1) {
+            yrow[j] = xrow[j] * inv_rms * gamma[j];
         }
     }
 }
