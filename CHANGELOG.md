@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.1.28 (2026-12-25)
+
+[Compare changes](https://github.com/zig-utils/zig-speech-recognition/compare/v0.1.27...v0.1.28)
+
+### Performance Improvements
+
+- **train**: reusable EncodeWorkspace and backward scratch, SIMD-skipped cross-entropy, VecLen AdamW, and LR warmup ([`a343c07`](https://github.com/zig-utils/zig-speech-recognition/commit/a343c07aee5c2f7cd8d142247d248985a1910089)) by [@chrisbbreuer](https://github.com/chrisbbreuer)
+- **silero_vad**: comptime hann_256 table and 4-gate unrolled SIMD LSTM GEMV ([`9461b89`](https://github.com/zig-utils/zig-speech-recognition/commit/9461b895f1c66f579aed7cb08955001138d8a34c)) by [@chrisbbreuer](https://github.com/chrisbbreuer)
+- **diarize**: comptime DiarizeTables and 4-lag unrolled SIMD F0 pitch autocorrelation ([`8715e13`](https://github.com/zig-utils/zig-speech-recognition/commit/8715e13096c293d28b07173a70689e054ca1ab0c)) by [@chrisbbreuer](https://github.com/chrisbbreuer)
+- **decoder,ops**: SIMD-block cutoff-skipping log-sum-exp/topK and zero-copy single-use beam KV move ([`5292d9d`](https://github.com/zig-utils/zig-speech-recognition/commit/5292d9df8eb5719e3350a1568439c912162d80c4)) by [@chrisbbreuer](https://github.com/chrisbbreuer)
+
+### Contributors
+
+- [@chrisbbreuer](https://github.com/chrisbbreuer)
+
 ## v0.1.27 (2026-12-25)
 
 [Compare changes](https://github.com/zig-utils/zig-speech-recognition/compare/v0.1.26...v0.1.27)
