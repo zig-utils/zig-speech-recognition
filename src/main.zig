@@ -408,23 +408,7 @@ fn maybeRunMoonshineTranscribe(
     arg_count: usize,
 ) !bool {
     const a = app.allocator;
-    const st_bytes = std.Io.Dir.cwd().readFileAlloc(app.io, model_path, a, .limited(2 * 1024 * 1024 * 1024)) catch return false;
-    defer a.free(st_bytes);
-
-    var parsed = speech.model.safetensors.parseHeader(a, st_bytes) catch return false;
-    const is_ms = speech.model.MoonshineModel.isMoonshineSafetensors(&parsed);
-    parsed.deinit(a);
-    if (!is_ms) return false;
-
-    var vocab_bytes: ?[]u8 = null;
-    defer if (vocab_bytes) |vb| a.free(vb);
-    if (std.fs.path.dirname(model_path)) |dir| {
-        const vp = try std.fs.path.join(a, &.{ dir, "vocab.json" });
-        defer a.free(vp);
-        vocab_bytes = std.Io.Dir.cwd().readFileAlloc(app.io, vp, a, .limited(32 * 1024 * 1024)) catch null;
-    }
-
-    var ms = try speech.model.MoonshineModel.loadFromSafetensors(a, st_bytes, vocab_bytes);
+    var ms = (try speech.model.MoonshineModel.loadFromFile(a, app.io, model_path)) orelse return false;
     defer ms.deinit(a);
 
     const threads: usize = if (ctx.getOption("threads")) |ts| std.fmt.parseInt(usize, ts, 10) catch 4 else 4;
@@ -574,6 +558,8 @@ fn actionStream(ctx: *cli.BaseCommand.ParseContext) !void {
     const agreement_n: usize = if (ctx.getOption("agreement-n")) |an| std.fmt.parseInt(usize, an, 10) catch 2 else 2;
     const silence_commit_ms: u32 = if (ctx.getOption("silence-commit-ms")) |sc| std.fmt.parseInt(u32, sc, 10) catch 1200 else 1200;
     const threads: usize = if (ctx.getOption("threads")) |ts| std.fmt.parseInt(usize, ts, 10) catch 4 else 4;
+    const redact_cats = try parseRedactList(a, ctx.getOption("redact"));
+    defer a.free(redact_cats);
 
     var model = try loadModelWithOptionalLora(app, model_path, ctx.getOption("lora"));
     defer model.deinit(a);
@@ -582,6 +568,7 @@ fn actionStream(ctx: *cli.BaseCommand.ParseContext) !void {
         .step_ms = step_ms,
         .agreement_n = agreement_n,
         .silence_commit_ms = silence_commit_ms,
+        .redact = redact_cats,
         .decode = .{
             .language = ctx.getOption("language"),
             .without_timestamps = true,
@@ -1381,6 +1368,7 @@ fn buildRootCommand(allocator: std.mem.Allocator) !*cli.BaseCommand {
     _ = try stream.addOption(cli.Option.init("step-ms", "step-ms", "Decode step interval in ms (default 1000)", .int));
     _ = try stream.addOption(cli.Option.init("agreement-n", "agreement-n", "LocalAgreement-N passes required to confirm words (2..8, default 2)", .int));
     _ = try stream.addOption(cli.Option.init("silence-commit-ms", "silence-commit-ms", "Trailing silence ms that auto-commits tentative words (default 1200, 0 disables)", .int));
+    _ = try stream.addOption(cli.Option.init("redact", "redact", "Live PII redaction categories (email,phone,ssn,card,ip,url,dob or all)", .string));
     _ = try stream.addOption(cli.Option.init("threads", "threads", "Worker threads", .int).withShort('t'));
     stream.action = actionStream;
     _ = try root.addCommand(stream);

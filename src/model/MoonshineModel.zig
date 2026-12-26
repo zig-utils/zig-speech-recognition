@@ -8,6 +8,7 @@ const ops = @import("../tensor/ops.zig");
 const kv = @import("../tensor/kv_cache.zig");
 const tok_mod = @import("tokenizer.zig");
 const st = @import("safetensors.zig");
+const wm_mod = @import("WhisperModel.zig");
 
 pub const WeightMatrix = tensor_mod.WeightMatrix;
 
@@ -92,6 +93,7 @@ pub const MoonshineModel = struct {
     embed_tokens: WeightMatrix = .{},
     dec_blocks: []MoonshineDecBlock = &.{},
     dec_norm_w: []f32 = &.{},
+    backing: wm_mod.BackingMemory = .none,
 
     pub fn deinit(self: *MoonshineModel, a: std.mem.Allocator) void {
         self.tokenizer.deinit(a);
@@ -105,6 +107,7 @@ pub const MoonshineModel = struct {
         for (self.dec_blocks) |*b| b.deinit(a);
         if (self.dec_blocks.len > 0) a.free(self.dec_blocks);
         if (self.dec_norm_w.len > 0) a.free(self.dec_norm_w);
+        self.backing.deinit(a);
     }
 
     /// Reusable scratch workspace for zero-allocation Moonshine waveform encoding.
@@ -518,14 +521,106 @@ fn loadVecF32FromSt(allocator: std.mem.Allocator, dtype: @import("../tensor/quan
     return out;
 }
 
-fn loadMatFromSt(allocator: std.mem.Allocator, dtype: @import("../tensor/quant.zig").QuantType, rows: usize, cols: usize, payload: []const u8) !WeightMatrix {
+fn loadMatFromSt(allocator: std.mem.Allocator, dtype: @import("../tensor/quant.zig").QuantType, rows: usize, cols: usize, payload: []const u8, borrow: bool) !WeightMatrix {
+    if (borrow) return .{ .rows = rows, .cols = cols, .qtype = dtype, .bytes = payload, .owned = false };
     const buf = try allocator.dupe(u8, payload);
     return .{ .rows = rows, .cols = cols, .qtype = dtype, .bytes = buf, .owned = true };
 }
 
-/// Load a Moonshine ASR model directly from HuggingFace `.safetensors` bytes (auto-inferring
-/// `MoonshineConfig` dimensions directly from tensor shapes, supporting `moonshine-tiny` & `moonshine-base`).
+/// Zero-copy `mmap` Moonshine `.safetensors` loader! Returns `null` if `path` is not a Moonshine
+/// checkpoint (inspecting only the mapped header with zero full-file copies!).
+pub fn loadFromFile(allocator: std.mem.Allocator, io: std.Io, path: []const u8) !?MoonshineModel {
+    const mmap_io = std.Io.Threaded.global_single_threaded.io();
+    if (std.Io.Dir.cwd().openFile(mmap_io, path, .{ .mode = .read_only })) |file| {
+        const stat_res = file.stat(mmap_io) catch null;
+        if (stat_res) |st_info| {
+            const file_len: usize = @intCast(@min(st_info.size, st.max_file_bytes));
+            if (file_len >= 16 and file_len == st_info.size) {
+                if (file.createMemoryMap(mmap_io, .{
+                    .len = file_len,
+                    .protection = .{ .read = true, .write = false },
+                    .populate = false,
+                })) |mm| {
+                    var mapped = mm;
+                    if (!st.isSafetensors(mapped.memory)) {
+                        mapped.destroy(mmap_io);
+                        file.close(mmap_io);
+                        return null;
+                    }
+                    var parsed = st.parseHeader(allocator, mapped.memory) catch {
+                        mapped.destroy(mmap_io);
+                        file.close(mmap_io);
+                        return null;
+                    };
+                    const is_ms = isMoonshineSafetensors(&parsed);
+                    parsed.deinit(allocator);
+                    if (!is_ms) {
+                        mapped.destroy(mmap_io);
+                        file.close(mmap_io);
+                        return null;
+                    }
+                    var vocab_bytes: ?[]u8 = null;
+                    defer if (vocab_bytes) |vb| allocator.free(vb);
+                    if (std.fs.path.dirname(path)) |dir| {
+                        const vp = try std.fs.path.join(allocator, &.{ dir, "vocab.json" });
+                        defer allocator.free(vp);
+                        vocab_bytes = std.Io.Dir.cwd().readFileAlloc(io, vp, allocator, .limited(32 * 1024 * 1024)) catch null;
+                    }
+                    var m = loadFromSafetensorsBorrowed(allocator, mapped.memory, vocab_bytes) catch |err| {
+                        mapped.destroy(mmap_io);
+                        file.close(mmap_io);
+                        return err;
+                    };
+                    m.backing = .{ .mmap = .{ .file = file, .map = mapped } };
+                    return m;
+                } else |_| {}
+            }
+        }
+        file.close(mmap_io);
+    } else |_| {}
+
+    // Fallback: single-buffer zero-copy heap load
+    const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(st.max_file_bytes)) catch return null;
+    if (!st.isSafetensors(bytes)) {
+        allocator.free(bytes);
+        return null;
+    }
+    var parsed = st.parseHeader(allocator, bytes) catch {
+        allocator.free(bytes);
+        return null;
+    };
+    const is_ms = isMoonshineSafetensors(&parsed);
+    parsed.deinit(allocator);
+    if (!is_ms) {
+        allocator.free(bytes);
+        return null;
+    }
+    var vocab_bytes: ?[]u8 = null;
+    defer if (vocab_bytes) |vb| allocator.free(vb);
+    if (std.fs.path.dirname(path)) |dir| {
+        const vp = try std.fs.path.join(allocator, &.{ dir, "vocab.json" });
+        defer allocator.free(vp);
+        vocab_bytes = std.Io.Dir.cwd().readFileAlloc(io, vp, allocator, .limited(32 * 1024 * 1024)) catch null;
+    }
+    var m = loadFromSafetensorsBorrowed(allocator, bytes, vocab_bytes) catch |err| {
+        allocator.free(bytes);
+        return err;
+    };
+    m.backing = .{ .heap = bytes };
+    return m;
+}
+
+/// Load a Moonshine ASR model directly from HuggingFace `.safetensors` bytes (copies weights).
 pub fn loadFromSafetensors(allocator: std.mem.Allocator, bytes: []const u8, vocab_json: ?[]const u8) !MoonshineModel {
+    return loadFromSafetensorsInternal(allocator, bytes, vocab_json, false);
+}
+
+/// Zero-copy Moonshine `.safetensors` loader borrowing weight slices directly from `bytes`.
+pub fn loadFromSafetensorsBorrowed(allocator: std.mem.Allocator, bytes: []const u8, vocab_json: ?[]const u8) !MoonshineModel {
+    return loadFromSafetensorsInternal(allocator, bytes, vocab_json, true);
+}
+
+fn loadFromSafetensorsInternal(allocator: std.mem.Allocator, bytes: []const u8, vocab_json: ?[]const u8, borrow: bool) !MoonshineModel {
     var parsed = try st.parseHeader(allocator, bytes);
     defer parsed.deinit(allocator);
 
@@ -612,19 +707,19 @@ pub fn loadFromSafetensors(allocator: std.mem.Allocator, bytes: []const u8, voca
 
         if (std.mem.eql(u8, name, "encoder.conv1.weight")) {
             model.conv1_w.deinit(allocator);
-            model.conv1_w = try loadMatFromSt(allocator, e.dtype, rows, cols, payload);
+            model.conv1_w = try loadMatFromSt(allocator, e.dtype, rows, cols, payload, borrow);
         } else if (std.mem.eql(u8, name, "encoder.conv2.weight")) {
             model.conv2_w.deinit(allocator);
-            model.conv2_w = try loadMatFromSt(allocator, e.dtype, rows, cols, payload);
+            model.conv2_w = try loadMatFromSt(allocator, e.dtype, rows, cols, payload, borrow);
         } else if (std.mem.eql(u8, name, "encoder.conv3.weight")) {
             model.conv3_w.deinit(allocator);
-            model.conv3_w = try loadMatFromSt(allocator, e.dtype, rows, cols, payload);
+            model.conv3_w = try loadMatFromSt(allocator, e.dtype, rows, cols, payload, borrow);
         } else if (std.mem.eql(u8, name, "encoder.layer_norm.weight") or std.mem.eql(u8, name, "encoder.final_norm.weight")) {
             if (model.enc_norm_w.len > 0) allocator.free(model.enc_norm_w);
             model.enc_norm_w = try loadVecF32FromSt(allocator, e.dtype, nelems, payload);
         } else if (std.mem.eql(u8, name, "decoder.embed_tokens.weight")) {
             model.embed_tokens.deinit(allocator);
-            model.embed_tokens = try loadMatFromSt(allocator, e.dtype, rows, cols, payload);
+            model.embed_tokens = try loadMatFromSt(allocator, e.dtype, rows, cols, payload, borrow);
         } else if (std.mem.eql(u8, name, "decoder.norm.weight") or std.mem.eql(u8, name, "decoder.final_norm.weight")) {
             if (model.dec_norm_w.len > 0) allocator.free(model.dec_norm_w);
             model.dec_norm_w = try loadVecF32FromSt(allocator, e.dtype, nelems, payload);
@@ -640,28 +735,28 @@ pub fn loadFromSafetensors(allocator: std.mem.Allocator, bytes: []const u8, voca
                 blk.norm1_w = try loadVecF32FromSt(allocator, e.dtype, nelems, payload);
             } else if (std.mem.eql(u8, suf, "self_attn.q_proj.weight")) {
                 blk.q_w.deinit(allocator);
-                blk.q_w = try loadMatFromSt(allocator, e.dtype, rows, cols, payload);
+                blk.q_w = try loadMatFromSt(allocator, e.dtype, rows, cols, payload, borrow);
             } else if (std.mem.eql(u8, suf, "self_attn.k_proj.weight")) {
                 blk.k_w.deinit(allocator);
-                blk.k_w = try loadMatFromSt(allocator, e.dtype, rows, cols, payload);
+                blk.k_w = try loadMatFromSt(allocator, e.dtype, rows, cols, payload, borrow);
             } else if (std.mem.eql(u8, suf, "self_attn.v_proj.weight")) {
                 blk.v_w.deinit(allocator);
-                blk.v_w = try loadMatFromSt(allocator, e.dtype, rows, cols, payload);
+                blk.v_w = try loadMatFromSt(allocator, e.dtype, rows, cols, payload, borrow);
             } else if (std.mem.eql(u8, suf, "self_attn.o_proj.weight")) {
                 blk.o_w.deinit(allocator);
-                blk.o_w = try loadMatFromSt(allocator, e.dtype, rows, cols, payload);
+                blk.o_w = try loadMatFromSt(allocator, e.dtype, rows, cols, payload, borrow);
             } else if (std.mem.eql(u8, suf, "post_attention_layernorm.weight")) {
                 if (blk.norm2_w.len > 0) allocator.free(blk.norm2_w);
                 blk.norm2_w = try loadVecF32FromSt(allocator, e.dtype, nelems, payload);
             } else if (std.mem.eql(u8, suf, "mlp.gate_proj.weight")) {
                 blk.gate_w.deinit(allocator);
-                blk.gate_w = try loadMatFromSt(allocator, e.dtype, rows, cols, payload);
+                blk.gate_w = try loadMatFromSt(allocator, e.dtype, rows, cols, payload, borrow);
             } else if (std.mem.eql(u8, suf, "mlp.up_proj.weight")) {
                 blk.up_w.deinit(allocator);
-                blk.up_w = try loadMatFromSt(allocator, e.dtype, rows, cols, payload);
+                blk.up_w = try loadMatFromSt(allocator, e.dtype, rows, cols, payload, borrow);
             } else if (std.mem.eql(u8, suf, "mlp.down_proj.weight")) {
                 blk.down_w.deinit(allocator);
-                blk.down_w = try loadMatFromSt(allocator, e.dtype, rows, cols, payload);
+                blk.down_w = try loadMatFromSt(allocator, e.dtype, rows, cols, payload, borrow);
             }
         } else if (std.mem.startsWith(u8, name, "decoder.layers.")) {
             const rest = name["decoder.layers.".len..];
@@ -675,43 +770,43 @@ pub fn loadFromSafetensors(allocator: std.mem.Allocator, bytes: []const u8, voca
                 blk.norm1_w = try loadVecF32FromSt(allocator, e.dtype, nelems, payload);
             } else if (std.mem.eql(u8, suf, "self_attn.q_proj.weight")) {
                 blk.q_w.deinit(allocator);
-                blk.q_w = try loadMatFromSt(allocator, e.dtype, rows, cols, payload);
+                blk.q_w = try loadMatFromSt(allocator, e.dtype, rows, cols, payload, borrow);
             } else if (std.mem.eql(u8, suf, "self_attn.k_proj.weight")) {
                 blk.k_w.deinit(allocator);
-                blk.k_w = try loadMatFromSt(allocator, e.dtype, rows, cols, payload);
+                blk.k_w = try loadMatFromSt(allocator, e.dtype, rows, cols, payload, borrow);
             } else if (std.mem.eql(u8, suf, "self_attn.v_proj.weight")) {
                 blk.v_w.deinit(allocator);
-                blk.v_w = try loadMatFromSt(allocator, e.dtype, rows, cols, payload);
+                blk.v_w = try loadMatFromSt(allocator, e.dtype, rows, cols, payload, borrow);
             } else if (std.mem.eql(u8, suf, "self_attn.o_proj.weight")) {
                 blk.o_w.deinit(allocator);
-                blk.o_w = try loadMatFromSt(allocator, e.dtype, rows, cols, payload);
+                blk.o_w = try loadMatFromSt(allocator, e.dtype, rows, cols, payload, borrow);
             } else if (std.mem.eql(u8, suf, "post_attention_layernorm.weight")) {
                 if (blk.norm2_w.len > 0) allocator.free(blk.norm2_w);
                 blk.norm2_w = try loadVecF32FromSt(allocator, e.dtype, nelems, payload);
             } else if (std.mem.eql(u8, suf, "encoder_attn.q_proj.weight")) {
                 blk.cross_q_w.deinit(allocator);
-                blk.cross_q_w = try loadMatFromSt(allocator, e.dtype, rows, cols, payload);
+                blk.cross_q_w = try loadMatFromSt(allocator, e.dtype, rows, cols, payload, borrow);
             } else if (std.mem.eql(u8, suf, "encoder_attn.k_proj.weight")) {
                 blk.cross_k_w.deinit(allocator);
-                blk.cross_k_w = try loadMatFromSt(allocator, e.dtype, rows, cols, payload);
+                blk.cross_k_w = try loadMatFromSt(allocator, e.dtype, rows, cols, payload, borrow);
             } else if (std.mem.eql(u8, suf, "encoder_attn.v_proj.weight")) {
                 blk.cross_v_w.deinit(allocator);
-                blk.cross_v_w = try loadMatFromSt(allocator, e.dtype, rows, cols, payload);
+                blk.cross_v_w = try loadMatFromSt(allocator, e.dtype, rows, cols, payload, borrow);
             } else if (std.mem.eql(u8, suf, "encoder_attn.o_proj.weight")) {
                 blk.cross_o_w.deinit(allocator);
-                blk.cross_o_w = try loadMatFromSt(allocator, e.dtype, rows, cols, payload);
+                blk.cross_o_w = try loadMatFromSt(allocator, e.dtype, rows, cols, payload, borrow);
             } else if (std.mem.eql(u8, suf, "final_layernorm.weight")) {
                 if (blk.norm3_w.len > 0) allocator.free(blk.norm3_w);
                 blk.norm3_w = try loadVecF32FromSt(allocator, e.dtype, nelems, payload);
             } else if (std.mem.eql(u8, suf, "mlp.gate_proj.weight")) {
                 blk.gate_w.deinit(allocator);
-                blk.gate_w = try loadMatFromSt(allocator, e.dtype, rows, cols, payload);
+                blk.gate_w = try loadMatFromSt(allocator, e.dtype, rows, cols, payload, borrow);
             } else if (std.mem.eql(u8, suf, "mlp.up_proj.weight")) {
                 blk.up_w.deinit(allocator);
-                blk.up_w = try loadMatFromSt(allocator, e.dtype, rows, cols, payload);
+                blk.up_w = try loadMatFromSt(allocator, e.dtype, rows, cols, payload, borrow);
             } else if (std.mem.eql(u8, suf, "mlp.down_proj.weight")) {
                 blk.down_w.deinit(allocator);
-                blk.down_w = try loadMatFromSt(allocator, e.dtype, rows, cols, payload);
+                blk.down_w = try loadMatFromSt(allocator, e.dtype, rows, cols, payload, borrow);
             }
         }
     }

@@ -274,19 +274,22 @@ fn loadWhisperFromBytesInternal(allocator: std.mem.Allocator, bytes: []const u8,
     return model;
 }
 
-/// Parse HuggingFace `vocab.json` (map of GPT-2 unicode token string -> integer id) into `Tokenizer`.
+/// Parse HuggingFace `vocab.json` (map of GPT-2 unicode token string -> integer id) into a
+/// single-slab `Tokenizer` (1 contiguous allocation instead of 51,865 individual mallocs/frees!).
 pub fn loadVocabJson(allocator: std.mem.Allocator, json_bytes: []const u8, n_vocab: u32) !tok_mod.Tokenizer {
     const parsed = std.json.parseFromSlice(std.json.Value, allocator, json_bytes, .{}) catch return error.InvalidModel;
     defer parsed.deinit();
     if (parsed.value != .object) return error.InvalidModel;
 
     const total: usize = @max(@as(usize, n_vocab), parsed.value.object.count());
-    const raw = try allocator.alloc([]u8, total);
-    for (raw) |*slot| slot.* = &.{};
-    errdefer {
-        for (raw) |s| if (s.len > 0) allocator.free(s);
-        allocator.free(raw);
-    }
+    const Span = struct { off: usize = 0, len: usize = 0, set: bool = false };
+    const spans = try allocator.alloc(Span, total);
+    defer allocator.free(spans);
+    @memset(spans, .{});
+
+    var slab_buf: std.ArrayList(u8) = .empty;
+    errdefer slab_buf.deinit(allocator);
+    try slab_buf.ensureTotalCapacity(allocator, total * 8);
 
     var it = parsed.value.object.iterator();
     while (it.next()) |kv| {
@@ -294,20 +297,36 @@ pub fn loadVocabJson(allocator: std.mem.Allocator, json_bytes: []const u8, n_voc
         const id_i = kv.value_ptr.integer;
         if (id_i < 0 or id_i >= @as(i64, @intCast(total))) continue;
         const id: usize = @intCast(id_i);
-        if (raw[id].len > 0) allocator.free(raw[id]);
-        raw[id] = try tok_mod.decodeGpt2BpeToken(allocator, kv.key_ptr.*);
+        const decoded = try tok_mod.decodeGpt2BpeToken(allocator, kv.key_ptr.*);
+        defer allocator.free(decoded);
+        const off = slab_buf.items.len;
+        try slab_buf.appendSlice(allocator, decoded);
+        spans[id] = .{ .off = off, .len = decoded.len, .set = true };
     }
+
     const sp = tok_mod.SpecialTokens.fromVocabSize(n_vocab);
-    for (raw, 0..) |*slot, i| {
-        if (slot.len == 0) {
+    var ts_tmp: [24]u8 = undefined;
+    for (spans, 0..) |*slot, i| {
+        if (!slot.set) {
             const id: u32 = @intCast(i);
-            slot.* = if (id >= sp.timestamp_begin)
-                try std.fmt.allocPrint(allocator, "<|{d}.{d:0>2}|>", .{ sp.timestampMs(id) / 1000, (sp.timestampMs(id) % 1000) / 10 })
-            else
-                try allocator.dupe(u8, "");
+            if (id >= sp.timestamp_begin) {
+                const ms = sp.timestampMs(id);
+                const s = std.fmt.bufPrint(&ts_tmp, "<|{d}.{d:0>2}|>", .{ ms / 1000, (ms % 1000) / 10 }) catch "";
+                const off = slab_buf.items.len;
+                try slab_buf.appendSlice(allocator, s);
+                slot.* = .{ .off = off, .len = s.len, .set = true };
+            }
         }
     }
-    return tok_mod.Tokenizer.initFromTokens(allocator, raw, n_vocab);
+
+    const token_slab = try slab_buf.toOwnedSlice(allocator);
+    errdefer allocator.free(token_slab);
+    const raw = try allocator.alloc([]u8, total);
+    errdefer allocator.free(raw);
+    for (spans, 0..) |s, i| {
+        raw[i] = if (s.len > 0) token_slab[s.off .. s.off + s.len] else token_slab[0..0];
+    }
+    return tok_mod.Tokenizer.initFromSlab(allocator, raw, token_slab, n_vocab);
 }
 
 pub const WriterTensor = struct {
@@ -375,17 +394,23 @@ pub fn writeSafetensors(
 }
 
 fn appendJsonStr(a: std.mem.Allocator, out: *std.ArrayList(u8), s: []const u8) !void {
-    try out.append(a, '"');
-    for (s) |c| {
-        switch (c) {
-            '"' => try out.appendSlice(a, "\\\""),
-            '\\' => try out.appendSlice(a, "\\\\"),
-            '\n' => try out.appendSlice(a, "\\n"),
-            '\r' => try out.appendSlice(a, "\\r"),
-            '\t' => try out.appendSlice(a, "\\t"),
-            else => try out.append(a, c),
-        }
+    try out.ensureUnusedCapacity(a, s.len + 2);
+    out.appendAssumeCapacity('"');
+    var span_start: usize = 0;
+    for (s, 0..) |c, i| {
+        const esc: []const u8 = switch (c) {
+            '"' => "\\\"",
+            '\\' => "\\\\",
+            '\n' => "\\n",
+            '\r' => "\\r",
+            '\t' => "\\t",
+            else => continue,
+        };
+        if (i > span_start) try out.appendSlice(a, s[span_start..i]);
+        try out.appendSlice(a, esc);
+        span_start = i + 1;
     }
+    if (span_start < s.len) try out.appendSlice(a, s[span_start..]);
     try out.append(a, '"');
 }
 
@@ -490,4 +515,12 @@ test "safetensors write + parse + HF name mapping" {
     const e = parsed.entries.get("test.w").?;
     try std.testing.expectEqual(@as(usize, 2), e.shape[0]);
     try std.testing.expectEqual(@as(usize, 2), e.shape[1]);
+
+    // Verify single-slab loadVocabJson
+    var tok = try loadVocabJson(a, "{\"hello\":0,\"\\u0120world\":1}", 64);
+    defer tok.deinit(a);
+    try std.testing.expect(tok.token_slab != null);
+    const dec = try tok.decode(a, &.{ 0, 1 });
+    defer a.free(dec);
+    try std.testing.expectEqualStrings("hello world", dec);
 }
