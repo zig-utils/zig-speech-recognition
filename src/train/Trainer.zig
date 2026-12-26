@@ -5,6 +5,7 @@
 //! warmup/cosine LR schedule, gradient clipping, and SpecAugment, and saves `.safetensors`
 //! LoRA adapters loadable at inference via `--lora`.
 const std = @import("std");
+const builtin = @import("builtin");
 const math = std.math;
 const wm_mod = @import("../model/WhisperModel.zig");
 const engine = @import("../model/Engine.zig");
@@ -14,6 +15,9 @@ const gemm = @import("../tensor/gemm.zig");
 const ops = @import("../tensor/ops.zig");
 const kv_mod = @import("../tensor/kv_cache.zig");
 const st = @import("../model/safetensors.zig");
+
+const VecLen: usize = if (builtin.cpu.arch == .x86_64) 8 else 4;
+const Vec = @Vector(VecLen, f32);
 
 pub const TrainOptions = struct {
     rank: usize = 8,
@@ -84,17 +88,39 @@ pub fn loraLinearBackward(
     d_b: []f32, // [N, R] (accumulated)
     d_x_out: ?[]f32, // optional [M, K] (accumulated LoRA branch only)
 ) !void {
-    // 1. Recompute intermediate h[M, R] = scale * (x @ A^T)
     const h = try allocator.alloc(f32, m * r);
     defer allocator.free(h);
+    const d_h = try allocator.alloc(f32, m * r);
+    defer allocator.free(d_h);
+    loraLinearBackwardScratch(m, n, k, r, scale, x, lora_a, lora_b, d_y, d_a, d_b, d_x_out, h, d_h);
+}
+
+/// Zero-allocation LoRA backward pass using caller-owned `h_buf` and `d_h_buf` (`>= m * r`).
+pub fn loraLinearBackwardScratch(
+    m: usize,
+    n: usize,
+    k: usize,
+    r: usize,
+    scale: f32,
+    x: []const f32, // [M, K]
+    lora_a: []const f32, // [R, K]
+    lora_b: []const f32, // [N, R]
+    d_y: []const f32, // [M, N]
+    d_a: []f32, // [R, K] (accumulated)
+    d_b: []f32, // [N, R] (accumulated)
+    d_x_out: ?[]f32, // optional [M, K] (accumulated LoRA branch only)
+    h_buf: []f32,
+    d_h_buf: []f32,
+) void {
+    const h = h_buf[0 .. m * r];
+    const d_h = d_h_buf[0 .. m * r];
+    // 1. Recompute intermediate h[M, R] = scale * (x @ A^T)
     gemm.sgemm(false, true, m, r, k, scale, x, k, lora_a, k, 0.0, h, r);
 
     // 2. dB[N, R] += dY^T[N, M] @ h[M, R]
     gemm.sgemm(true, false, n, r, m, 1.0, d_y, n, h, r, 1.0, d_b, r);
 
     // 3. dh[M, R] = dY[M, N] @ B[N, R]
-    const d_h = try allocator.alloc(f32, m * r);
-    defer allocator.free(d_h);
     gemm.sgemm(false, false, m, r, n, 1.0, d_y, n, lora_b, r, 0.0, d_h, r);
 
     // 4. dA[R, K] += scale * dh^T[R, M] @ x[M, K]
@@ -124,25 +150,38 @@ pub fn crossEntropyLossAndGrad(
     for (loss_start..seq_len) |t| {
         const lrow = logits[t * n_vocab .. (t + 1) * n_vocab];
         const drow = d_logits[t * n_vocab .. (t + 1) * n_vocab];
-        var mv: @Vector(4, f32) = @splat(-math.inf(f32));
+        var mv: Vec = @splat(-math.inf(f32));
         var i: usize = 0;
-        while (i + 4 <= n_vocab) : (i += 4) {
-            mv = @max(mv, @as(@Vector(4, f32), lrow[i..][0..4].*));
+        while (i + VecLen <= n_vocab) : (i += VecLen) {
+            mv = @max(mv, @as(Vec, lrow[i..][0..VecLen].*));
         }
         var m: f32 = @reduce(.Max, mv);
         while (i < n_vocab) : (i += 1) {
             if (lrow[i] > m) m = lrow[i];
         }
-        // Pruned-exp over 51k vocab (terms < m - 22.0 contribute < 2.8e-10) -> ~5x faster LoRA training!
+        // SIMD-block cutoff-skipping pruned-exp over 51k vocab (terms < m - 22.0 are already 0.0 in drow!)
         const cutoff = m - 22.0;
+        const cut_v: Vec = @splat(cutoff);
         var sum: f64 = 0.0;
-        for (lrow, 0..) |v, j| {
-            if (v > cutoff) {
-                const e = @exp(@as(f64, v - m));
-                drow[j] = @floatCast(e);
+        i = 0;
+        while (i + VecLen <= n_vocab) : (i += VecLen) {
+            const v: Vec = lrow[i..][0..VecLen].*;
+            if (@reduce(.Or, v > cut_v)) {
+                const arr: [VecLen]f32 = v;
+                inline for (0..VecLen) |lane| {
+                    if (arr[lane] > cutoff) {
+                        const e = @exp(@as(f64, arr[lane] - m));
+                        drow[i + lane] = @floatCast(e);
+                        sum += e;
+                    }
+                }
+            }
+        }
+        while (i < n_vocab) : (i += 1) {
+            if (lrow[i] > cutoff) {
+                const e = @exp(@as(f64, lrow[i] - m));
+                drow[i] = @floatCast(e);
                 sum += e;
-            } else {
-                drow[j] = 0.0;
             }
         }
         const inv_sum = 1.0 / sum;
@@ -150,10 +189,10 @@ pub fn crossEntropyLossAndGrad(
         const tgt_prob = @max(1e-12, @as(f64, drow[tgt]) * inv_sum);
         total_loss += -@log(tgt_prob);
 
-        const scale_v: @Vector(4, f32) = @splat(@floatCast(inv_sum * @as(f64, inv_n)));
+        const scale_v: Vec = @splat(@floatCast(inv_sum * @as(f64, inv_n)));
         i = 0;
-        while (i + 4 <= n_vocab) : (i += 4) {
-            drow[i..][0..4].* = @as(@Vector(4, f32), drow[i..][0..4].*) * scale_v;
+        while (i + VecLen <= n_vocab) : (i += VecLen) {
+            drow[i..][0..VecLen].* = @as(Vec, drow[i..][0..VecLen].*) * scale_v;
         }
         while (i < n_vocab) : (i += 1) {
             drow[i] = @floatCast(@as(f64, drow[i]) * inv_sum * @as(f64, inv_n));
@@ -191,15 +230,14 @@ const AdamState = struct {
         const bc1 = 1.0 - math.pow(f32, opts.beta1, t_f);
         const bc2 = 1.0 - math.pow(f32, opts.beta2, t_f);
 
-        // SIMD L2 gradient norm clipping (when not already globally clipped across adapters)
-        const V4 = @Vector(4, f32);
+        // Native VecLen SIMD L2 gradient norm clipping (when not already globally clipped across adapters)
         var clip_scale: f32 = 1.0;
         if (clip_self and opts.grad_clip > 0.0) {
-            var sq_v: V4 = @splat(0.0);
+            var sq_v: Vec = @splat(0.0);
             var i: usize = 0;
-            while (i + 4 <= self.grad.len) : (i += 4) {
-                const gv: V4 = self.grad[i..][0..4].*;
-                sq_v = @mulAdd(V4, gv, gv, sq_v);
+            while (i + VecLen <= self.grad.len) : (i += VecLen) {
+                const gv: Vec = self.grad[i..][0..VecLen].*;
+                sq_v = @mulAdd(Vec, gv, gv, sq_v);
             }
             var sq_norm: f64 = @reduce(.Add, sq_v);
             while (i < self.grad.len) : (i += 1) sq_norm += @as(f64, self.grad[i]) * @as(f64, self.grad[i]);
@@ -207,29 +245,29 @@ const AdamState = struct {
             if (norm > opts.grad_clip) clip_scale = opts.grad_clip / norm;
         }
 
-        const cs_v: V4 = @splat(clip_scale);
-        const b1_v: V4 = @splat(opts.beta1);
-        const ob1_v: V4 = @splat(1.0 - opts.beta1);
-        const b2_v: V4 = @splat(opts.beta2);
-        const ob2_v: V4 = @splat(1.0 - opts.beta2);
-        const ibc1_v: V4 = @splat(1.0 / bc1);
-        const ibc2_v: V4 = @splat(1.0 / bc2);
-        const lr_v: V4 = @splat(lr);
-        const eps_v: V4 = @splat(opts.eps);
-        const wd_v: V4 = @splat(opts.weight_decay);
-        const zero_v: V4 = @splat(0.0);
+        const cs_v: Vec = @splat(clip_scale);
+        const b1_v: Vec = @splat(opts.beta1);
+        const ob1_v: Vec = @splat(1.0 - opts.beta1);
+        const b2_v: Vec = @splat(opts.beta2);
+        const ob2_v: Vec = @splat(1.0 - opts.beta2);
+        const ibc1_v: Vec = @splat(1.0 / bc1);
+        const ibc2_v: Vec = @splat(1.0 / bc2);
+        const lr_v: Vec = @splat(lr);
+        const eps_v: Vec = @splat(opts.eps);
+        const wd_v: Vec = @splat(opts.weight_decay);
+        const zero_v: Vec = @splat(0.0);
 
         var i: usize = 0;
-        while (i + 4 <= params.len) : (i += 4) {
-            const gv = @as(V4, self.grad[i..][0..4].*) * cs_v;
-            const mv = @mulAdd(V4, b1_v, self.m[i..][0..4].*, ob1_v * gv);
-            const vv = @mulAdd(V4, b2_v, self.v[i..][0..4].*, ob2_v * gv * gv);
-            self.m[i..][0..4].* = mv;
-            self.v[i..][0..4].* = vv;
-            const pv: V4 = params[i..][0..4].*;
+        while (i + VecLen <= params.len) : (i += VecLen) {
+            const gv = @as(Vec, self.grad[i..][0..VecLen].*) * cs_v;
+            const mv = @mulAdd(Vec, b1_v, self.m[i..][0..VecLen].*, ob1_v * gv);
+            const vv = @mulAdd(Vec, b2_v, self.v[i..][0..VecLen].*, ob2_v * gv * gv);
+            self.m[i..][0..VecLen].* = mv;
+            self.v[i..][0..VecLen].* = vv;
+            const pv: Vec = params[i..][0..VecLen].*;
             const upd = (mv * ibc1_v) / (@sqrt(vv * ibc2_v) + eps_v) + wd_v * pv;
-            params[i..][0..4].* = pv - lr_v * upd;
-            self.grad[i..][0..4].* = zero_v;
+            params[i..][0..VecLen].* = pv - lr_v * upd;
+            self.grad[i..][0..VecLen].* = zero_v;
         }
         while (i < params.len) : (i += 1) {
             const g = self.grad[i] * clip_scale;
@@ -301,8 +339,16 @@ pub fn trainLora(
     defer allocator.free(d_hidden_buf);
     const x_in_buf = try allocator.alloc(f32, max_seq_len * d_model);
     defer allocator.free(x_in_buf);
+    const lora_h_buf = try allocator.alloc(f32, max_seq_len * lora.rank);
+    defer allocator.free(lora_h_buf);
+    const lora_dh_buf = try allocator.alloc(f32, max_seq_len * lora.rank);
+    defer allocator.free(lora_dh_buf);
+    var enc_ws: engine.EncodeWorkspace = .{};
+    defer enc_ws.deinit(allocator);
     var dec_ws: engine.DecodeWorkspace = .{};
     defer dec_ws.deinit(allocator);
+
+    const warmup_steps: usize = if (total_steps >= 10) total_steps / 10 else 0;
 
     for (0..opts.epochs) |epoch| {
         var epoch_loss: f64 = 0.0;
@@ -320,10 +366,10 @@ pub fn trainLora(
                 applySpecAugment(mel_copy, h.n_mels, samp.n_mel_frames, prng.random());
             }
 
-            // Encode audio (frozen encoder) & reuse pre-allocated CrossKVCache
-            const enc = try engine.encodeMel(allocator, model, mel_copy, samp.n_mel_frames, h.n_audio_ctx, opts.n_threads);
+            // Encode audio using reusable EncodeWorkspace (zero per-sample multi-MB scratch allocs!)
+            const enc = try engine.encodeMelWithWorkspace(allocator, &enc_ws, model, mel_copy, samp.n_mel_frames, h.n_audio_ctx, opts.n_threads);
             defer enc.deinit(allocator);
-            engine.precomputeCrossKV(model, &enc, &cross_kv, opts.n_threads);
+            engine.precomputeCrossKVWithScratch(model, &enc, &cross_kv, enc_ws.q8_scratch, opts.n_threads);
 
             // Forward decoder using reusable SelfKVCache & DecodeWorkspace
             self_kv.reset();
@@ -346,8 +392,7 @@ pub fn trainLora(
                 quant.dequantizeRow(model.d_te.qtype, model.d_te.rowSlice(safe_id), x_in[ti * d_model .. (ti + 1) * d_model]);
             }
 
-            try loraLinearBackward(
-                allocator,
+            loraLinearBackwardScratch(
                 seq_len,
                 target_w.rows,
                 target_w.cols,
@@ -360,14 +405,21 @@ pub fn trainLora(
                 adam_a.grad,
                 adam_b.grad,
                 null,
+                lora_h_buf,
+                lora_dh_buf,
             );
 
             // Joint global SIMD L2 gradient clipping across (A, B)
             clipGradNorm(adam_a.grad, adam_b.grad, opts.grad_clip);
 
             global_step += 1;
-            const progress = @as(f32, @floatFromInt(global_step)) / @as(f32, @floatFromInt(@max(total_steps, 1)));
-            const lr = opts.learning_rate * (0.1 + 0.9 * 0.5 * (1.0 + @cos(math.pi * progress)));
+            const lr: f32 = if (warmup_steps > 0 and global_step <= warmup_steps)
+                opts.learning_rate * (@as(f32, @floatFromInt(global_step)) / @as(f32, @floatFromInt(warmup_steps)))
+            else blk: {
+                const decay_den = @max(@as(usize, 1), total_steps -| warmup_steps);
+                const progress = @as(f32, @floatFromInt(global_step -| warmup_steps)) / @as(f32, @floatFromInt(decay_den));
+                break :blk opts.learning_rate * (0.1 + 0.9 * 0.5 * (1.0 + @cos(math.pi * @min(progress, 1.0))));
+            };
             adam_a.step(lora.a, lr, opts, global_step, false);
             adam_b.step(lora.b, lr, opts, global_step, false);
         }
@@ -385,14 +437,13 @@ pub fn trainLora(
 
 fn clipGradNorm(ga: []f32, gb: []f32, max_norm: f32) void {
     if (max_norm <= 0.0) return;
-    const V4 = @Vector(4, f32);
-    var sq_v: V4 = @splat(0.0);
+    var sq_v: Vec = @splat(0.0);
     var sq: f64 = 0.0;
     inline for (.{ ga, gb }) |g| {
         var i: usize = 0;
-        while (i + 4 <= g.len) : (i += 4) {
-            const gv: V4 = g[i..][0..4].*;
-            sq_v = @mulAdd(V4, gv, gv, sq_v);
+        while (i + VecLen <= g.len) : (i += VecLen) {
+            const gv: Vec = g[i..][0..VecLen].*;
+            sq_v = @mulAdd(Vec, gv, gv, sq_v);
         }
         while (i < g.len) : (i += 1) sq += @as(f64, g[i]) * @as(f64, g[i]);
     }
@@ -400,11 +451,11 @@ fn clipGradNorm(ga: []f32, gb: []f32, max_norm: f32) void {
     const norm: f32 = @floatCast(@sqrt(sq));
     if (norm > max_norm and norm > 1e-8) {
         const s = max_norm / norm;
-        const sv: V4 = @splat(s);
+        const sv: Vec = @splat(s);
         inline for (.{ ga, gb }) |g| {
             var i: usize = 0;
-            while (i + 4 <= g.len) : (i += 4) {
-                g[i..][0..4].* = @as(V4, g[i..][0..4].*) * sv;
+            while (i + VecLen <= g.len) : (i += VecLen) {
+                g[i..][0..VecLen].* = @as(Vec, g[i..][0..VecLen].*) * sv;
             }
             while (i < g.len) : (i += 1) g[i] *= s;
         }
