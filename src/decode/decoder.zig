@@ -271,15 +271,11 @@ pub fn applyLogitRules(
     }
 
     // OpenAI rule: if combined probability of all timestamp tokens exceeds max text token probability,
-    // sample a timestamp token! (SIMD max + pruned exp cuts 51k-vocab scan overhead by ~10x!)
+    // sample a timestamp token! (SIMD max + SIMD-block pruned exp!)
     const max_text_logit = simdMax(logits[0..ts_begin]);
     const max_ts_logit = simdMax(logits[ts_begin..]);
     if (max_ts_logit > neg_inf) {
-        const cutoff = max_ts_logit - 22.0;
-        var ts_sum: f64 = 0.0;
-        for (logits[ts_begin..]) |v| {
-            if (v > cutoff) ts_sum += @exp(@as(f64, v - max_ts_logit));
-        }
+        const ts_sum = simdPrunedExpSum(logits[ts_begin..], max_ts_logit, max_ts_logit - 22.0);
         const ts_logprob: f32 = max_ts_logit + @as(f32, @floatCast(@log(ts_sum)));
         if (ts_logprob > max_text_logit) {
             @memset(logits[0..ts_begin], neg_inf);
@@ -917,6 +913,7 @@ fn decodeBeamSearch(
 
         var next_b: usize = 0;
         var sel_cands: [8]Cand = undefined;
+        var parent_uses: [8]u8 = @splat(0);
         for (cands.items) |cand| {
             // Stop once we have filled all B active beams: lower-ranked EOTs (outside top-B)
             // must NOT fill `finished` and prematurely abort beam search at sentence boundaries!
@@ -935,13 +932,28 @@ fn decodeBeamSearch(
                 }
                 continue;
             }
-            scratch_kvs[next_b].copyPrefixFrom(&p.kv);
-            scratch_toks[next_b].clearRetainingCapacity();
-            try scratch_toks[next_b].appendSlice(allocator, p.tokens.items);
-            scratch_probs[next_b].clearRetainingCapacity();
-            try scratch_probs[next_b].appendSlice(allocator, p.probs.items);
             sel_cands[next_b] = cand;
+            parent_uses[cand.parent] += 1;
             next_b += 1;
+        }
+
+        // Single-use parent zero-copy KV/token move: only copy when multiple surviving beams
+        // branch from the same parent; the last consumer steals the parent's KV cache in O(1)!
+        for (0..next_b) |i| {
+            const cand = sel_cands[i];
+            const p = &beams[cand.parent];
+            parent_uses[cand.parent] -= 1;
+            if (parent_uses[cand.parent] == 0) {
+                std.mem.swap(SelfKVCache, &scratch_kvs[i], &p.kv);
+                std.mem.swap(std.ArrayList(u32), &scratch_toks[i], &p.tokens);
+                std.mem.swap(std.ArrayList(f32), &scratch_probs[i], &p.probs);
+            } else {
+                scratch_kvs[i].copyPrefixFrom(&p.kv);
+                scratch_toks[i].clearRetainingCapacity();
+                try scratch_toks[i].appendSlice(allocator, p.tokens.items);
+                scratch_probs[i].clearRetainingCapacity();
+                try scratch_probs[i].appendSlice(allocator, p.probs.items);
+            }
         }
 
         for (0..next_b) |i| {
@@ -1019,79 +1031,125 @@ inline fn simdMax(vals: []const f32) f32 {
     return m;
 }
 
+/// SIMD-block cutoff-skipping pruned exp-sum: skips `VecLen` (4/8) cold logits at once
+/// with a single vector compare, cutting 51,865 scalar branches down by 4x–8x!
+inline fn simdPrunedExpSum(vals: []const f32, max_v: f32, cutoff: f32) f64 {
+    const cut_v: Vec = @splat(cutoff);
+    var sum: f64 = 0.0;
+    var i: usize = 0;
+    while (i + VecLen <= vals.len) : (i += VecLen) {
+        const v: Vec = vals[i..][0..VecLen].*;
+        if (@reduce(.Or, v > cut_v)) {
+            const arr: [VecLen]f32 = v;
+            inline for (0..VecLen) |lane| {
+                if (arr[lane] > cutoff) sum += @exp(@as(f64, arr[lane] - max_v));
+            }
+        }
+    }
+    while (i < vals.len) : (i += 1) {
+        if (vals[i] > cutoff) sum += @exp(@as(f64, vals[i] - max_v));
+    }
+    return sum;
+}
+
+inline fn simdLocateMax(vals: []const f32, max_v: f32) usize {
+    const mv: Vec = @splat(max_v);
+    var i: usize = 0;
+    while (i + VecLen <= vals.len) : (i += VecLen) {
+        const v: Vec = vals[i..][0..VecLen].*;
+        if (@reduce(.Or, v == mv)) {
+            const arr: [VecLen]f32 = v;
+            inline for (0..VecLen) |lane| {
+                if (arr[lane] == max_v) return i + lane;
+            }
+        }
+    }
+    while (i < vals.len) : (i += 1) {
+        if (vals[i] == max_v) return i;
+    }
+    return 0;
+}
+
 fn computeNoSpeechProb(logits: []const f32, no_speech_id: u32) f32 {
     if (no_speech_id >= logits.len) return 0.0;
     const m = simdMax(logits);
     const ns = logits[no_speech_id];
     if (ns < m - 22.0) return 0.0;
-    const cutoff = m - 22.0;
-    var sum: f64 = 0.0;
-    for (logits) |v| {
-        if (v > cutoff) sum += @exp(@as(f64, v - m));
-    }
+    const sum = simdPrunedExpSum(logits, m, m - 22.0);
     return @floatCast(@exp(@as(f64, ns - m)) / sum);
 }
 
 fn pickToken(logits: []const f32, temp: f32, rng: std.Random) struct { id: u32, logprob: f32 } {
-    // Fast SIMD max + exact argmax locate
+    // Fast SIMD max + SIMD-block argmax locate
     const max_v = simdMax(logits);
-    var max_i: usize = 0;
-    for (logits, 0..) |v, i| {
-        if (v == max_v) {
-            max_i = i;
-            break;
-        }
-    }
-    // Prune negligible logits (`v < max_v - 22.0` contributes < 2.8e-10), cutting 51k scalar
-    // `exp()` calls per token down to ~10-50 calls (saves ~10-12ms per chunk with <1e-5 error)!
-    var sum: f64 = 0.0;
+    const max_i = simdLocateMax(logits, max_v);
+    // Prune negligible logits (`v < max_v - 22.0` contributes < 2.8e-10) via SIMD block skip!
     if (temp <= 1e-4) {
-        const cutoff = max_v - 22.0;
-        for (logits) |v| {
-            if (v > cutoff) sum += @exp(@as(f64, v - max_v));
-        }
+        const sum = simdPrunedExpSum(logits, max_v, max_v - 22.0);
         const lp: f32 = @floatCast(-@log(sum));
         return .{ .id = @intCast(max_i), .logprob = lp };
     }
 
-    // Temperature sampling (pruned tail)
+    // Temperature sampling (SIMD-block pruned tail)
     const inv_t: f64 = 1.0 / @as(f64, temp);
     const t_cutoff: f32 = max_v - 22.0 * temp;
-    for (logits) |v| {
-        if (v > t_cutoff) sum += @exp(@as(f64, v - max_v) * inv_t);
+    const t_cut_v: Vec = @splat(t_cutoff);
+    var sum: f64 = 0.0;
+    var i: usize = 0;
+    while (i + VecLen <= logits.len) : (i += VecLen) {
+        const v: Vec = logits[i..][0..VecLen].*;
+        if (@reduce(.Or, v > t_cut_v)) {
+            const arr: [VecLen]f32 = v;
+            inline for (0..VecLen) |lane| {
+                if (arr[lane] > t_cutoff) sum += @exp(@as(f64, arr[lane] - max_v) * inv_t);
+            }
+        }
+    }
+    while (i < logits.len) : (i += 1) {
+        if (logits[i] > t_cutoff) sum += @exp(@as(f64, logits[i] - max_v) * inv_t);
     }
     const r = rng.float(f64) * sum;
     var acc: f64 = 0.0;
     var chosen: usize = max_i;
-    for (logits, 0..) |v, i| {
-        if (v <= t_cutoff) continue;
-        acc += @exp(@as(f64, v - max_v) * inv_t);
-        if (acc >= r) {
-            chosen = i;
-            break;
+    i = 0;
+    blk_choose: {
+        while (i + VecLen <= logits.len) : (i += VecLen) {
+            const v: Vec = logits[i..][0..VecLen].*;
+            if (@reduce(.Or, v > t_cut_v)) {
+                const arr: [VecLen]f32 = v;
+                inline for (0..VecLen) |lane| {
+                    if (arr[lane] > t_cutoff) {
+                        acc += @exp(@as(f64, arr[lane] - max_v) * inv_t);
+                        if (acc >= r) {
+                            chosen = i + lane;
+                            break :blk_choose;
+                        }
+                    }
+                }
+            }
+        }
+        while (i < logits.len) : (i += 1) {
+            if (logits[i] <= t_cutoff) continue;
+            acc += @exp(@as(f64, logits[i] - max_v) * inv_t);
+            if (acc >= r) {
+                chosen = i;
+                break :blk_choose;
+            }
         }
     }
-    // Logprob under unscaled distribution (pruned tail)
-    const raw_cutoff = max_v - 22.0;
-    var raw_sum: f64 = 0.0;
-    for (logits) |v| {
-        if (v > raw_cutoff) raw_sum += @exp(@as(f64, v - max_v));
-    }
+    // Logprob under unscaled distribution (SIMD-block pruned tail)
+    const raw_sum = simdPrunedExpSum(logits, max_v, max_v - 22.0);
     const lp: f32 = @floatCast(@as(f64, logits[chosen] - max_v) - @log(raw_sum));
     return .{ .id = @intCast(chosen), .logprob = lp };
 }
 
-/// Compute exact top-K token IDs & log-probabilities directly from raw logits using pruned-exp
-/// log-sum-exp (avoids 51,800+ scalar `exp()` calls & 207 KB writes per beam search step!).
+/// Compute exact top-K token IDs & log-probabilities directly from raw logits using SIMD-skipped
+/// pruned-exp log-sum-exp (avoids 51,800+ scalar `exp()` calls & 207 KB writes per beam step!).
 fn topKLogProbs(logits: []const f32, k: usize, out_ids: []u32, out_lps: []f32) usize {
     const count = topK(logits, k, out_ids, out_lps);
     if (count == 0) return 0;
     const max_v = out_lps[0];
-    const cutoff = max_v - 22.0;
-    var sum: f64 = 0.0;
-    for (logits) |v| {
-        if (v > cutoff) sum += @exp(@as(f64, v - max_v));
-    }
+    const sum = simdPrunedExpSum(logits, max_v, max_v - 22.0);
     const lse: f32 = max_v + @as(f32, @floatCast(@log(sum)));
     for (0..count) |i| out_lps[i] -= lse;
     return count;
@@ -1099,19 +1157,44 @@ fn topKLogProbs(logits: []const f32, k: usize, out_ids: []u32, out_lps: []f32) u
 
 fn topK(logprobs: []const f32, k: usize, out_ids: []u32, out_vals: []f32) usize {
     const kk = @min(k, out_ids.len);
+    if (kk == 0) return 0;
     for (0..kk) |i| {
         out_vals[i] = -math.inf(f32);
         out_ids[i] = 0;
     }
-    for (logprobs, 0..) |v, idx| {
-        if (v <= out_vals[kk - 1]) continue;
+    var thresh: f32 = -math.inf(f32);
+    var thresh_v: Vec = @splat(thresh);
+    var idx: usize = 0;
+    while (idx + VecLen <= logprobs.len) : (idx += VecLen) {
+        const v: Vec = logprobs[idx..][0..VecLen].*;
+        if (!@reduce(.Or, v > thresh_v)) continue;
+        const arr: [VecLen]f32 = v;
+        inline for (0..VecLen) |lane| {
+            const val = arr[lane];
+            if (val > thresh) {
+                var pos = kk - 1;
+                while (pos > 0 and val > out_vals[pos - 1]) : (pos -= 1) {
+                    out_vals[pos] = out_vals[pos - 1];
+                    out_ids[pos] = out_ids[pos - 1];
+                }
+                out_vals[pos] = val;
+                out_ids[pos] = @intCast(idx + lane);
+                thresh = out_vals[kk - 1];
+            }
+        }
+        thresh_v = @splat(thresh);
+    }
+    while (idx < logprobs.len) : (idx += 1) {
+        const val = logprobs[idx];
+        if (val <= thresh) continue;
         var pos = kk - 1;
-        while (pos > 0 and v > out_vals[pos - 1]) : (pos -= 1) {
+        while (pos > 0 and val > out_vals[pos - 1]) : (pos -= 1) {
             out_vals[pos] = out_vals[pos - 1];
             out_ids[pos] = out_ids[pos - 1];
         }
-        out_vals[pos] = v;
+        out_vals[pos] = val;
         out_ids[pos] = @intCast(idx);
+        thresh = out_vals[kk - 1];
     }
     var count: usize = 0;
     for (0..kk) |i| {
