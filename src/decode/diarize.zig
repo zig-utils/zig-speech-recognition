@@ -4,8 +4,12 @@
 //! then clusters segments via average-linkage cosine agglomerative clustering into
 //! `SPEAKER_00`, `SPEAKER_01`, ...
 const std = @import("std");
+const builtin = @import("builtin");
 const math = std.math;
 const audio = @import("audio");
+
+const VecLen: usize = if (builtin.cpu.arch == .x86_64) 8 else 4;
+const Vec = @Vector(VecLen, f32);
 
 pub const EMBED_DIM: usize = 44; // 20 MFCC means + 20 MFCC stds + centroid + ZCR + F0 pitch mean & std
 
@@ -86,13 +90,17 @@ const DiarizeTables = struct {
     }
 };
 
+const diarize_tables: DiarizeTables = blk: {
+    @setEvalBranchQuota(200_000);
+    break :blk DiarizeTables.init();
+};
+
 /// Compute an L2-normalized 44-dim acoustic speaker embedding for a 16 kHz mono speech segment.
 pub fn extractSpeakerEmbedding(allocator: std.mem.Allocator, pcm_16k: []const f32) ![EMBED_DIM]f32 {
     if (pcm_16k.len < 400) return @splat(0.0);
-    const tables = DiarizeTables.init();
     var fft = try audio.FFT.init(allocator, DIAR_N_FFT);
     defer fft.deinit();
-    return extractSpeakerEmbeddingWithTables(&tables, &fft, pcm_16k);
+    return extractSpeakerEmbeddingWithTables(&diarize_tables, &fft, pcm_16k);
 }
 
 fn extractSpeakerEmbeddingWithTables(tables: *const DiarizeTables, fft: *audio.FFT, pcm_16k: []const f32) [EMBED_DIM]f32 {
@@ -175,17 +183,62 @@ fn extractSpeakerEmbeddingWithTables(tables: *const DiarizeTables, fft: *audio.F
         if (p_total > 1e-9) centroid_sum += (weighted_f / p_total) / @as(f64, @floatFromInt(n_bins));
         zcr_sum += @as(f64, @floatFromInt(zc)) / @as(f64, @floatFromInt(n_fft));
 
-        // SIMD autocorrelation F0 pitch estimation over human vocal range [75 Hz .. 350 Hz]
+        // 4-lag unrolled SIMD autocorrelation F0 pitch over human vocal range [75 Hz .. 350 Hz]:
+        // shares each loaded `frame[idx..idx+VecLen]` vector across 4 lags simultaneously (4x less load traffic!).
         if (energy > 1e-3) {
             var best_corr: f32 = 0.0;
             var best_lag: usize = 0;
             var lag: usize = 46;
+            while (lag + 6 <= 213) : (lag += 8) {
+                const lim = n_fft - (lag + 6);
+                var c0: Vec = @splat(0.0);
+                var c1: Vec = @splat(0.0);
+                var c2: Vec = @splat(0.0);
+                var c3: Vec = @splat(0.0);
+                var idx: usize = 0;
+                while (idx + VecLen <= lim) : (idx += VecLen) {
+                    const fv: Vec = frame[idx..][0..VecLen].*;
+                    c0 = @mulAdd(Vec, fv, frame[idx + lag + 0 ..][0..VecLen].*, c0);
+                    c1 = @mulAdd(Vec, fv, frame[idx + lag + 2 ..][0..VecLen].*, c1);
+                    c2 = @mulAdd(Vec, fv, frame[idx + lag + 4 ..][0..VecLen].*, c2);
+                    c3 = @mulAdd(Vec, fv, frame[idx + lag + 6 ..][0..VecLen].*, c3);
+                }
+                var s0 = @reduce(.Add, c0);
+                var s1 = @reduce(.Add, c1);
+                var s2 = @reduce(.Add, c2);
+                var s3 = @reduce(.Add, c3);
+                // Finish each lag's exact tail up to `n_fft - (lag + 2*k)`
+                var t0 = idx;
+                while (t0 < n_fft - lag) : (t0 += 1) s0 += frame[t0] * frame[t0 + lag];
+                var t1 = idx;
+                while (t1 < n_fft - (lag + 2)) : (t1 += 1) s1 += frame[t1] * frame[t1 + lag + 2];
+                var t2 = idx;
+                while (t2 < n_fft - (lag + 4)) : (t2 += 1) s2 += frame[t2] * frame[t2 + lag + 4];
+                var t3 = idx;
+                while (t3 < n_fft - (lag + 6)) : (t3 += 1) s3 += frame[t3] * frame[t3 + lag + 6];
+                if (s0 > best_corr) {
+                    best_corr = s0;
+                    best_lag = lag;
+                }
+                if (s1 > best_corr) {
+                    best_corr = s1;
+                    best_lag = lag + 2;
+                }
+                if (s2 > best_corr) {
+                    best_corr = s2;
+                    best_lag = lag + 4;
+                }
+                if (s3 > best_corr) {
+                    best_corr = s3;
+                    best_lag = lag + 6;
+                }
+            }
             while (lag <= 213) : (lag += 2) {
                 const lim = n_fft - lag;
-                var cv: @Vector(4, f32) = @splat(0.0);
+                var cv: Vec = @splat(0.0);
                 var idx: usize = 0;
-                while (idx + 4 <= lim) : (idx += 4) {
-                    cv = @mulAdd(@Vector(4, f32), frame[idx..][0..4].*, frame[idx + lag ..][0..4].*, cv);
+                while (idx + VecLen <= lim) : (idx += VecLen) {
+                    cv = @mulAdd(Vec, frame[idx..][0..VecLen].*, frame[idx + lag ..][0..VecLen].*, cv);
                 }
                 var c_sum = @reduce(.Add, cv);
                 while (idx < lim) : (idx += 1) c_sum += frame[idx] * frame[idx + lag];
@@ -275,10 +328,10 @@ fn extractSpeakerEmbeddingWithTables(tables: *const DiarizeTables, fft: *audio.F
 }
 
 fn cosineSim(a: *const [EMBED_DIM]f32, b: *const [EMBED_DIM]f32) f32 {
-    var dv: @Vector(4, f32) = @splat(0.0);
+    var dv: Vec = @splat(0.0);
     var i: usize = 0;
-    while (i + 4 <= EMBED_DIM) : (i += 4) {
-        dv = @mulAdd(@Vector(4, f32), a[i..][0..4].*, b[i..][0..4].*, dv);
+    while (i + VecLen <= EMBED_DIM) : (i += VecLen) {
+        dv = @mulAdd(Vec, a[i..][0..VecLen].*, b[i..][0..VecLen].*, dv);
     }
     var dot = @reduce(.Add, dv);
     while (i < EMBED_DIM) : (i += 1) dot += a[i] * b[i];
@@ -301,7 +354,7 @@ pub fn diarizeSegments(
         return labels;
     }
 
-    const tables = DiarizeTables.init();
+    const tables = &diarize_tables;
 
     const embeds = try allocator.alloc([EMBED_DIM]f32, n);
     defer allocator.free(embeds);
@@ -314,7 +367,7 @@ pub fn diarizeSegments(
             const s0 = @min(pcm_16k.len, (@as(usize, seg.start_ms) * 16_000) / 1000);
             const s1 = @min(pcm_16k.len, (@as(usize, seg.end_ms) * 16_000) / 1000);
             embeds[i] = if (s1 > s0)
-                extractSpeakerEmbeddingWithTables(&tables, &fft, pcm_16k[s0..s1])
+                extractSpeakerEmbeddingWithTables(tables, &fft, pcm_16k[s0..s1])
             else
                 @splat(0.0);
         }
@@ -334,7 +387,7 @@ pub fn diarizeSegments(
             next_idx: std.atomic.Value(usize) = .init(0),
         };
         var dctx = DiarizeCtx{
-            .tables = &tables,
+            .tables = tables,
             .pcm_16k = pcm_16k,
             .segments = segments,
             .embeds = embeds,
