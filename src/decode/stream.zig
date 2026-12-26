@@ -2,11 +2,16 @@
 //! confirmation algorithm (longest common word prefix across consecutive overlapping hypotheses)
 //! + rolling 30s PCM ring buffer + VAD silence trimming!
 const std = @import("std");
+const builtin = @import("builtin");
 const wm_mod = @import("../model/WhisperModel.zig");
 const mel_mod = @import("../audio/mel.zig");
 const engine = @import("../model/Engine.zig");
 const kv_mod = @import("../tensor/kv_cache.zig");
 const decoder = @import("decoder.zig");
+const redact_mod = @import("redact.zig");
+
+const VecLen: usize = if (builtin.cpu.arch == .x86_64) 8 else 4;
+const Vec = @Vector(VecLen, f32);
 
 pub const StreamOptions = struct {
     /// Minimum newly arrived audio before re-decoding (ms).
@@ -19,6 +24,8 @@ pub const StreamOptions = struct {
     silence_rms_threshold: f32 = 0.004,
     /// Trailing silence duration (ms) that automatically commits pending tentative words & resets window.
     silence_commit_ms: u32 = 1200,
+    /// Optional real-time PII redaction categories applied to live streaming hypotheses.
+    redact: []const redact_mod.RedactCategory = &.{},
     decode: decoder.DecodeOptions = .{
         .without_timestamps = true,
         .temperature_fallback = false,
@@ -53,9 +60,10 @@ pub const StreamSession = struct {
     extra_hyps: [6][]u8 = @splat(&.{}),
     extra_count: usize = 0,
     confirmed_prefix_len: usize = 0,
-    /// Reusable CrossKVCache & EncodeWorkspace across streaming steps (zero per-step multi-MB alloc/free!).
+    /// Reusable CrossKVCache, EncodeWorkspace, & lazy Redactor across streaming steps!
     cross_kv: ?kv_mod.CrossKVCache = null,
     enc_ws: engine.EncodeWorkspace = .{},
+    redactor: ?redact_mod.Redactor = null,
 
     pub fn init(allocator: std.mem.Allocator, model: *const wm_mod.WhisperModel, opts: StreamOptions) StreamSession {
         return .{
@@ -72,6 +80,7 @@ pub const StreamSession = struct {
         for (self.extra_hyps[0..self.extra_count]) |eh| self.allocator.free(eh);
         if (self.cross_kv) |*ckv| ckv.deinit(self.allocator);
         self.enc_ws.deinit(self.allocator);
+        if (self.redactor) |*r| r.deinit();
     }
 
     pub fn reset(self: *StreamSession) void {
@@ -91,11 +100,11 @@ pub const StreamSession = struct {
 
     fn bufferRms(samples: []const f32) f32 {
         if (samples.len == 0) return 0.0;
-        var sq_v: @Vector(4, f32) = @splat(0.0);
+        var sq_v: Vec = @splat(0.0);
         var i: usize = 0;
-        while (i + 4 <= samples.len) : (i += 4) {
-            const sv: @Vector(4, f32) = samples[i..][0..4].*;
-            sq_v = @mulAdd(@Vector(4, f32), sv, sv, sq_v);
+        while (i + VecLen <= samples.len) : (i += VecLen) {
+            const sv: Vec = samples[i..][0..VecLen].*;
+            sq_v = @mulAdd(Vec, sv, sv, sq_v);
         }
         var sq: f64 = @reduce(.Add, sq_v);
         while (i < samples.len) : (i += 1) sq += @as(f64, samples[i]) * @as(f64, samples[i]);
@@ -190,7 +199,7 @@ pub const StreamSession = struct {
         }
         errdefer self.allocator.free(newly_confirmed);
 
-        const tentative = try self.allocator.dupe(u8, std.mem.trim(u8, hyp[self.confirmed_prefix_len..], " "));
+        var tentative = try self.allocator.dupe(u8, std.mem.trim(u8, hyp[self.confirmed_prefix_len..], " "));
         errdefer self.allocator.free(tentative);
 
         if (req_extra > 0 and self.prev_hypothesis.len > 0) {
@@ -208,12 +217,22 @@ pub const StreamSession = struct {
             self.prev_hypothesis = try self.allocator.dupe(u8, hyp);
         }
 
-        // Trim rolling window if it exceeds `max_window_ms`, carrying over confirmed context tokens!
+        // Trim rolling window if it exceeds `max_window_ms`, committing any unconfirmed words
+        // so continuous >24s speech never silently drops tentative words on window rotation!
         const max_samples: usize = (@as(usize, self.opts.max_window_ms) * 16_000) / 1000;
         if (self.pcm_buf.items.len > max_samples) {
-            if (self.confirmed_prefix_len > 0 and self.confirmed_prefix_len <= self.prev_hypothesis.len) {
-                const confirmed_slice = self.prev_hypothesis[0..self.confirmed_prefix_len];
-                if (self.model.tokenizer.encode(self.allocator, confirmed_slice)) |toks| {
+            if (tentative.len > 0) {
+                const merged = if (newly_confirmed.len > 0)
+                    try std.mem.concat(self.allocator, u8, &.{ newly_confirmed, " ", tentative })
+                else
+                    try self.allocator.dupe(u8, tentative);
+                self.allocator.free(newly_confirmed);
+                newly_confirmed = merged;
+                self.allocator.free(tentative);
+                tentative = try self.allocator.dupe(u8, "");
+            }
+            if (self.prev_hypothesis.len > 0) {
+                if (self.model.tokenizer.encode(self.allocator, self.prev_hypothesis)) |toks| {
                     defer self.allocator.free(toks);
                     try self.prompt_tokens.appendSlice(self.allocator, toks);
                     if (self.prompt_tokens.items.len > 96) {
@@ -296,7 +315,14 @@ pub const StreamSession = struct {
         const dur_ms: u32 = @intCast((self.pcm_buf.items.len * 1000) / 16_000);
         const res = try decoder.decodeChunk(self.allocator, self.model, cross_kv, dur_ms, dec_opts);
         defer res.deinit(self.allocator);
-        return self.allocator.dupe(u8, std.mem.trim(u8, res.text, " \t\r\n"));
+        const trimmed = std.mem.trim(u8, res.text, " \t\r\n");
+        if (self.opts.redact.len > 0) {
+            if (self.redactor == null) {
+                self.redactor = try redact_mod.Redactor.init(self.allocator, self.opts.redact);
+            }
+            return self.redactor.?.redact(self.allocator, trimmed);
+        }
+        return self.allocator.dupe(u8, trimmed);
     }
 };
 

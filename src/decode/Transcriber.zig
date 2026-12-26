@@ -345,6 +345,12 @@ pub fn transcribePcm16k(
                         w.text = &.{};
                     }
                     seg_words = wlist;
+                    // Redact aligned word timings whenever this segment contained PII (O(1) skip on clean segments!)
+                    if (redactor) |*r| {
+                        if (!std.mem.eql(u8, seg_text, sub_trim)) {
+                            try r.redactWords(allocator, &seg_words);
+                        }
+                    }
                 }
             }
 
