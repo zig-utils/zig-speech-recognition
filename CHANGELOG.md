@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.1.27 (2026-12-25)
+
+[Compare changes](https://github.com/zig-utils/zig-speech-recognition/compare/v0.1.26...v0.1.27)
+
+### Performance Improvements
+
+- **safetensors,moonshine,cli**: single-slab loadVocabJson, zero-copy mmap Moonshine loader, and live stream --redact ([`9cab00a`](https://github.com/zig-utils/zig-speech-recognition/commit/9cab00abf3128556657570dcfc7dd899fbca8a9c)) by [@chrisbbreuer](https://github.com/chrisbbreuer)
+- **quant,gemm,gguf**: stride-prefetched F16/BF16 GEMV, SIMD quantizeRowBF16, and BF16 GGUF v3 export ([`e8f15d0`](https://github.com/zig-utils/zig-speech-recognition/commit/e8f15d0e51167b46292a10a6fd1a5a6d7ef4c9e9)) by [@chrisbbreuer](https://github.com/chrisbbreuer)
+- **ingest**: 8-wide bulk SIMD AudioFrame extraction for s16le/f32le/s32le mono and stereo ([`4e949f9`](https://github.com/zig-utils/zig-speech-recognition/commit/4e949f9730d2b483d69806768fe1f0adf1843f02)) by [@chrisbbreuer](https://github.com/chrisbbreuer)
+
+### Bug Fixes
+
+- **redact,transcriber,stream**: zero-leak word-span PII redaction, streaming redact, and window-rotation word preservation ([`95c7d49`](https://github.com/zig-utils/zig-speech-recognition/commit/95c7d4904195409d0ce3eb527df44a17191b2657)) by [@chrisbbreuer](https://github.com/chrisbbreuer)
+
+### Contributors
+
+- [@chrisbbreuer](https://github.com/chrisbbreuer)
+
 ## v0.1.26 (2026-12-25)
 
 [Compare changes](https://github.com/zig-utils/zig-speech-recognition/compare/v0.1.25...v0.1.26)
