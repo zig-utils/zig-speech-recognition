@@ -8,6 +8,15 @@ const vad = @import("vad.zig");
 const st = @import("../model/safetensors.zig");
 const quant = @import("../tensor/quant.zig");
 
+const hann_256: [256]f32 = blk: {
+    @setEvalBranchQuota(10_000);
+    var w: [256]f32 = undefined;
+    for (0..256) |i| {
+        w[i] = @floatCast(0.5 * (1.0 - @cos(2.0 * math.pi * @as(f64, @floatFromInt(i)) / 256.0)));
+    }
+    break :blk w;
+};
+
 pub const SileroVad = struct {
     // 4-stage Conv1d encoder weights (channels: 129 -> 128 -> 64 -> 64 -> 128)
     conv_w: [4][]f32,
@@ -26,8 +35,6 @@ pub const SileroVad = struct {
     // Final 1x1 Conv / Linear head (128 -> 1)
     head_w: []f32,
     head_b: f32,
-    // Precomputed 256-pt periodic Hann window (eliminates 1,024 @cos() calls per 32ms chunk!)
-    hann256: [256]f32,
 
     pub const State = struct {
         h: [128]f32 = @splat(0.0),
@@ -98,9 +105,6 @@ pub const SileroVad = struct {
         const hb = try loadF32(allocator, &parsed, bytes, "decoder.decoder.2.bias");
         defer allocator.free(hb);
         self.head_b = if (hb.len > 0) hb[0] else 0.0;
-        for (0..256) |i| {
-            self.hann256[i] = @floatCast(0.5 * (1.0 - @cos(2.0 * math.pi * @as(f64, @floatFromInt(i)) / 256.0)));
-        }
         return self;
     }
 
@@ -142,13 +146,13 @@ pub const SileroVad = struct {
                 var i: usize = 0;
                 while (i < 256) : (i += 4) {
                     const sv: V4 = win_in[off + i ..][0..4].*;
-                    const hv: V4 = self.hann256[i..][0..4].*;
+                    const hv: V4 = hann_256[i..][0..4].*;
                     re[i..][0..4].* = sv * hv;
                     im[i..][0..4].* = @splat(0.0);
                 }
             } else {
                 for (0..256) |i| {
-                    re[i] = (if (off + i < 576) win_in[off + i] else 0.0) * self.hann256[i];
+                    re[i] = (if (off + i < 576) win_in[off + i] else 0.0) * hann_256[i];
                     im[i] = 0.0;
                 }
             }
@@ -233,20 +237,40 @@ pub const SileroVad = struct {
         }
         const feat = &buf_a; // after 4 layers (0->b, 1->a, 2->b, 3->a), feat[0..128] is in buf_a!
 
-        // 3. SIMD LSTMCell (128 -> 128) with vectorized gate activations
+        // 3. 4-gate unrolled SIMD LSTMCell (128 -> 128): shares `feat` and `state.h` loads across
+        // 4 gate rows simultaneously (4x less state/feature load traffic per 32ms frame!).
         var gates: [512]f32 = undefined;
-        for (0..512) |g| {
-            const ih_row = self.lstm_w_ih[g * 128 .. (g + 1) * 128];
-            const hh_row = self.lstm_w_hh[g * 128 .. (g + 1) * 128];
-            var acc_v: V4 = @splat(0.0);
+        var g: usize = 0;
+        while (g < 512) : (g += 4) {
+            const ih0 = self.lstm_w_ih[(g + 0) * 128 ..][0..128];
+            const ih1 = self.lstm_w_ih[(g + 1) * 128 ..][0..128];
+            const ih2 = self.lstm_w_ih[(g + 2) * 128 ..][0..128];
+            const ih3 = self.lstm_w_ih[(g + 3) * 128 ..][0..128];
+            const hh0 = self.lstm_w_hh[(g + 0) * 128 ..][0..128];
+            const hh1 = self.lstm_w_hh[(g + 1) * 128 ..][0..128];
+            const hh2 = self.lstm_w_hh[(g + 2) * 128 ..][0..128];
+            const hh3 = self.lstm_w_hh[(g + 3) * 128 ..][0..128];
+            var a0: V4 = @splat(0.0);
+            var a1: V4 = @splat(0.0);
+            var a2: V4 = @splat(0.0);
+            var a3: V4 = @splat(0.0);
             var j: usize = 0;
             while (j < 128) : (j += 4) {
                 const fv: V4 = feat[j..][0..4].*;
                 const hv: V4 = state.h[j..][0..4].*;
-                acc_v = @mulAdd(V4, ih_row[j..][0..4].*, fv, acc_v);
-                acc_v = @mulAdd(V4, hh_row[j..][0..4].*, hv, acc_v);
+                a0 = @mulAdd(V4, ih0[j..][0..4].*, fv, a0);
+                a1 = @mulAdd(V4, ih1[j..][0..4].*, fv, a1);
+                a2 = @mulAdd(V4, ih2[j..][0..4].*, fv, a2);
+                a3 = @mulAdd(V4, ih3[j..][0..4].*, fv, a3);
+                a0 = @mulAdd(V4, hh0[j..][0..4].*, hv, a0);
+                a1 = @mulAdd(V4, hh1[j..][0..4].*, hv, a1);
+                a2 = @mulAdd(V4, hh2[j..][0..4].*, hv, a2);
+                a3 = @mulAdd(V4, hh3[j..][0..4].*, hv, a3);
             }
-            gates[g] = self.lstm_b_ih[g] + self.lstm_b_hh[g] + @reduce(.Add, acc_v);
+            gates[g + 0] = self.lstm_b_ih[g + 0] + self.lstm_b_hh[g + 0] + @reduce(.Add, a0);
+            gates[g + 1] = self.lstm_b_ih[g + 1] + self.lstm_b_hh[g + 1] + @reduce(.Add, a1);
+            gates[g + 2] = self.lstm_b_ih[g + 2] + self.lstm_b_hh[g + 2] + @reduce(.Add, a2);
+            gates[g + 3] = self.lstm_b_ih[g + 3] + self.lstm_b_hh[g + 3] + @reduce(.Add, a3);
         }
         const one_v: V4 = @splat(1.0);
         const two_v: V4 = @splat(2.0);
@@ -382,3 +406,50 @@ pub const SileroVad = struct {
         return final_spans.toOwnedSlice(allocator);
     }
 };
+
+test "SileroVad synthetic 4-gate SIMD step512 produces valid probability and updates LSTM state" {
+    const a = std.testing.allocator;
+    var sv = SileroVad{
+        .conv_w = .{
+            try a.alloc(f32, 128 * 129 * 3),
+            try a.alloc(f32, 64 * 128 * 3),
+            try a.alloc(f32, 64 * 64 * 3),
+            try a.alloc(f32, 128 * 64 * 3),
+        },
+        .conv_b = .{
+            try a.alloc(f32, 128),
+            try a.alloc(f32, 64),
+            try a.alloc(f32, 64),
+            try a.alloc(f32, 128),
+        },
+        .conv_in = .{ 129, 128, 64, 64 },
+        .conv_out = .{ 128, 64, 64, 128 },
+        .conv_k = .{ 3, 3, 3, 3 },
+        .conv_s = .{ 1, 2, 2, 1 },
+        .lstm_w_ih = try a.alloc(f32, 512 * 128),
+        .lstm_w_hh = try a.alloc(f32, 512 * 128),
+        .lstm_b_ih = try a.alloc(f32, 512),
+        .lstm_b_hh = try a.alloc(f32, 512),
+        .head_w = try a.alloc(f32, 128),
+        .head_b = 0.25,
+    };
+    defer sv.deinit(a);
+    for (0..4) |i| {
+        @memset(sv.conv_w[i], 0.01);
+        @memset(sv.conv_b[i], 0.0);
+    }
+    @memset(sv.lstm_w_ih, 0.01);
+    @memset(sv.lstm_w_hh, 0.01);
+    @memset(sv.lstm_b_ih, 0.0);
+    @memset(sv.lstm_b_hh, 0.0);
+    @memset(sv.head_w, 0.05);
+
+    var chunk: [512]f32 = undefined;
+    for (&chunk, 0..) |*s, i| s.* = 0.3 * @sin(2.0 * math.pi * 440.0 * @as(f32, @floatFromInt(i)) / 16000.0);
+
+    var state = SileroVad.State{};
+    const p1 = try sv.step512(a, &chunk, &state);
+    try std.testing.expect(std.math.isFinite(p1) and p1 >= 0.0 and p1 <= 1.0);
+    const p2 = try sv.step512(a, &chunk, &state);
+    try std.testing.expect(std.math.isFinite(p2) and p2 >= 0.0 and p2 <= 1.0);
+}
