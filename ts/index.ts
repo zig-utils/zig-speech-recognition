@@ -145,7 +145,7 @@ export interface ModelInfo {
   n_text_layer: number
 }
 
-export type QuantType = 'f32' | 'f16' | 'q8_0' | 'q5_1' | 'q5_0' | 'q4_1' | 'q4_0'
+export type QuantType = 'f32' | 'f16' | 'bf16' | 'q8_0' | 'q5_1' | 'q5_0' | 'q4_1' | 'q4_0'
 
 export type OutputFormat = 'txt' | 'json' | 'verbose_json' | 'jsonl' | 'md' | 'html' | 'srt' | 'vtt' | 'tsv' | 'csv' | 'lrc' | 'ass'
 

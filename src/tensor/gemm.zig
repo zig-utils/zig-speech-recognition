@@ -750,6 +750,21 @@ fn linearQuantSlice(
                     y[j..][0..8].* = dots;
                 }
             }
+        } else if (w.qtype == .f16 or w.qtype == .bf16) {
+            const rb = w.rowBytes();
+            const V8 = @Vector(8, f32);
+            while (j + 8 <= n_end) : (j += 8) {
+                const pref = j + 16 <= n_end;
+                const dots = if (w.qtype == .f16)
+                    quant.vecDot8F16Stride(w.bytes.ptr + j * rb, rb, x, pref)
+                else
+                    quant.vecDot8BF16Stride(w.bytes.ptr + j * rb, rb, x, pref);
+                if (bias) |b| {
+                    y[j..][0..8].* = @as(V8, dots) + @as(V8, b[j..][0..8].*);
+                } else {
+                    y[j..][0..8].* = dots;
+                }
+            }
         } else {
             const V8 = @Vector(8, f32);
             while (j + 8 <= n_end) : (j += 8) {

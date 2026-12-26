@@ -135,6 +135,27 @@ pub fn quantizeRowF16(src: []const f32, dst: []u8) void {
     while (i < src.len) : (i += 1) writeF16(dst[i * 2 ..][0..2], src[i]);
 }
 
+/// 8-wide SIMD IEEE-754 round-to-nearest-even `f32 -> bf16` quantizer (PyTorch/GGUF exact!).
+pub fn quantizeRowBF16(src: []const f32, dst: []u8) void {
+    const out_u = std.mem.bytesAsSlice(u16, dst[0 .. src.len * 2]);
+    const bias_v: @Vector(8, u32) = @splat(0x7FFF);
+    const one_v: @Vector(8, u32) = @splat(1);
+    const sh16: @Vector(8, u5) = @splat(16);
+    var i: usize = 0;
+    while (i + 8 <= src.len) : (i += 8) {
+        const bits: @Vector(8, u32) = @bitCast(@as(@Vector(8, f32), src[i..][0..8].*));
+        const lsb = (bits >> sh16) & one_v;
+        const rounded = bits +% bias_v +% lsb;
+        const bf: @Vector(8, u16) = @truncate(rounded >> sh16);
+        out_u[i..][0..8].* = bf;
+    }
+    while (i < src.len) : (i += 1) {
+        const bits: u32 = @bitCast(src[i]);
+        const rounded = bits +% 0x7FFF +% ((bits >> 16) & 1);
+        std.mem.writeInt(u16, dst[i * 2 ..][0..2], @truncate(rounded >> 16), .little);
+    }
+}
+
 pub fn quantizeRowQ4_0(src: []const f32, dst: []u8) void {
     const n_blocks = src.len / 32;
     const V8 = @Vector(8, f32);
@@ -1947,6 +1968,87 @@ pub fn vecDot8Q5_0Stride(w_base: [*]const u8, row_bytes: usize, x_q8: []const u8
     return .{ lo[0], lo[1], lo[2], lo[3], hi[0], hi[1], hi[2], hi[3] };
 }
 
+/// Ultra-fast stride-direct 8-row `F16` GEMV kernel with hardware software prefetch!
+pub fn vecDot8F16Stride(w_base: [*]const u8, row_bytes: usize, x: []const f32, prefetch_next: bool) [8]f32 {
+    const k = x.len;
+    const p = [8][*]align(1) const f16{
+        @ptrCast(w_base),
+        @ptrCast(w_base + row_bytes),
+        @ptrCast(w_base + row_bytes * 2),
+        @ptrCast(w_base + row_bytes * 3),
+        @ptrCast(w_base + row_bytes * 4),
+        @ptrCast(w_base + row_bytes * 5),
+        @ptrCast(w_base + row_bytes * 6),
+        @ptrCast(w_base + row_bytes * 7),
+    };
+    if (prefetch_next) {
+        const next_base = w_base + row_bytes * 8;
+        @prefetch(next_base, .{ .rw = .read, .locality = 1, .cache = .data });
+        @prefetch(next_base + row_bytes * 2, .{ .rw = .read, .locality = 1, .cache = .data });
+        @prefetch(next_base + row_bytes * 4, .{ .rw = .read, .locality = 1, .cache = .data });
+        @prefetch(next_base + row_bytes * 6, .{ .rw = .read, .locality = 1, .cache = .data });
+    }
+    var vs: [8]Vec = @splat(@as(Vec, @splat(0.0)));
+    var i: usize = 0;
+    while (i + VecLen <= k) : (i += VecLen) {
+        const xv: Vec = x[i..][0..VecLen].*;
+        inline for (0..8) |wi| {
+            const hv: @Vector(VecLen, f16) = p[wi][i..][0..VecLen].*;
+            vs[wi] = @mulAdd(Vec, @as(Vec, @floatCast(hv)), xv, vs[wi]);
+        }
+    }
+    var out: [8]f32 = undefined;
+    inline for (0..8) |wi| out[wi] = @reduce(.Add, vs[wi]);
+    while (i < k) : (i += 1) {
+        const xv = x[i];
+        inline for (0..8) |wi| out[wi] += @as(f32, @floatCast(p[wi][i])) * xv;
+    }
+    return out;
+}
+
+/// Ultra-fast stride-direct 8-row `BF16` GEMV kernel with hardware software prefetch!
+pub fn vecDot8BF16Stride(w_base: [*]const u8, row_bytes: usize, x: []const f32, prefetch_next: bool) [8]f32 {
+    const k = x.len;
+    const p = [8][*]align(1) const u16{
+        @ptrCast(w_base),
+        @ptrCast(w_base + row_bytes),
+        @ptrCast(w_base + row_bytes * 2),
+        @ptrCast(w_base + row_bytes * 3),
+        @ptrCast(w_base + row_bytes * 4),
+        @ptrCast(w_base + row_bytes * 5),
+        @ptrCast(w_base + row_bytes * 6),
+        @ptrCast(w_base + row_bytes * 7),
+    };
+    if (prefetch_next) {
+        const next_base = w_base + row_bytes * 8;
+        @prefetch(next_base, .{ .rw = .read, .locality = 1, .cache = .data });
+        @prefetch(next_base + row_bytes * 2, .{ .rw = .read, .locality = 1, .cache = .data });
+        @prefetch(next_base + row_bytes * 4, .{ .rw = .read, .locality = 1, .cache = .data });
+        @prefetch(next_base + row_bytes * 6, .{ .rw = .read, .locality = 1, .cache = .data });
+    }
+    const sh: @Vector(VecLen, u5) = @splat(16);
+    var vs: [8]Vec = @splat(@as(Vec, @splat(0.0)));
+    var i: usize = 0;
+    while (i + VecLen <= k) : (i += VecLen) {
+        const xv: Vec = x[i..][0..VecLen].*;
+        inline for (0..8) |wi| {
+            const uv: @Vector(VecLen, u16) = p[wi][i..][0..VecLen].*;
+            const fw: Vec = @bitCast(@as(@Vector(VecLen, u32), uv) << sh);
+            vs[wi] = @mulAdd(Vec, fw, xv, vs[wi]);
+        }
+    }
+    var out: [8]f32 = undefined;
+    inline for (0..8) |wi| out[wi] = @reduce(.Add, vs[wi]);
+    while (i < k) : (i += 1) {
+        const xv = x[i];
+        inline for (0..8) |wi| {
+            const fw: f32 = @bitCast(@as(u32, p[wi][i]) << 16);
+            out[wi] += fw * xv;
+        }
+    }
+    return out;
+}
+
 /// Ultra-fast stride-direct 8-row `Q4_1 × Q8_0` GEMV kernel with hardware software prefetch!
 pub fn vecDot8Q4_1Stride(w_base: [*]const u8, row_bytes: usize, x_q8: []const u8, k: usize, prefetch_next: bool) [8]f32 {
     const V4 = @Vector(4, f32);
@@ -3016,12 +3118,22 @@ test "Q8_0, Q5_0, Q4_0, and F16 quantize + dequantize + fused vecDot match refer
     for (0..8) |r| try std.testing.expectApproxEqAbs(v8_q4_1[r], s8_q4_1[r], 1e-5);
 
     var w_bf16: [k * 2]u8 = undefined;
-    for (0..k) |i| {
-        const bits: u32 = @bitCast(w_f32[i]);
-        std.mem.writeInt(u16, w_bf16[i * 2 ..][0..2], @truncate(bits >> 16), .little);
-    }
+    quantizeRowBF16(&w_f32, &w_bf16);
     const m_bf16 = matMul4x4(.bf16, &w_bf16, &w_bf16, &w_bf16, &w_bf16, &x_f32, &x_f32, &x_f32, &x_f32, null, null, null, null);
     for (0..4) |r| for (0..4) |c| try std.testing.expectApproxEqAbs(ref_dot, m_bf16[r][c], 0.15);
+
+    var w8_f16: [8 * k * 2]u8 = undefined;
+    var w8_bf16: [8 * k * 2]u8 = undefined;
+    for (0..8) |r| {
+        @memcpy(w8_f16[r * k * 2 .. (r + 1) * k * 2], &w_f16);
+        @memcpy(w8_bf16[r * k * 2 .. (r + 1) * k * 2], &w_bf16);
+    }
+    const s8_f16 = vecDot8F16Stride(&w8_f16, k * 2, &x_f32, false);
+    const s8_bf16 = vecDot8BF16Stride(&w8_bf16, k * 2, &x_f32, false);
+    for (0..8) |r| {
+        try std.testing.expectApproxEqAbs(ref_dot, s8_f16[r], 0.05);
+        try std.testing.expectApproxEqAbs(ref_dot, s8_bf16[r], 0.15);
+    }
 
     const ref_q4k = vecDot(.q4_k, &q4k_blk, &x_f32, &x_q8);
     const m_q4k = matMul4x4(.q4_k, &q4k_blk, &q4k_blk, &q4k_blk, &q4k_blk, &x_f32, &x_f32, &x_f32, &x_f32, &x_q8, &x_q8, &x_q8, &x_q8);

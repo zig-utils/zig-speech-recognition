@@ -1154,6 +1154,8 @@ fn actionModelsQuantize(ctx: *cli.BaseCommand.ParseContext) !void {
         .f32
     else if (std.ascii.eqlIgnoreCase(q_name, "f16"))
         .f16
+    else if (std.ascii.eqlIgnoreCase(q_name, "bf16"))
+        .bf16
     else if (std.ascii.eqlIgnoreCase(q_name, "q8_0"))
         .q8_0
     else if (std.ascii.eqlIgnoreCase(q_name, "q5_1"))
@@ -1165,7 +1167,7 @@ fn actionModelsQuantize(ctx: *cli.BaseCommand.ParseContext) !void {
     else if (std.ascii.eqlIgnoreCase(q_name, "q4_0"))
         .q4_0
     else {
-        ctx.setDiagnostic("unsupported --type (use f32, f16, q8_0, q5_1, q5_0, q4_1, or q4_0)");
+        ctx.setDiagnostic("unsupported --type (use f32, f16, bf16, q8_0, q5_1, q5_0, q4_1, or q4_0)");
         return error.InvalidArgument;
     };
 
@@ -1436,10 +1438,10 @@ fn buildRootCommand(allocator: std.mem.Allocator) !*cli.BaseCommand {
     models_info.action = actionModelsInfo;
     _ = try models_cmd.addCommand(models_info);
 
-    const models_quant = try cli.BaseCommand.init(allocator, "quantize", "Convert/quantize a model to GGML or GGUF v3 (f32, f16, q8_0, q5_1, q5_0, q4_1, q4_0)");
+    const models_quant = try cli.BaseCommand.init(allocator, "quantize", "Convert/quantize a model to GGML or GGUF v3 (f32, f16, bf16, q8_0, q5_1, q5_0, q4_1, q4_0)");
     _ = try models_quant.addArgument(cli.Argument.init("input", "Input model path", .string));
     _ = try models_quant.addArgument(cli.Argument.init("output", "Output model path (.bin/.ggml or .gguf)", .string));
-    _ = try models_quant.addOption(cli.Option.init("type", "type", "Target quantization: f32, f16, q8_0, q5_1, q5_0, q4_1, q4_0", .string));
+    _ = try models_quant.addOption(cli.Option.init("type", "type", "Target quantization: f32, f16, bf16, q8_0, q5_1, q5_0, q4_1, q4_0", .string));
     models_quant.action = actionModelsQuantize;
     _ = try models_cmd.addCommand(models_quant);
 

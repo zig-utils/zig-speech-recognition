@@ -329,7 +329,7 @@ fn collectTensor(
         if (w.bytes.len == 0) return;
         const use_q: quant.QuantType = if (target_q.blockElements() > 1 and (w.cols % target_q.blockElements() != 0)) .f16 else target_q;
         switch (use_q) {
-            .f32, .f16, .q8_0, .q5_1, .q5_0, .q4_1, .q4_0 => {},
+            .f32, .f16, .bf16, .q8_0, .q5_1, .q5_0, .q4_1, .q4_0 => {},
             else => return error.UnsupportedQuantType,
         }
         const byte_len = w.rows * use_q.rowBytes(w.cols);
@@ -505,6 +505,7 @@ pub fn saveToBytes(allocator: std.mem.Allocator, m: *const wm_mod.WhisperModel, 
                             switch (c.use_q) {
                                 .f32 => @memcpy(row_dst, std.mem.sliceAsBytes(row_f32)),
                                 .f16 => quant.quantizeRowF16(row_f32, row_dst),
+                                .bf16 => quant.quantizeRowBF16(row_f32, row_dst),
                                 .q8_0 => quant.quantizeRowQ8_0(row_f32, row_dst),
                                 .q5_1 => quant.quantizeRowQ5_1(row_f32, row_dst),
                                 .q5_0 => quant.quantizeRowQ5_0(row_f32, row_dst),
@@ -523,6 +524,7 @@ pub fn saveToBytes(allocator: std.mem.Allocator, m: *const wm_mod.WhisperModel, 
                         switch (t.qtype) {
                             .f32 => @memcpy(row_dst, std.mem.sliceAsBytes(row_f32)),
                             .f16 => quant.quantizeRowF16(row_f32, row_dst),
+                            .bf16 => quant.quantizeRowBF16(row_f32, row_dst),
                             .q8_0 => quant.quantizeRowQ8_0(row_f32, row_dst),
                             .q5_1 => quant.quantizeRowQ5_1(row_f32, row_dst),
                             .q5_0 => quant.quantizeRowQ5_0(row_f32, row_dst),
@@ -567,4 +569,11 @@ test "GGUF header magic detection, corrupt rejection, and GGUF v3 Q5_1 round-tri
     try std.testing.expectEqual(@as(u32, 32), reloaded.hparams.n_audio_state);
     try std.testing.expectEqual(quant.QuantType.q5_1, reloaded.d_te.qtype);
     try std.testing.expect(!reloaded.d_te.owned);
+
+    // Also verify GGUF v3 BF16 round-trip
+    const bf_blob = try saveToBytes(a, &synth, .bf16);
+    var bf_reloaded = try loadFromBytesBorrowed(a, bf_blob);
+    bf_reloaded.backing = .{ .heap = bf_blob };
+    defer bf_reloaded.deinit(a);
+    try std.testing.expectEqual(quant.QuantType.bf16, bf_reloaded.d_te.qtype);
 }

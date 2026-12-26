@@ -318,6 +318,8 @@ export fn zsr_model_save_v1(
         .f32
     else if (std.ascii.eqlIgnoreCase(q_str, "f16"))
         .f16
+    else if (std.ascii.eqlIgnoreCase(q_str, "bf16"))
+        .bf16
     else if (std.ascii.eqlIgnoreCase(q_str, "q8_0"))
         .q8_0
     else if (std.ascii.eqlIgnoreCase(q_str, "q5_1"))
@@ -329,7 +331,7 @@ export fn zsr_model_save_v1(
     else if (std.ascii.eqlIgnoreCase(q_str, "q4_0"))
         .q4_0
     else {
-        setLastError("Unsupported quantization type (expected f32, f16, q8_0, q5_1, q5_0, q4_1, or q4_0)");
+        setLastError("Unsupported quantization type (expected f32, f16, bf16, q8_0, q5_1, q5_0, q4_1, or q4_0)");
         return .unsupported;
     };
 
