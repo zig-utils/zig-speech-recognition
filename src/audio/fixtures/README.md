@@ -1,0 +1,7 @@
+These are synthetic stereo signals for the ingestion tests. FFmpeg 9.0.2 was used
+to create the fixtures once. Running the tests requires only the Zig toolchain.
+
+```sh
+ffmpeg -f lavfi -i 'aevalsrc=0.25*sin(440*2*PI*t)|0.125*sin(660*2*PI*t):s=44100:d=0.45' -c:a libmp3lame stereo.mp3
+ffmpeg -f lavfi -i 'aevalsrc=0.5*sgn(sin(25*2*PI*t))|0.25*sgn(sin(37.5*2*PI*t)):s=96000:d=2' -sample_fmt s16 -c:a flac -metadata_header_padding 0 pulse.flac
+```

@@ -803,3 +803,70 @@ test "bounded stereo frame ingestion preserves sinc phase across blocks" {
     for (ref.samples, actual.samples) |x, y| try std.testing.expectApproxEqAbs(x, y, 1e-5);
     try std.testing.expect(dst.stream.frames.capacity < n);
 }
+
+test "compressed ingestion releases decoder, resampler and output on allocation failure" {
+    const Check = struct {
+        fn run(a: std.mem.Allocator) !void {
+            const result = try loadMono16kFromBytes(a, @embedFile("fixtures/pulse.flac"), .{});
+            defer result.deinit(a);
+        }
+    };
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, Check.run, .{});
+}
+
+test "compressed stereo file and byte ingestion preserve gapless trim and sinc phase" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    const opts = PreprocessOptions{ .remove_dc = true, .highpass_80hz = true, .normalize_rms = true };
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const cases = [_]struct { data: []const u8, rate: u32, count: usize }{
+        .{ .data = @embedFile("fixtures/stereo.mp3"), .rate = 44100, .count = 7200 },
+        .{ .data = @embedFile("fixtures/pulse.flac"), .rate = 96000, .count = 32000 },
+    };
+    for (cases) |case| {
+        var decoded = try audio.Audio.loadFromMemory(a, case.data);
+        defer decoded.deinit();
+        var reference = try Sink.init(a, decoded.totalSamples(), decoded.sample_rate, decoded.channels);
+        defer reference.deinit();
+        for (decoded.frames.items) |*frame| try reference.write(frame);
+        const expected = try reference.finish(opts);
+        defer expected.deinit(a);
+
+        try tmp.dir.writeFile(io, .{ .sub_path = "test.audio", .data = case.data });
+        const path = try tmp.dir.realPathFileAlloc(io, "test.audio", a);
+        defer a.free(path);
+        const file = try loadMono16kFromFile(a, io, path, opts);
+        defer file.deinit(a);
+        const bytes = try loadMono16kFromBytes(a, case.data, opts);
+        defer bytes.deinit(a);
+        for ([_]MonoAudio16k{ file, bytes }) |actual| {
+            try std.testing.expectEqual(case.rate, actual.original_sample_rate);
+            try std.testing.expectEqual(2, actual.original_channels);
+            try std.testing.expectEqual(case.count, actual.samples.len);
+            try std.testing.expectEqualSlices(f32, expected.samples, actual.samples);
+        }
+    }
+}
+
+test "compressed decoding fits below the full source PCM size" {
+    const a = std.testing.allocator;
+    // Two seconds of 96 kHz stereo would require 1,536,000 bytes for source PCM alone.
+    const scratch = try a.alloc(u8, 768 * 1024);
+    defer a.free(scratch);
+    var fixed = std.heap.FixedBufferAllocator.init(scratch);
+    const result = try loadMono16kFromBytes(fixed.allocator(), @embedFile("fixtures/pulse.flac"), .{});
+    defer result.deinit(fixed.allocator());
+    try std.testing.expectEqual(32000, result.samples.len);
+}
+
+test "compressed blocks reject invalid samples and format changes" {
+    var sink = Sink{ .allocator = std.testing.allocator };
+    defer sink.deinit();
+    const format = audio.PcmFormat{ .sample_rate = 16000, .channels = 2 };
+    try Sink.writeCompressed(&sink, &.{ 0.25, 0.75 }, format);
+    try std.testing.expectEqualSlices(f32, &.{0.5}, sink.output.items);
+    try std.testing.expectError(error.StreamFormatChanged, Sink.writeCompressed(&sink, &.{ 0, 0 }, .{ .sample_rate = 48000, .channels = 2 }));
+    try std.testing.expectError(error.InvalidAudio, Sink.writeCompressed(&sink, &.{0}, format));
+    try std.testing.expectError(error.InvalidAudio, Sink.writeCompressed(&sink, &.{ 0, std.math.nan(f32) }, format));
+}
