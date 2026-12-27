@@ -31,6 +31,7 @@ pub const TrainOptions = struct {
     grad_clip: f32 = 1.0,
     epochs: usize = 5,
     spec_augment: bool = true,
+    encoder_cache_bytes: usize = 128 * 1024 * 1024,
     n_threads: usize = 2,
 };
 
@@ -38,6 +39,7 @@ pub const TrainSample = struct {
     source: ?struct { io: std.Io, path: []const u8 } = null,
     mel: []const f32 = &.{},
     n_mel_frames: usize,
+    active_frames: ?usize = null,
     /// Full decoder token sequence `[prompt..., text_tokens..., EOT]`
     tokens: []const u32,
     /// Index where target loss computation begins (after prompt tokens)
@@ -50,26 +52,32 @@ pub const TrainMetrics = struct {
     avg_loss: f32,
     token_loss: f32,
     supervised_tokens: usize,
+    encoder_cache_hits: usize,
     samples_seen: usize,
 };
 
 /// Apply SpecAugment time and frequency masking in-place onto a copy of a log-mel spectrogram.
 pub fn applySpecAugment(mel: []f32, n_mels: usize, n_frames: usize, rng: std.Random) void {
+    maskActive(mel, n_mels, n_frames, n_frames, rng);
+}
+
+fn maskActive(mel: []f32, n_mels: usize, stride: usize, n_frames: usize, rng: std.Random) void {
+    if (n_frames == 0 or n_mels == 0) return;
     // 2 frequency masks (up to 12 bins each)
     for (0..2) |_| {
-        const f = rng.uintLessThan(usize, @min(12, n_mels));
+        const f = 1 + rng.uintLessThan(usize, @min(12, n_mels));
         const f0 = rng.uintLessThan(usize, n_mels -| f + 1);
         for (f0..@min(n_mels, f0 + f)) |m| {
-            @memset(mel[m * n_frames .. (m + 1) * n_frames], 0.0);
+            @memset(mel[m * stride .. m * stride + n_frames], 0.0);
         }
     }
     // 2 time masks (up to 40 frames each)
     if (n_frames > 16) {
         for (0..2) |_| {
-            const t = rng.uintLessThan(usize, @min(40, n_frames / 4));
+            const t = 1 + rng.uintLessThan(usize, @min(40, n_frames / 4));
             const t0 = rng.uintLessThan(usize, n_frames -| t + 1);
             for (0..n_mels) |m| {
-                @memset(mel[m * n_frames + t0 .. m * n_frames + @min(n_frames, t0 + t)], 0.0);
+                @memset(mel[m * stride + t0 .. m * stride + @min(n_frames, t0 + t)], 0.0);
             }
         }
     }
@@ -340,6 +348,7 @@ pub fn trainLora(
         if (samp.tokens.len - 1 > h.n_text_ctx) return error.TextTooLong;
         for (samp.tokens) |id| if (id >= h.n_vocab) return error.InvalidToken;
         if (samp.n_mel_frames < 2 or samp.n_mel_frames > 2 * @as(usize, h.n_audio_ctx)) return error.InvalidAudioLength;
+        if (samp.active_frames) |active| if (active == 0 or active > samp.n_mel_frames) return error.InvalidAudioLength;
         if (samp.source == null and samp.mel.len != samp.n_mel_frames * h.n_mels) return error.InvalidMelShape;
     }
 
@@ -407,35 +416,56 @@ pub fn trainLora(
     try dec_ws.ensureCapacity(allocator, max_seq_len, d_model, last.mlp_0_w.rows);
     dec_ws.training = .{ .residual = residual, .pre_gelu = pre_gelu };
 
+    var remaining = if (!opts.spec_augment and opts.epochs > 1) opts.encoder_cache_bytes else 0;
+    const cache = try allocator.alloc(?engine.EncodeResult, if (remaining == 0) 0 else samples.len);
+    @memset(cache, null);
+    defer {
+        for (cache) |entry| if (entry) |value| value.deinit(allocator);
+        allocator.free(cache);
+    }
+    var hits: usize = 0;
     for (0..opts.epochs) |epoch| {
         var weighted: f64 = 0;
         var epoch_loss: f64 = 0.0;
 
-        for (samples) |samp| {
+        for (samples, 0..) |samp, index| {
             const in_toks = samp.tokens[0 .. samp.tokens.len - 1];
             const tgt_toks = samp.tokens[1..samp.tokens.len];
             const seq_len = in_toks.len;
 
-            // Optional SpecAugment on reusable mel buffer
-            const mel_copy = if (samp.source) |source| blk: {
-                const mono = try ingest.loadMono16kFromFile(allocator, source.io, source.path, .{});
-                defer mono.deinit(allocator);
-                if (mono.samples.len == 0 or mono.samples.len > samp.n_mel_frames * mel_mod.HOP_LENGTH) return error.InvalidAudioLength;
-                const mel = try model.logMel(allocator, mono.samples, samp.n_mel_frames, opts.n_threads);
-                break :blk mel.data;
-            } else blk: {
-                const dest = mel_copy_buf[0..samp.mel.len];
-                @memcpy(dest, samp.mel);
-                break :blk dest;
-            };
-            defer if (samp.source != null) allocator.free(mel_copy);
-            if (opts.spec_augment) {
-                applySpecAugment(mel_copy, h.n_mels, samp.n_mel_frames, prng.random());
-            }
+            const cached = if (cache.len == 0) null else cache[index];
+            const enc = if (cached) |entry| blk: {
+                hits += 1;
+                break :blk entry;
+            } else fresh: {
+                var active = samp.active_frames orelse samp.n_mel_frames;
+                const mel_copy = if (samp.source) |source| blk: {
+                    const mono = try ingest.loadMono16kFromFile(allocator, source.io, source.path, .{});
+                    defer mono.deinit(allocator);
+                    if (mono.samples.len == 0 or mono.samples.len > samp.n_mel_frames * mel_mod.HOP_LENGTH) return error.InvalidAudioLength;
+                    active = (mono.samples.len + mel_mod.HOP_LENGTH - 1) / mel_mod.HOP_LENGTH;
+                    const mel = try model.logMel(allocator, mono.samples, samp.n_mel_frames, opts.n_threads);
+                    break :blk mel.data;
+                } else blk: {
+                    const dest = mel_copy_buf[0..samp.mel.len];
+                    @memcpy(dest, samp.mel);
+                    break :blk dest;
+                };
+                defer if (samp.source != null) allocator.free(mel_copy);
+                if (opts.spec_augment) {
+                    maskActive(mel_copy, h.n_mels, samp.n_mel_frames, active, prng.random());
+                }
 
-            // Encode audio using reusable EncodeWorkspace (zero per-sample multi-MB scratch allocs!)
-            const enc = try engine.encodeMelWithWorkspace(allocator, &enc_ws, model, mel_copy, samp.n_mel_frames, h.n_audio_ctx, opts.n_threads);
-            defer enc.deinit(allocator);
+                // Encode audio using reusable EncodeWorkspace (zero per-sample multi-MB scratch allocs!)
+                const value = try engine.encodeMelWithWorkspace(allocator, &enc_ws, model, mel_copy, samp.n_mel_frames, h.n_audio_ctx, opts.n_threads);
+                const cost = value.hidden.len * @sizeOf(f32);
+                if (cache.len > 0 and cost <= remaining) {
+                    cache[index] = value;
+                    remaining -= cost;
+                }
+                break :fresh value;
+            };
+            defer if (cache.len == 0 or cache[index] == null) enc.deinit(allocator);
             engine.precomputeCrossKVWithScratch(model, &enc, &cross_kv, enc_ws.q8_scratch, opts.n_threads);
 
             // Forward decoder using reusable SelfKVCache & DecodeWorkspace
@@ -492,6 +522,7 @@ pub fn trainLora(
         .token_loss = token_loss,
         .supervised_tokens = supervised,
         .samples_seen = global_step,
+        .encoder_cache_hits = hits,
     };
 }
 
@@ -675,6 +706,17 @@ test "LoRA full decoder loss matches finite differences for both factors" {
     const pair = try trainLora(a, &model, &.{ samples[0], short }, opts);
     try std.testing.expectEqual(3, pair.supervised_tokens);
     try std.testing.expectApproxEqAbs((long_loss * 2 + short_loss) / 3, pair.token_loss, 1e-6);
+    opts.epochs = 2;
+    const cached = try trainLora(a, &model, &samples, opts);
+    try std.testing.expectEqual(1, cached.encoder_cache_hits);
+    opts.encoder_cache_bytes = 0;
+    const uncached = try trainLora(a, &model, &samples, opts);
+    try std.testing.expectEqual(cached.token_loss, uncached.token_loss);
+    opts.encoder_cache_bytes = 4096;
+    opts.spec_augment = true;
+    try std.testing.expectEqual(0, (try trainLora(a, &model, &samples, opts)).encoder_cache_hits);
+    opts.epochs = 1;
+    opts.spec_augment = false;
     // The first step uses the configured learning rate.
     opts.learning_rate = 1;
     _ = try trainLora(a, &model, &samples, opts);
@@ -694,5 +736,15 @@ test "Adam first update reaches base rate on short schedules" {
         adam.step(&param, learningRate(0.2, 1, n), .{ .weight_decay = 0 }, 1, false);
         try std.testing.expectApproxEqAbs(@as(f32, -0.2), param[0], 1e-6);
         if (n > 1) try std.testing.expectApproxEqAbs(@as(f32, 0.02), learningRate(0.2, n, n), 1e-6);
+    }
+}
+
+test "SpecAugment masks only active frames of padded input" {
+    var mel: [80 * 3000]f32 = @splat(1);
+    var rng = std.Random.DefaultPrng.init(2);
+    maskActive(&mel, 80, 3000, 200, rng.random());
+    for (0..80) |m| {
+        try std.testing.expect(std.mem.indexOfScalar(f32, mel[m * 3000 ..][0..200], 0) != null);
+        try std.testing.expect(std.mem.allEqual(f32, mel[m * 3000 + 200 ..][0..2800], 1));
     }
 }

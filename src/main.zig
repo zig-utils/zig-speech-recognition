@@ -828,6 +828,7 @@ fn actionTrain(ctx: *cli.BaseCommand.ParseContext) !void {
         .alpha = alpha,
         .learning_rate = lr,
         .epochs = epochs,
+        .spec_augment = !ctx.hasOption("no-spec-augment"),
         .n_threads = threads,
     });
 
@@ -1433,6 +1434,7 @@ fn buildRootCommand(allocator: std.mem.Allocator) !*cli.BaseCommand {
     _ = try train_cmd.addOption(cli.Option.init("language", "language", "Default training language (en), overridden by the optional third TSV column", .string).withShort('l'));
     _ = try train_cmd.addOption(cli.Option.init("manifest", "manifest", "TSV manifest (<audio_path>\\t<transcript>)", .string));
     _ = try train_cmd.addOption(cli.Option.init("output", "output", "Output LoRA .safetensors path", .string).withShort('o'));
+    _ = try train_cmd.addOption(cli.Option.init("no-spec-augment", "no-spec-augment", "Disable random masks and cache frozen encoder outputs (128 MiB)", .bool));
     _ = try train_cmd.addOption(cli.Option.init("epochs", "epochs", "Training epochs (default 5)", .int));
     _ = try train_cmd.addOption(cli.Option.init("rank", "rank", "LoRA rank (default 8)", .int));
     _ = try train_cmd.addOption(cli.Option.init("alpha", "alpha", "LoRA alpha scaling (default 16.0)", .float));
