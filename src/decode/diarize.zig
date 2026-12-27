@@ -342,6 +342,54 @@ fn cosineSim(a: *const [EMBED_DIM]f32, b: *const [EMBED_DIM]f32) f32 {
 
 pub const unknown_speaker = std.math.maxInt(u32);
 
+/// Match each local cluster to a persistent speaker by cosine similarity.
+/// One centroid per speaker survives a window, regardless of recording length.
+pub const Speakers = struct {
+    const Vector = [EMBED_DIM]f32;
+    sums: std.ArrayList(Vector) = .empty,
+
+    pub fn deinit(self: *Speakers, a: std.mem.Allocator) void {
+        self.sums.deinit(a);
+    }
+
+    fn similarity(x: *const Vector, y: *const Vector) f32 {
+        return cosineSim(x, y) / @sqrt(@max(1e-20, cosineSim(x, x) * cosineSim(y, y)));
+    }
+
+    fn assign(self: *Speakers, a: std.mem.Allocator, items: []const Vector, labels: []u32, opts: DiarizeOptions) !void {
+        const n = @as(usize, std.mem.max(u32, labels)) + 1;
+        const groups = try a.alloc(Vector, n);
+        defer a.free(groups);
+        @memset(groups, @splat(0));
+        for (items, labels) |v, id| for (&groups[id], v) |*sum, value| {
+            sum.* += value;
+        };
+        const ids = try a.alloc(u32, n);
+        defer a.free(ids);
+        const limit = if (opts.num_speakers > 0) opts.num_speakers else @max(1, opts.max_speakers);
+        for (groups, 0..) |*group, i| {
+            var best: ?usize = null;
+            var score: f32 = -math.inf(f32);
+            for (self.sums.items, 0..) |*mean, k| {
+                if (std.mem.indexOfScalar(u32, ids[0..i], @intCast(k)) != null) continue;
+                const sim = similarity(mean, group);
+                if (sim > score) {
+                    best = k;
+                    score = sim;
+                }
+            }
+            if (self.sums.items.len < limit and (best == null or score < opts.merge_threshold)) {
+                best = self.sums.items.len;
+                try self.sums.append(a, @splat(0));
+            }
+            const index = best orelse return error.InvalidArgument;
+            ids[i] = @intCast(index);
+            for (&self.sums.items[index], group) |*sum, v| sum.* += v;
+        }
+        for (labels) |*label| label.* = ids[label.*];
+    }
+};
+
 /// Unvoiced spans receive unknown_speaker. Only evidence can claim a cluster.
 /// Assign speaker cluster IDs (`0, 1, 2, ...` ordered by first appearance) to each transcript segment.
 pub fn diarizeSegments(
@@ -350,6 +398,10 @@ pub fn diarizeSegments(
     segments: []const SegmentSpan,
     opts: DiarizeOptions,
 ) ![]u32 {
+    return diarizeWindow(allocator, pcm_16k, segments, opts, null);
+}
+
+pub fn diarizeWindow(allocator: std.mem.Allocator, pcm_16k: []const f32, segments: []const SegmentSpan, opts: DiarizeOptions, speakers: ?*Speakers) ![]u32 {
     const n = segments.len;
     const labels = try allocator.alloc(u32, n);
     errdefer allocator.free(labels);
@@ -405,6 +457,7 @@ pub fn diarizeSegments(
     const valid = try allocator.alloc(u32, count);
     defer allocator.free(valid);
     try clusterWindows(allocator, embeds[0..count], valid, opts);
+    if (speakers) |bank| try bank.assign(allocator, embeds[0..count], valid, opts);
     for (positions[0..count], valid) |i, id| labels[i] = id;
     return labels;
 }
@@ -635,4 +688,19 @@ test "diarization reserves no speaker for silence or short fillers" {
     const ids = try diarizeSegments(a, &pcm, &.{ .{ .start_ms = 0, .end_ms = 10 }, .{ .start_ms = 10, .end_ms = 1000 } }, .{ .num_speakers = 2 });
     defer a.free(ids);
     try std.testing.expectEqualSlices(u32, &.{ unknown_speaker, unknown_speaker }, ids);
+}
+
+test "local speaker IDs follow centroids across reversed turns" {
+    const a = std.testing.allocator;
+    var speakers = Speakers{};
+    defer speakers.deinit(a);
+    var x: [EMBED_DIM]f32 = @splat(0);
+    var y: [EMBED_DIM]f32 = @splat(0);
+    x[0] = 1;
+    y[1] = 1;
+    var ids = [_]u32{ 0, 1 };
+    try speakers.assign(a, &.{ x, y }, &ids, .{ .num_speakers = 2 });
+    try speakers.assign(a, &.{ y, x }, &ids, .{ .num_speakers = 2 });
+    try std.testing.expectEqualSlices(u32, &.{ 1, 0 }, &ids);
+    try std.testing.expectEqual(2, speakers.sums.items.len);
 }
