@@ -183,13 +183,12 @@ pub fn transcribePcm16k(
     defer dec_scratch.deinit(allocator);
     const draft = if (decoder.canSpeculate(opts.temperature, opts.beam_size)) opts.draft_model else null;
     if (draft) |dm| try decoder.validateDraft(model, dm);
-    for (spans, 0..) |span, chunk_index| {
+    var first_decode = true;
+    for (spans) |span| {
         if (opts.cancelled) |flag| if (flag.load(.acquire)) return error.Cancelled;
         const chunk_pcm = pcm_16k[span.start_sample..span.end_sample];
-        if (chunk_pcm.len < 400) continue;
+        if (chunk_pcm.len < 400 or std.mem.allEqual(f32, chunk_pcm, 0)) continue;
         const chunk_dur_ms: u32 = @intCast((chunk_pcm.len * 1000) / 16_000);
-        // Skip tiny trailing noise/breath bursts (< 350ms) when multiple VAD spans exist
-        if (opts.use_vad and spans.len > 1 and chunk_dur_ms < 350) continue;
 
         // Dynamic audio_ctx trims trailing silence padding cleanly (keeping >= 1500 when chunk >= 26s)
         const enc_ctx: usize = if (opts.dynamic_audio_ctx and chunk_dur_ms < 26_000)
@@ -246,7 +245,7 @@ pub fn transcribePcm16k(
             .logprob_threshold = opts.logprob_threshold,
             .no_speech_threshold = opts.no_speech_threshold,
             .without_timestamps = opts.without_timestamps,
-            .prompt_tokens = if (chunk_index == 0 or opts.condition_on_previous_text) prev_tokens.items else &.{},
+            .prompt_tokens = if (first_decode or opts.condition_on_previous_text) prev_tokens.items else &.{},
             .hotwords = if (hw_trie) |*t| t else null,
             .draft_model = draft,
             .draft_cross_kv = if (shared_draft_cross_kv) |*dckv| dckv else null,
@@ -257,6 +256,7 @@ pub fn transcribePcm16k(
         const decoded = try decoder.decodeWithScratch(allocator, model, cross_kv, chunk_dur_ms, dec_opts, &dec_scratch);
         t_dec_ns += monotonicNs() -| td0;
         defer decoded.deinit(allocator);
+        first_decode = false;
 
         if (segments.items.len == 0) {
             detected_lang = decoded.language;
