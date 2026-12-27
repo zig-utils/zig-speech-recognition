@@ -105,8 +105,7 @@ pub const Source = union(enum) {
         }
     }
 
-    /// Conditioning is independent of transport packet sizes. A window is at
-    /// most one Whisper context and only the last window can be short.
+    /// Filtering is continuous. Only level measurement needs a whole block.
     pub fn conditioned(self: Source, a: std.mem.Allocator, opts: PreprocessOptions, target: MonoSink) !void {
         if (!opts.remove_dc and !opts.normalize_peak and !opts.normalize_rms and !opts.highpass_80hz) return self.stream(a, target);
         var pre = Conditioner{ .a = a, .opts = opts, .target = target };
@@ -762,16 +761,17 @@ const Conditioner = struct {
     fn push(ctx: *anyopaque, block: []const f32) !void {
         const self: *Conditioner = @ptrCast(@alignCast(ctx));
         var rest = block;
-        const window = 30 * TARGET_SAMPLE_RATE;
+        const window = if (self.opts.normalize_peak or self.opts.normalize_rms) level_window else @min(block.len, 4096);
         while (rest.len > 0) {
             const n = @min(window - self.samples.items.len, rest.len);
             try self.samples.appendSlice(self.a, rest[0..n]);
             rest = rest[n..];
-            if (self.samples.items.len == window) try self.flush();
+            if (self.samples.items.len == window or (!self.opts.normalize_peak and !self.opts.normalize_rms)) try self.flush();
         }
     }
 
     fn flush(self: *Conditioner) !void {
+        if (self.samples.items.len == 0) return;
         preprocess(self.samples.items, self.opts, &self.filter);
         try validateSamples(self.samples.items);
         try self.target.send(self.samples.items);
@@ -779,37 +779,22 @@ const Conditioner = struct {
     }
 };
 
+const level_window: usize = TARGET_SAMPLE_RATE;
 const Highpass = struct { x: ?f32 = null, y: f32 = 0 };
 
 pub fn applyPreprocess(samples: []f32, opts: PreprocessOptions) void {
     var filter = Highpass{};
-    preprocess(samples, opts, &filter);
+    var i: usize = 0;
+    while (i < samples.len) : (i += level_window) preprocess(samples[i..@min(samples.len, i + level_window)], opts, &filter);
 }
 
 fn preprocess(samples: []f32, opts: PreprocessOptions, filter: *Highpass) void {
     if (samples.len == 0) return;
     const V8 = @Vector(8, f32);
 
-    if (opts.remove_dc) {
-        var sum_v: V8 = @splat(0.0);
-        var i: usize = 0;
-        while (i + 8 <= samples.len) : (i += 8) {
-            sum_v += @as(V8, samples[i..][0..8].*);
-        }
-        var mean: f64 = @reduce(.Add, sum_v);
-        while (i < samples.len) : (i += 1) mean += samples[i];
-        const m_f32: f32 = @floatCast(mean / @as(f64, @floatFromInt(samples.len)));
-        const mv: V8 = @splat(m_f32);
-        i = 0;
-        while (i + 8 <= samples.len) : (i += 8) {
-            samples[i..][0..8].* = @as(V8, samples[i..][0..8].*) - mv;
-        }
-        while (i < samples.len) : (i += 1) samples[i] -= m_f32;
-    }
-
-    if (opts.highpass_80hz) {
-        // First-order 80 Hz DC/rumble high-pass at 16 kHz (RC = 1/(2*pi*80), alpha ~= 0.9695)
-        const alpha: f32 = 0.9695;
+    if (opts.highpass_80hz or opts.remove_dc) {
+        // A single continuous RC filter rejects DC at 10 Hz or rumble at 80 Hz.
+        const alpha: f32 = if (opts.highpass_80hz) 0.9695 else 0.9960884;
         var prev_x: f32 = filter.x orelse samples[0];
         var prev_y: f32 = filter.y;
         for (samples) |*s| {

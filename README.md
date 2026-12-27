@@ -31,8 +31,8 @@ active across packet boundaries. The 16 kHz waveform stays in rolling buffers
 whose size is independent of recording length. Whisper uses up to 30 seconds
 per model window plus bounded speech detection and boundary lookahead.
 Moonshine keeps up to 10 seconds plus 895 samples for its convolutional input.
-DC removal and optional level normalization use 30-second windows. The
-high-pass filter and Silero VAD carry state across windows. Speaker labels
+DC removal, high-pass filtering and Silero VAD carry state across packets.
+Optional level normalization measures one second at a time. Speaker labels
 are matched to running centroids. Boundaries, text and speaker assignments
 can differ from a whole-recording analysis.
 
