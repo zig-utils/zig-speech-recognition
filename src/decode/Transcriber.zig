@@ -38,6 +38,11 @@ pub const Segment = struct {
 };
 
 pub const StageTimings = struct {
+    wall_ms: f64 = 0,
+    input_ms: f64 = 0,
+    publish_ms: f64 = 0,
+    queue_ms: f64 = 0,
+    inference_ms: f64 = 0,
     vad_ms: f32 = 0.0,
     mel_ms: f32 = 0.0,
     encode_ms: f32 = 0.0,
@@ -183,6 +188,9 @@ pub const Session = struct {
     draft: ?*const wm_mod.WhisperModel = null,
     first_decode: bool = true,
     t0_ns: u64,
+    t_active_ns: u64 = 0,
+    t_region_ns: u64 = 0,
+    t_publish_ns: u64 = 0,
     t_vad_ns: u64 = 0,
     t_mel_ns: u64 = 0,
     t_enc_ns: u64 = 0,
@@ -251,7 +259,7 @@ pub const Session = struct {
 
     fn receive(ctx: *anyopaque, block: []const f32) !void {
         const self: *Session = @ptrCast(@alignCast(ctx));
-        try self.push(block);
+        try self.pushValidated(block);
     }
 
     fn check(self: *Session) !void {
@@ -264,10 +272,19 @@ pub const Session = struct {
         try self.check();
         errdefer self.closed = true;
         try ingest.validateSamples(block);
+        try self.pushValidated(block);
+    }
+
+    // Only the checked ingest pipeline calls this entry point.
+    fn pushValidated(self: *Session, block: []const f32) !void {
+        try self.check();
+        errdefer self.closed = true;
         const start = monotonicNs();
-        const before = self.inferenceNs();
+        const before = self.t_region_ns;
         try self.windows.push(block, self);
-        self.t_vad_ns += (monotonicNs() -| start) -| (self.inferenceNs() -| before);
+        const active = monotonicNs() -| start;
+        self.t_active_ns += active;
+        self.t_vad_ns += active -| (self.t_region_ns -| before);
     }
 
     fn inferenceNs(self: *const Session) u64 {
@@ -275,6 +292,8 @@ pub const Session = struct {
     }
 
     pub fn region(self: *Session, pcm_16k: []const f32, base: usize) !void {
+        const entered = monotonicNs();
+        defer self.t_region_ns += monotonicNs() -| entered;
         const allocator = self.allocator;
         const model = self.model;
         const opts = self.opts;
@@ -521,6 +540,8 @@ pub const Session = struct {
     }
 
     fn publish(self: *Session, final: bool) !void {
+        const entered = monotonicNs();
+        defer self.t_publish_ns += monotonicNs() -| entered;
         self.published = try publishSegments(self.allocator, &self.segments, self.published, final, .{
             .redactor = if (self.redactor) |*r| r else null,
             .callback = self.opts.segment_cb,
@@ -533,9 +554,9 @@ pub const Session = struct {
         try self.check();
         defer self.closed = true;
         const start = monotonicNs();
-        const before = self.inferenceNs();
+        const before = self.t_region_ns;
         try self.windows.finish(self);
-        self.t_vad_ns += (monotonicNs() -| start) -| (self.inferenceNs() -| before);
+        self.t_vad_ns += (monotonicNs() -| start) -| (self.t_region_ns -| before);
         try self.publish(true);
         try self.check();
         const allocator = self.allocator;
@@ -556,9 +577,11 @@ pub const Session = struct {
             full_text.appendSliceAssumeCapacity(s.text);
         }
 
-        const elapsed_ns = monotonicNs() -| self.t0_ns;
-        const other = elapsed_ns -| (self.t_vad_ns + self.t_mel_ns + self.t_enc_ns + self.t_ckv_ns + self.t_draft_ns + self.t_dec_ns + self.t_retry_ns + self.t_align_ns + self.t_diar_ns);
-        const elapsed_ms: u32 = @intCast(@max(1, elapsed_ns / std.time.ns_per_ms));
+        const now = monotonicNs();
+        const elapsed_ns = now -| self.t0_ns;
+        const active_ns = self.t_active_ns + (now -| start);
+        const other = active_ns -| (self.inferenceNs() + self.t_vad_ns + self.t_publish_ns);
+        const elapsed_ms: u32 = @intCast(std.math.clamp(elapsed_ns / std.time.ns_per_ms, 1, std.math.maxInt(u32)));
         const rtf: f32 = if (duration_ms > 0)
             @as(f32, @floatFromInt(elapsed_ms)) / @as(f32, @floatFromInt(duration_ms))
         else
@@ -577,6 +600,10 @@ pub const Session = struct {
             .processing_ms = elapsed_ms,
             .rtf = rtf,
             .timings = .{
+                .input_ms = @as(f64, @floatFromInt(elapsed_ns -| active_ns)) / 1e6,
+                .wall_ms = @as(f64, @floatFromInt(elapsed_ns)) / 1e6,
+                .publish_ms = @as(f64, @floatFromInt(self.t_publish_ns)) / 1e6,
+                .inference_ms = @as(f64, @floatFromInt(self.inferenceNs())) / 1e6,
                 .vad_ms = @as(f32, @floatFromInt(self.t_vad_ns)) / 1_000_000.0,
                 .mel_ms = @as(f32, @floatFromInt(self.t_mel_ns)) / 1_000_000.0,
                 .encode_ms = @as(f32, @floatFromInt(self.t_enc_ns)) / 1_000_000.0,
