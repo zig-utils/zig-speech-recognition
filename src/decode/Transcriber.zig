@@ -192,7 +192,7 @@ pub const Session = struct {
     t_diar_ns: u64 = 0,
 
     pub fn init(allocator: std.mem.Allocator, model: *const wm_mod.WhisperModel, opts: TranscribeOptions) !Session {
-        if (opts.callback_only and opts.segment_cb == null) return error.InvalidArgument;
+        if (opts.max_tokens == 0 or (opts.callback_only and opts.segment_cb == null)) return error.InvalidArgument;
         try decoder.validateLanguage(model, opts.language, opts.task);
         try decoder.validateSearch(opts.beam_size, opts.best_of, opts.patience, opts.temperature);
         var vad_opts = opts.vad;
@@ -360,17 +360,21 @@ pub const Session = struct {
             self.t_dec_ns += (monotonicNs() -| td0) -| self.dec_scratch.retry_ns;
             self.t_retry_ns += self.dec_scratch.retry_ns;
             defer decoded.deinit(allocator);
+            var advanced = false;
             var published = decoded.tokens.len;
             if (decoded.lastBoundary(model.tokenizer.special, chunk_dur_ms)) |boundary| {
                 const consumed = @as(usize, boundary.ms) * 16;
                 if (consumed >= 400 and consumed + 400 <= chunk_pcm.len) {
                     span.end_sample = span.start_sample + consumed;
                     cursor = span.end_sample;
+                    advanced = true;
                     published = boundary.tokens;
                 }
-            } else if (decoded.reached_limit) {
+            }
+            if (!advanced and decoded.incomplete()) {
                 // Retry a smaller window before publishing any unverified text.
-                if (chunk_pcm.len < 800) return error.TokenBudgetExceeded;
+                if (decoded.stopped_on_loop) self.prev_tokens.clearRetainingCapacity();
+                if (chunk_pcm.len < 800) return if (decoded.stopped_on_loop) error.RepetitionLoop else error.TokenBudgetExceeded;
                 cursor = span.start_sample;
                 limit = cursor + chunk_pcm.len / 2;
                 continue;
@@ -385,7 +389,7 @@ pub const Session = struct {
 
             // Context poison rollback: never propagate hallucinated / high-fallback tokens to next window!
             if (opts.condition_on_previous_text) {
-                if (decoded.fallback_triggered) {
+                if (decoded.discardHistory()) {
                     self.prev_tokens.clearRetainingCapacity();
                 } else {
                     for (accepted) |tid| {
@@ -840,6 +844,9 @@ test "token limits resume only at a closed text boundary" {
     const b = chunk.lastBoundary(sp, 30000).?;
     try std.testing.expectEqual(1000, b.ms);
     try std.testing.expectEqual(3, b.tokens);
+    chunk.reached_limit = false;
+    chunk.stopped_on_loop = true;
+    try std.testing.expectEqual(3, chunk.lastBoundary(sp, 30000).?.tokens);
     chunk.tokens = ids[0..2];
     try std.testing.expect(chunk.lastBoundary(sp, 30000) == null);
 }
@@ -870,7 +877,7 @@ test "one untimestamped segment can contain three acoustic turns A B A" {
 
 test "inference advances before EOF and closes with absolute time and bounded PCM" {
     const a = std.testing.allocator;
-    var m = try wm_mod.initSynthetic(a, .{ .n_vocab = 64, .n_audio_ctx = 128, .n_audio_state = 16, .n_audio_head = 2, .n_audio_layer = 1, .n_text_ctx = 16, .n_text_state = 16, .n_text_head = 2, .n_text_layer = 1, .n_mels = 80 });
+    var m = try wm_mod.initSyntheticTerminating(a, .{ .n_vocab = 64, .n_audio_ctx = 128, .n_audio_state = 16, .n_audio_head = 2, .n_audio_layer = 1, .n_text_ctx = 16, .n_text_state = 16, .n_text_head = 2, .n_text_layer = 1, .n_mels = 80 });
     defer m.deinit(a);
     var session = try Session.init(a, &m, .{ .use_vad = false, .n_threads = 1, .without_timestamps = true, .temperature_fallback = false });
     defer session.deinit();
@@ -958,4 +965,9 @@ test "redaction matches the exact transcript join before masking words" {
             try std.testing.expectEqualStrings(parts[2], seg.words[0].text);
         }
     }
+}
+
+test "a zero token budget fails before touching the model or input" {
+    const m: wm_mod.WhisperModel = undefined;
+    try std.testing.expectError(error.InvalidArgument, Session.init(std.testing.allocator, &m, .{ .max_tokens = 0 }));
 }

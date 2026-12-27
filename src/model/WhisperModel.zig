@@ -558,3 +558,14 @@ test "reject padded K blocks and mask heads outside the configured width" {
     m.alignment_heads = &heads;
     try std.testing.expectEqual(@as(u64, 2), m.alignmentHeadMask(0));
 }
+
+/// End-to-end streaming fixtures need a decoder with a reachable stop token.
+/// The random-weight fixture is still used to test exhaustion and loops.
+pub fn initSyntheticTerminating(a: std.mem.Allocator, h: HParams) !WhisperModel {
+    var m = try initSynthetic(a, h);
+    @memset(m.d_ln_b, 1);
+    const start = @as(usize, m.tokenizer.special.eot) * h.n_text_state * 4;
+    const bytes = m.d_te.mutableBytes()[start..];
+    for (0..h.n_text_state) |i| std.mem.writeInt(u32, bytes[i * 4 ..][0..4], @bitCast(@as(f32, 1)), .little);
+    return m;
+}

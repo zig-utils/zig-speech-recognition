@@ -85,6 +85,16 @@ pub const DecodedChunk = struct {
     /// True if temperature fallback >= 0.5 or hallucination triggered (signals poison rollback!).
     fallback_triggered: bool,
     reached_limit: bool = false,
+    stopped_on_loop: bool = false,
+    failed_quality: bool = false,
+
+    pub fn incomplete(self: DecodedChunk) bool {
+        return self.reached_limit or self.stopped_on_loop;
+    }
+
+    pub fn discardHistory(self: DecodedChunk) bool {
+        return self.fallback_triggered or self.failed_quality or self.stopped_on_loop;
+    }
 
     pub const Boundary = struct { tokens: usize, ms: u32 };
     /// Only a timestamp closing emitted text authorizes advancing the audio
@@ -100,7 +110,7 @@ pub const DecodedChunk = struct {
                 pending = false;
             }
         }
-        return if (pending and !self.reached_limit) null else last;
+        return if (pending and !self.incomplete()) null else last;
     }
 
     pub fn deinit(self: *const DecodedChunk, allocator: std.mem.Allocator) void {
@@ -542,7 +552,9 @@ pub fn decodeWithScratch(allocator: std.mem.Allocator, model: *const WhisperMode
         best_attempt = cur;
     }
 
-    return best_attempt.?;
+    var failed = best_attempt.?;
+    failed.failed_quality = true;
+    return failed;
 }
 
 fn prefer(c: DecodedChunk, prev: DecodedChunk, opts: DecodeOptions) bool {
@@ -653,6 +665,7 @@ fn decodeOnce(
         .language_prob = lang_prob,
         .avg_logprob = avg_lp,
         .reached_limit = !ended and owned_tokens.len == max_steps,
+        .stopped_on_loop = hasRepetitionLoop(owned_tokens),
         .no_speech_prob = no_speech_prob,
         .compression_ratio = comp_ratio,
         .temperature_used = temp,
@@ -826,6 +839,7 @@ fn decodeSpeculative(
         .language_prob = lang_prob,
         .avg_logprob = averageScore(sum_logprob, owned_tokens.len, ended),
         .reached_limit = !ended and owned_tokens.len == max_steps,
+        .stopped_on_loop = hasRepetitionLoop(owned_tokens),
         .no_speech_prob = no_speech_prob,
         .compression_ratio = compressionRatio(allocator, text),
         .temperature_used = 0.0,
@@ -942,7 +956,7 @@ fn decodeBeamSearch(
         }
     }
 
-    const Cand = struct { parent: usize, tok: u32, lp: f32, total_score: f64, rank_score: f64 };
+    const Cand = struct { parent: usize, tok: u32, lp: f32, total_score: f64 };
     var cands: std.ArrayList(Cand) = .empty;
     defer cands.deinit(allocator);
 
@@ -976,8 +990,6 @@ fn decodeBeamSearch(
             const row_logits = scores[row * h.n_vocab ..][0..h.n_vocab];
             applyRules(model, row_logits, beams[bi].tokens.items, opts, audio_duration_ms, beams[bi].hw_state);
             const kk = topKLogProbs(row_logits, B, &top_ids, &top_lps);
-            const next_len_f: f64 = @floatFromInt(beams[bi].tokens.items.len + 1);
-            const len_denom = math.pow(f64, next_len_f, @as(f64, opts.length_penalty));
             for (0..kk) |ci| {
                 const tot = beams[bi].score + top_lps[ci];
                 try cands.append(allocator, .{
@@ -985,16 +997,15 @@ fn decodeBeamSearch(
                     .tok = top_ids[ci],
                     .lp = top_lps[ci],
                     .total_score = tot,
-                    .rank_score = tot / len_denom,
                 });
             }
         }
         if (cands.items.len == 0) break;
 
-        // Sort candidates by length-normalized score descending
+        // All children have the same length. Normalize only across generations.
         std.mem.sort(Cand, cands.items, {}, struct {
             fn cmp(_: void, a: Cand, b: Cand) bool {
-                return a.rank_score > b.rank_score;
+                return a.total_score > b.total_score;
             }
         }.cmp);
 
@@ -1069,17 +1080,21 @@ fn decodeBeamSearch(
     var best_score: f64 = 0.0;
     var best_norm: f64 = -math.inf(f64);
 
-    if (finished.items.len > 0) {
+    var completed = false;
+    {
         for (finished.items) |fb| {
             if (fb.norm_score > best_norm) {
                 best_norm = fb.norm_score;
                 best_toks = fb.tokens;
                 best_probs = fb.probs;
                 best_score = fb.score;
+                completed = true;
             }
         }
-    } else {
+    }
+    if (!completed or (finished.items.len < max_finished and active_beams > 0 and beams[0].tokens.items.len == max_steps)) {
         for (0..active_beams) |i| {
+            if (completed and hasRepetitionLoop(beams[i].tokens.items)) continue;
             const len_f: f64 = @floatFromInt(@max(beams[i].tokens.items.len, 1));
             const norm = beams[i].score / math.pow(f64, len_f, @as(f64, opts.length_penalty));
             if (norm > best_norm) {
@@ -1087,13 +1102,14 @@ fn decodeBeamSearch(
                 best_toks = beams[i].tokens.items;
                 best_probs = beams[i].probs.items;
                 best_score = beams[i].score;
+                completed = false;
             }
         }
     }
 
     const text = try model.tokenizer.decode(allocator, best_toks);
     errdefer allocator.free(text);
-    const avg_lp = averageScore(best_score, best_toks.len, finished.items.len != 0);
+    const avg_lp = averageScore(best_score, best_toks.len, completed);
     const owned = try allocator.dupe(u32, best_toks);
     errdefer allocator.free(owned);
     return .{
@@ -1107,7 +1123,8 @@ fn decodeBeamSearch(
         .compression_ratio = compressionRatio(allocator, text),
         .temperature_used = 0.0,
         .fallback_triggered = hasRepetitionLoop(best_toks),
-        .reached_limit = finished.items.len == 0 and best_toks.len == max_steps,
+        .reached_limit = !completed and best_toks.len == max_steps,
+        .stopped_on_loop = !completed and hasRepetitionLoop(best_toks),
     };
 }
 
