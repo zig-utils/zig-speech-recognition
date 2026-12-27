@@ -236,7 +236,6 @@ fn loadWhisperFromBytesInternal(allocator: std.mem.Allocator, bytes: []const u8,
     var model = blk: {
         var tokenizer = try loadVocabJson(allocator, vocab_json orelse return error.MissingVocabulary, hp.n_vocab);
         errdefer tokenizer.deinit(allocator);
-        for (tokenizer.tokens[0..tokenizer.special.eot]) |piece| if (piece.len == 0) return error.InvalidVocabulary;
         break :blk try wm_mod.WhisperModel.initEmpty(allocator, hp, tokenizer, &.{});
     };
     errdefer model.deinit(allocator);

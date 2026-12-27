@@ -188,6 +188,8 @@ pub const WhisperModel = struct {
             h.n_audio_state % h.n_audio_head != 0 or h.n_text_state % h.n_text_head != 0 or
             h.n_audio_layer == 0 or h.n_text_layer == 0 or h.n_audio_layer > 128 or h.n_text_layer > 128 or
             h.n_mels == 0 or h.n_audio_ctx == 0 or h.n_text_ctx == 0 or h.n_vocab == 0) return error.InvalidModel;
+        if (tok.tokens.len != h.n_vocab or tok.special.eot > tok.tokens.len) return error.InvalidVocabulary;
+        for (tok.tokens[0..tok.special.eot]) |piece| if (piece.len == 0) return error.InvalidVocabulary;
         const enc = try a.alloc(EncoderLayer, h.n_audio_layer);
         errdefer a.free(enc);
         @memset(enc, .{});

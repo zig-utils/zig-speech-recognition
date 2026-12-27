@@ -120,7 +120,8 @@ fn loadFromBytesInternal(allocator: std.mem.Allocator, bytes: []const u8, borrow
     const n_tok_i = try r.readI32();
     if (n_tok_i < 0 or n_tok_i > 200_000) return error.InvalidModel;
     const n_tok_file: usize = @intCast(n_tok_i);
-    const total_vocab: usize = @max(n_tok_file, @as(usize, hparams.n_vocab));
+    if (n_tok_file < tok_mod.SpecialTokens.fromVocabSize(hparams.n_vocab).eot or n_tok_file > hparams.n_vocab) return error.InvalidVocabulary;
+    const total_vocab: usize = hparams.n_vocab;
 
     // Pre-scan exact total string byte length in one linear pass
     var scan_r = r;
