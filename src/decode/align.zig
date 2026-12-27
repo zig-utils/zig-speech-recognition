@@ -313,7 +313,8 @@ pub fn groupTokensIntoWords(
         ) !void {
             const trimmed = std.mem.trim(u8, buf.items, " \t\r\n");
             if (trimmed.len > 0) {
-                const owned = try a.dupe(u8, trimmed);
+                const owned = try validWord(a, trimmed);
+                errdefer a.free(owned);
                 const prob = if (p_n > 0) p_sum / @as(f32, @floatFromInt(p_n)) else 1.0;
                 try list.append(a, .{
                     .text = owned,
@@ -340,8 +341,22 @@ pub fn groupTokensIntoWords(
             if (space_delimited) {
                 break :blk (piece[0] == ' ' or piece[0] == '\n' or piece[0] == '\t');
             } else {
-                // In CJK/non-space languages, flush on each non-punctuation token
-                const cp = std.unicode.utf8Decode(piece[0..@min(piece.len, std.unicode.utf8ByteSequenceLength(piece[0]) catch 1)]) catch 0;
+                // A BPE boundary may be inside a scalar. Peek through following
+                // pieces so split punctuation still attaches to the preceding word.
+                if (piece[0] & 0xc0 == 0x80) break :blk false;
+                const width = std.unicode.utf8ByteSequenceLength(piece[0]) catch break :blk true;
+                var bytes: [4]u8 = undefined;
+                var used: usize = 0;
+                for (tokens[i..]) |next| {
+                    if (next >= tokenizer.special.eot) continue;
+                    const part = tokenizer.tokenBytes(next);
+                    const n = @min(width - used, part.len);
+                    @memcpy(bytes[used..][0..n], part[0..n]);
+                    used += n;
+                    if (used == width) break;
+                }
+                if (used != width) break :blk true;
+                const cp = std.unicode.utf8Decode(bytes[0..used]) catch break :blk true;
                 break :blk !unicode.isPunctuation(cp);
             }
         };
@@ -415,4 +430,40 @@ test "dtwAlign recovers monotonic diagonal peak path" {
         std.mem.swap(u8, &perm[i], &perm[j]);
         std.mem.reverse(u8, perm[i + 1 ..]);
     }
+}
+
+fn validWord(a: std.mem.Allocator, bytes: []const u8) ![]u8 {
+    if (std.unicode.utf8ValidateSlice(bytes)) return a.dupe(u8, bytes);
+    var result: std.ArrayList(u8) = .empty;
+    errdefer result.deinit(a);
+    var i: usize = 0;
+    while (i < bytes.len) {
+        const n = std.unicode.utf8ByteSequenceLength(bytes[i]) catch 1;
+        if (i + n <= bytes.len and std.unicode.utf8ValidateSlice(bytes[i..][0..n])) {
+            try result.appendSlice(a, bytes[i..][0..n]);
+            i += n;
+        } else {
+            try result.appendSlice(a, "�");
+            i += 1;
+            while (i < bytes.len and bytes[i] & 0xc0 == 0x80) i += 1;
+        }
+    }
+    return result.toOwnedSlice(a);
+}
+
+test "split UTF-8 pieces retain one timed CJK scalar" {
+    const a = std.testing.allocator;
+    const pieces = try a.alloc([]u8, 2);
+    pieces[0] = try a.dupe(u8, "\xe4\xb8");
+    pieces[1] = try a.dupe(u8, "\xad");
+    var tok = try tok_mod.Tokenizer.initFromTokens(a, pieces, 64);
+    defer tok.deinit(a);
+    const words = try groupTokensIntoWords(a, &tok, &.{ 0, 1 }, &.{ 1, 1 }, &.{ 0, 1 }, &.{ 1, 2 }, 0, 40, "zh");
+    defer {
+        for (words) |w| w.deinit(a);
+        a.free(words);
+    }
+    try std.testing.expectEqual(@as(usize, 1), words.len);
+    try std.testing.expectEqualStrings("中", words[0].text);
+    try std.testing.expectEqual(@as(u32, 40), words[0].end_ms);
 }

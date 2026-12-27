@@ -291,6 +291,7 @@ pub fn transcribePcm16k(
                 span.startMs(),
                 span.endMs(),
                 decoded.language,
+                opts.task,
                 opts.n_threads,
             );
             t_align_ns += monotonicNs() -| ta0;
@@ -432,6 +433,7 @@ fn computeChunkWordTimings(
     start_ms: u32,
     end_ms: u32,
     language: []const u8,
+    task: decoder.Task,
     n_threads: usize,
 ) ![]align_mod.WordTiming {
     const sp = model.tokenizer.special;
@@ -461,11 +463,13 @@ fn computeChunkWordTimings(
     const tok_ends = try allocator.alloc(usize, n_toks);
     defer allocator.free(tok_ends);
 
-    if (n_align_heads > 0 and n_toks + 4 <= h.n_text_ctx) {
-        const seq = try allocator.alloc(u32, n_toks + 1);
+    const prefix = try decoder.buildInitialPrompt(allocator, model, sp.languageToken(language), .{ .task = task, .without_timestamps = true });
+    defer allocator.free(prefix);
+    if (n_align_heads > 0 and n_toks + prefix.len <= h.n_text_ctx) {
+        const seq = try allocator.alloc(u32, n_toks + prefix.len);
         defer allocator.free(seq);
-        seq[0] = sp.sot;
-        @memcpy(seq[1..], text_toks.items);
+        @memcpy(seq[0..prefix.len], prefix);
+        @memcpy(seq[prefix.len..], text_toks.items);
 
         var align_kv = try kv_mod.SelfKVCache.init(allocator, h.n_text_layer, h.n_text_ctx, h.n_text_state);
         defer align_kv.deinit(allocator);
@@ -478,9 +482,9 @@ fn computeChunkWordTimings(
             .n_tokens = seq.len,
         };
         // Pass empty logits slice to skip the wasted 51,865-row vocab projection during DTW alignment,
-        // and run zero-copy strided DTW directly on `probs_buf` skipping row 0 (SOT)!
+        // and run zero-copy strided DTW directly on `probs_buf` skipping the full prompt.
         try engine.decodeTokens(allocator, model, seq, cross_kv, &align_kv, &.{}, false, &align_out, n_threads);
-        try align_mod.dtwAlignStrided(allocator, probs_buf, n_align_heads, n_toks, enc_frames, seq.len, 1, cross_kv.enc_len, tok_starts, tok_ends);
+        try align_mod.dtwAlignStrided(allocator, probs_buf, n_align_heads, n_toks, enc_frames, seq.len, prefix.len, cross_kv.enc_len, tok_starts, tok_ends);
     } else {
         try align_mod.dtwAlign(allocator, &.{}, 0, n_toks, enc_frames, tok_starts, tok_ends);
     }
