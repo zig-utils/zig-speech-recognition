@@ -2,6 +2,7 @@
 //! Pantry `zig-regex`. Compiles each regex automaton ONCE via `Redactor` for 20-50x faster
 //! multi-segment meeting redaction without losing transcript structure or timestamps.
 const std = @import("std");
+const unicode = @import("../unicode.zig");
 const regex = @import("regex");
 const align_mod = @import("align.zig");
 
@@ -64,12 +65,12 @@ pub const RedactCategory = enum {
 
     pub fn pattern(self: RedactCategory) []const u8 {
         return switch (self) {
-            .email => "[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}",
+            .email => "[A-Za-z0-9._%+-]+[ ]?@[ ]?[A-Za-z0-9.-]+[ ]?\\.[ ]?[A-Za-z]{2,}",
             .phone => "(?:\\+?1[-. ]?)?(?:\\(?[0-9]{3}\\)?[-. ]?)[0-9]{3}[-. ]?[0-9]{4}",
             .ssn => "\\b[0-9]{3}-[0-9]{2}-[0-9]{4}\\b",
-            .card => "\\b(?:[0-9][- ]?){15}[0-9]\\b",
+            .card => "\\b(?:[0-9][- ]?){12,18}[0-9]\\b",
             .ip => "\\b(?:[0-9]{1,3}\\.){3}[0-9]{1,3}\\b",
-            .url => "https?://[^\\s<>\"\\)]+",
+            .url => "https?://[ ]?[^\\s<>\"\\)]+",
             .dob => "\\b(?:0?[1-9]|1[0-2])[/-](?:0?[1-9]|[12][0-9]|3[01])[/-](?:19|20)[0-9]{2}\\b",
         };
     }
@@ -203,7 +204,7 @@ pub const Redactor = struct {
                 if (entry.category != .card) continue;
                 var start = raw.len;
                 var digits: usize = 0;
-                while (start > 0 and digits < 16) {
+                while (start > 0 and digits < 19) {
                     const c = raw[start - 1];
                     if (std.ascii.isDigit(c)) digits += 1 else if (c != ' ' and c != '-') break;
                     start -= 1;
@@ -284,8 +285,11 @@ pub const Redactor = struct {
         var joined: std.ArrayList(u8) = .empty;
         defer joined.deinit(a);
         var count: usize = 0;
+        const starts = try a.alloc(usize, segments.len);
+        defer a.free(starts);
         for (segments, 0..) |seg, i| {
-            if (i > 0) try joined.append(a, ' ');
+            if (unicode.joinAfter(unicode.lastScalar(joined.items), seg.text)) try joined.append(a, ' ');
+            starts[i] = joined.items.len;
             try joined.appendSlice(a, seg.text);
             if (i + 1 == ready) boundary = joined.items.len;
             count += seg.words.len;
@@ -299,9 +303,9 @@ pub const Redactor = struct {
         if (hits.len == 0) return ready;
         const offsets = try a.alloc(usize, count);
         defer a.free(offsets);
-        var cursor: usize = 0;
         var wi: usize = 0;
-        for (segments) |seg| {
+        for (segments, starts) |seg, start| {
+            var cursor = start;
             for (seg.words) |w| {
                 while (cursor < text.len and std.ascii.isWhitespace(text[cursor])) cursor += 1;
                 if (!std.mem.startsWith(u8, text[cursor..], w.text)) return error.WordAlignmentMismatch;
@@ -310,11 +314,10 @@ pub const Redactor = struct {
                 wi += 1;
             }
         }
-        var start: usize = 0;
         wi = 0;
         var h: usize = 0;
         var wh: usize = 0;
-        for (segments) |*seg| {
+        for (segments, starts) |*seg, start| {
             const end = start + seg.text.len;
             while (h < hits.len and hits[h].end <= start) h += 1;
             if (h < hits.len and hits[h].start < end) {
@@ -328,7 +331,6 @@ pub const Redactor = struct {
                 try replaceWords(a, &seg.words, text, offsets[wi..next], hits[wh..]);
             }
             wi = next;
-            start = end + 1;
         }
         return ready;
     }
@@ -339,7 +341,7 @@ pub const Redactor = struct {
         const offsets = try a.alloc(usize, words_ptr.len);
         defer a.free(offsets);
         for (words_ptr.*, 0..) |w, i| {
-            if (i > 0) try joined.append(a, ' ');
+            if (unicode.joinAfter(unicode.lastScalar(joined.items), w.text)) try joined.append(a, ' ');
             offsets[i] = joined.items.len;
             try joined.appendSlice(a, w.text);
         }
@@ -469,4 +471,18 @@ test "streaming redaction agrees with offline masking at every card split" {
     const out = try r.publish(a, &tail, true);
     defer a.free(out);
     try std.testing.expectEqualStrings(expected, out);
+}
+
+test "mask ASR separators and every supported card length" {
+    const a = std.testing.allocator;
+    var r = try Redactor.init(a, &.{ .card, .phone, .email, .url });
+    defer r.deinit();
+    for (13..20) |n| {
+        const out = try r.redact(a, "4111111111111111111"[0..n]);
+        defer a.free(out);
+        try std.testing.expectEqualStrings("[REDACTED:CARD]", out);
+    }
+    const out = try r.redact(a, "alice @example.com or john@example .com and https:// example.org");
+    defer a.free(out);
+    try std.testing.expectEqualStrings("[REDACTED:EMAIL] or [REDACTED:EMAIL] and [REDACTED:URL]", out);
 }

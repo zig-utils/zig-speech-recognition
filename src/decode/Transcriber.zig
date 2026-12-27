@@ -940,3 +940,22 @@ test "conditioned PCM inference fits below a single full-length 16 kHz buffer" {
     try std.testing.expectEqual(240000, result.duration_ms);
     try std.testing.expectEqual(0, result.segment_count);
 }
+
+test "redaction matches the exact transcript join before masking words" {
+    const a = std.testing.allocator;
+    var r = try redact_mod.Redactor.init(a, &.{ .email, .ip });
+    defer r.deinit();
+    for ([_][3][]const u8{ .{ "test@example", ".com", "[REDACTED:EMAIL]" }, .{ "192.168", ".0.1", "[REDACTED:IP]" } }) |parts| {
+        var segments: [2]Segment = undefined;
+        for (parts[0..2], 0..) |part, i| {
+            segments[i] = .{ .id = @intCast(i), .text = try a.dupe(u8, part), .start_ms = 0, .end_ms = 1, .words = try a.alloc(align_mod.WordTiming, 1) };
+            segments[i].words[0] = .{ .start_ms = 0, .end_ms = 1, .text = try a.dupe(u8, part), .probability = 1 };
+        }
+        defer for (segments) |seg| seg.deinit(a);
+        try r.redactSegments(a, &segments);
+        for (segments) |seg| {
+            try std.testing.expectEqualStrings(parts[2], seg.text);
+            try std.testing.expectEqualStrings(parts[2], seg.words[0].text);
+        }
+    }
+}
