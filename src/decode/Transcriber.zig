@@ -469,7 +469,7 @@ pub fn transcribePcm16k(
     };
 }
 
-fn computeChunkWordTimings(
+pub fn computeChunkWordTimings(
     allocator: std.mem.Allocator,
     model: *const wm_mod.WhisperModel,
     cross_kv: *const kv_mod.CrossKVCache,
