@@ -51,8 +51,9 @@ pub const SileroVad = struct {
         defer parsed.deinit(allocator);
 
         const loadF32 = struct {
-            fn get(a: std.mem.Allocator, p: *const st.ParsedSafetensors, raw: []const u8, name: []const u8) ![]f32 {
+            fn get(a: std.mem.Allocator, p: *const st.ParsedSafetensors, raw: []const u8, name: []const u8, expected: []const usize) ![]f32 {
                 const e = p.entries.get(name) orelse return error.InvalidModel;
+                if (!std.mem.eql(usize, e.shape, expected)) return error.InvalidModel;
                 var n: usize = 1;
                 for (e.shape) |d| n *= d;
                 const out = try a.alloc(f32, n);
@@ -86,25 +87,25 @@ pub const SileroVad = struct {
             allocator.free(self.conv_b[i]);
         };
         for (0..4) |i| {
-            self.conv_w[i] = try loadF32(allocator, &parsed, bytes, w_names[i]);
+            self.conv_w[i] = try loadF32(allocator, &parsed, bytes, w_names[i], &.{ self.conv_out[i], self.conv_in[i], self.conv_k[i] });
             errdefer allocator.free(self.conv_w[i]);
-            self.conv_b[i] = try loadF32(allocator, &parsed, bytes, b_names[i]);
+            self.conv_b[i] = try loadF32(allocator, &parsed, bytes, b_names[i], &.{self.conv_out[i]});
             loaded_convs += 1;
         }
 
-        self.lstm_w_ih = try loadF32(allocator, &parsed, bytes, "decoder.rnn.weight_ih");
+        self.lstm_w_ih = try loadF32(allocator, &parsed, bytes, "decoder.rnn.weight_ih", &.{ 512, 128 });
         errdefer allocator.free(self.lstm_w_ih);
-        self.lstm_w_hh = try loadF32(allocator, &parsed, bytes, "decoder.rnn.weight_hh");
+        self.lstm_w_hh = try loadF32(allocator, &parsed, bytes, "decoder.rnn.weight_hh", &.{ 512, 128 });
         errdefer allocator.free(self.lstm_w_hh);
-        self.lstm_b_ih = try loadF32(allocator, &parsed, bytes, "decoder.rnn.bias_ih");
+        self.lstm_b_ih = try loadF32(allocator, &parsed, bytes, "decoder.rnn.bias_ih", &.{512});
         errdefer allocator.free(self.lstm_b_ih);
-        self.lstm_b_hh = try loadF32(allocator, &parsed, bytes, "decoder.rnn.bias_hh");
+        self.lstm_b_hh = try loadF32(allocator, &parsed, bytes, "decoder.rnn.bias_hh", &.{512});
         errdefer allocator.free(self.lstm_b_hh);
-        self.head_w = try loadF32(allocator, &parsed, bytes, "decoder.decoder.2.weight");
+        self.head_w = try loadF32(allocator, &parsed, bytes, "decoder.decoder.2.weight", &.{ 1, 128, 1 });
         errdefer allocator.free(self.head_w);
-        const hb = try loadF32(allocator, &parsed, bytes, "decoder.decoder.2.bias");
+        const hb = try loadF32(allocator, &parsed, bytes, "decoder.decoder.2.bias", &.{1});
         defer allocator.free(hb);
-        self.head_b = if (hb.len > 0) hb[0] else 0.0;
+        self.head_b = hb[0];
         return self;
     }
 
@@ -452,4 +453,14 @@ test "SileroVad synthetic 4-gate SIMD step512 produces valid probability and upd
     try std.testing.expect(std.math.isFinite(p1) and p1 >= 0.0 and p1 <= 1.0);
     const p2 = try sv.step512(a, &chunk, &state);
     try std.testing.expect(std.math.isFinite(p2) and p2 >= 0.0 and p2 <= 1.0);
+}
+
+test "SileroVad rejects transposed convolution dimensions before loading" {
+    const a = std.testing.allocator;
+    const data = try a.alloc(u8, 129 * 128 * 3 * 2);
+    defer a.free(data);
+    @memset(data, 0);
+    const bytes = try st.writeSafetensors(a, &.{.{ .name = "encoder.0.reparam_conv.weight", .dtype = "F16", .shape = &.{ 129, 128, 3 }, .bytes = data }}, &.{});
+    defer a.free(bytes);
+    try std.testing.expectError(error.InvalidModel, SileroVad.loadFromSafetensors(a, bytes));
 }
