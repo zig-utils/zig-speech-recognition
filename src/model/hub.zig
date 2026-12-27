@@ -273,7 +273,7 @@ fn loadBorrowed(a: std.mem.Allocator, io: std.Io, path: []const u8, bytes: []con
 
 /// Resolve a model spec: either a local file path OR a built-in preset alias (`tiny.en-q8_0`,
 /// `large-v3-turbo-q8_0`, etc.) which is automatically cached under `~/.cache/zig-speech-recognition/models`
-/// (or `$ZSR_CACHE_DIR`) and downloaded on first use with SHA-256 verification!
+/// (or `$ZSR_CACHE_DIR`) and downloaded on first use with a reported SHA-256 digest.
 pub fn loadModelSpec(
     allocator: std.mem.Allocator,
     io: std.Io,
@@ -467,9 +467,16 @@ pub fn downloadModelWithProgress(
     const out_path = try std.fs.path.join(allocator, &.{ dest_dir, resolved.filename });
     errdefer allocator.free(out_path);
 
-    const part_path = try std.fmt.allocPrint(allocator, "{s}.part", .{out_path});
+    const cwd = std.Io.Dir.cwd();
+    const lock_path = try std.fmt.allocPrint(allocator, "{s}.lock", .{out_path});
+    defer allocator.free(lock_path);
+    // Leave the lock inode in place so waiters always synchronize on the same file.
+    const lock = try cwd.createFile(io, lock_path, .{ .truncate = false, .lock = .exclusive });
+    defer lock.close(io);
+    var suffix: [16]u8 = undefined;
+    io.random(&suffix);
+    const part_path = try std.fmt.allocPrint(allocator, "{s}.{s}.part", .{ out_path, std.fmt.bytesToHex(suffix, .lower) });
     defer allocator.free(part_path);
-    errdefer std.Io.Dir.cwd().deleteFile(io, part_path) catch {};
 
     const io_buf = try allocator.alloc(u8, 64 * 1024);
     defer allocator.free(io_buf);
@@ -478,7 +485,9 @@ pub fn downloadModelWithProgress(
     var last_err: anyerror = error.DownloadFailed;
 
     for (0..max_attempts) |attempt| {
-        var part_file = try std.Io.Dir.cwd().createFile(io, part_path, .{ .truncate = true });
+        const part_file = try cwd.createFile(io, part_path, .{ .exclusive = true });
+        var published = false;
+        defer if (!published) cwd.deleteFile(io, part_path) catch {};
         var file_open = true;
         defer if (file_open) part_file.close(io);
 
@@ -497,7 +506,7 @@ pub fn downloadModelWithProgress(
         var retryable = false;
         if (fetch_res) |res| {
             const code = @backingInt(res.status);
-            if (code >= 400) {
+            if (code != 200) {
                 last_err = error.DownloadFailed;
                 retryable = (code == 429 or code >= 500);
             } else {
@@ -512,9 +521,12 @@ pub fn downloadModelWithProgress(
                             sw.flush() catch {};
                         }
                     }
+                    try part_file.sync(io);
                     part_file.close(io);
                     file_open = false;
-                    try std.Io.Dir.cwd().rename(part_path, std.Io.Dir.cwd(), out_path, io);
+                    try validateDownload(allocator, io, part_path, resolved.filename, findPreset(spec));
+                    try cwd.rename(part_path, cwd, out_path, io);
+                    published = true;
 
                     var digest: [32]u8 = undefined;
                     hw.hasher.final(&digest);
@@ -546,6 +558,24 @@ pub fn downloadModelWithProgress(
         io.sleep(.fromMilliseconds(delay_ms), .awake) catch {};
     }
     return last_err;
+}
+
+fn validateDownload(a: std.mem.Allocator, io: std.Io, path: []const u8, name: []const u8, preset: ?ModelPreset) !void {
+    const f = try std.Io.Dir.cwd().openFile(io, path, .{});
+    defer f.close(io);
+    var prefix: [64]u8 = undefined;
+    const n = try f.readPositionalAll(io, &prefix, 0);
+    const detected = detectFormat(prefix[0..n], "");
+    const expected = detectFormat(&.{}, name);
+    if (expected != .unknown and detected != expected and !(expected == .safetensors and detected == .unknown)) return error.UnexpectedModelFormat;
+    var model = try loadFromFile(a, io, path);
+    defer model.deinit(a);
+    if (preset) |p| {
+        const base = model.modelPresetName();
+        if (std.mem.eql(u8, p.alias, base)) return;
+        if (!std.mem.startsWith(u8, p.alias, base) or p.alias.len <= base.len + 1 or p.alias[base.len] != '-' or
+            !std.mem.eql(u8, p.alias[base.len + 1 ..], @tagName(model.d_layers[0].attn_q_w.qtype))) return error.UnexpectedModelPreset;
+    }
 }
 
 pub fn downloadModel(allocator: std.mem.Allocator, io: std.Io, spec: []const u8, dest_dir: []const u8) !DownloadResult {
