@@ -988,6 +988,11 @@ const Impl = if (enabled) struct {
     }
 };
 
+pub fn hasDevice() bool {
+    if (comptime !enabled) return false;
+    return Impl.MTLCreateSystemDefaultDevice() != null;
+}
+
 pub fn isAvailable() bool {
     return Impl.ensureInit();
 }

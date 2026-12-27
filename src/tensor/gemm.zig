@@ -933,3 +933,38 @@ test "linearForward with F32, Q8_0, and LoRA matches exact reference" {
     linearForward(M, &wm_q8, x, bias, y_q8, 2);
     for (y_f32, y_q8) |r, v| try std.testing.expectApproxEqAbs(r, v, 0.25);
 }
+
+test "Apple backend parity against scalar matrix products" {
+    if (comptime !build_options.use_accelerate and !metal.enabled) return error.SkipZigTest;
+    const m = 64;
+    const n = 128;
+    const k = 64;
+    var a: [m * k]f32 = undefined;
+    var b: [n * k]f32 = undefined;
+    var out: [m * n]f32 = undefined;
+    var ref: [m * n]f32 = undefined;
+    var prng = std.Random.DefaultPrng.init(97);
+    for (&a) |*v| v.* = prng.random().float(f32) - 0.5;
+    for (&b) |*v| v.* = prng.random().float(f32) - 0.5;
+    for (0..m) |i| for (0..n) |j| {
+        var sum: f64 = 0;
+        for (0..k) |t| sum += @as(f64, a[i * k + t]) * b[j * k + t];
+        ref[i * n + j] = @floatCast(sum);
+    };
+    if (comptime build_options.use_accelerate) {
+        sgemm(false, true, m, n, k, 1, &a, k, &b, k, 0, &out, n);
+        for (out, ref) |got, want| try std.testing.expectApproxEqAbs(want, got, 1e-5);
+        std.debug.print("Accelerate SGEMM parity passed\n", .{});
+    }
+    if (comptime metal.enabled) {
+        if (!metal.hasDevice()) {
+            std.debug.print("Metal unavailable on this runner\n", .{});
+            return error.SkipZigTest;
+        }
+        try std.testing.expect(metal.isAvailable());
+        @memset(&out, 0);
+        try std.testing.expect(metal.matmul(.f32, m, n, k, &a, std.mem.sliceAsBytes(&b), null, &out));
+        for (out, ref) |got, want| try std.testing.expectApproxEqAbs(want, got, 1e-5);
+        std.debug.print("Metal F32 parity passed\n", .{});
+    }
+}

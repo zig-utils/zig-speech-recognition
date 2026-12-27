@@ -47,6 +47,9 @@ jobs:
       - run: zig build fuzz -Dfuzz-iterations=20000
       - run: zig build lib -Doptimize=fast
       - run: bun test ts
+      - name: Compare Apple kernels with scalar matrix products
+        if: runner.os == 'macOS'
+        run: zig build test -Daccelerate=true -Dmetal=true -Dtest-filter="Apple backend parity" --summary all
 
   variants:
     name: CPU variant ${{ matrix.cpu }}
