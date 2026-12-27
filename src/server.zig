@@ -582,18 +582,23 @@ fn runInferenceJob(job: *InferenceJob) void {
 
     addHeaderFmt(&later.res, "X-Request-Id: zsr-{d}", .{req_id});
 
-    state.infer_mutex.lock();
     if (kind == .detect) {
         executeDetect(state, ct, body, &later.res);
-        state.infer_mutex.unlock();
         later.finish();
         return;
     }
     var live = LiveStream{ .a = state.allocator, .later = later };
     const streamed = executeTranscription(state, ct, body, q, if (kind == .translate) .translate else .transcribe, &later.res, &live);
-    state.infer_mutex.unlock();
     if (streamed) live.join();
     later.finish();
+}
+
+// Only model execution needs the shared inference pool. Request parsing,
+// audio conversion, serialization and socket writes run outside this lock.
+fn infer(state: *AppState, pcm: []const f32, opts: speech.TranscribeOptions) !speech.Transcript {
+    state.infer_mutex.lock();
+    defer state.infer_mutex.unlock();
+    return speech.decode.Transcriber.transcribePcm16k(state.allocator, state.model, pcm, opts);
 }
 
 fn executeDetect(state: *AppState, content_type: []const u8, body: []const u8, res: *http.Response) void {
@@ -617,7 +622,12 @@ fn executeDetect(state: *AppState, content_type: []const u8, body: []const u8, r
     };
     defer mono.deinit(a);
 
-    const probs = speech.model.Engine.detectLanguagePcm(a, state.model, mono.samples, state.opts.inference_threads) catch {
+    const detected = blk: {
+        state.infer_mutex.lock();
+        defer state.infer_mutex.unlock();
+        break :blk speech.model.Engine.detectLanguagePcm(a, state.model, mono.samples, state.opts.inference_threads);
+    };
+    const probs = detected catch {
         writeJsonError(res, 500, "Language detection failed");
         return;
     };
@@ -700,7 +710,7 @@ fn executeTranscription(
             writeJsonError(res, 400, @errorName(err));
             return false;
         };
-        const transcript = speech.decode.Transcriber.transcribePcm16k(a, state.model, mono.samples, .{
+        const transcript = infer(state, mono.samples, .{
             .task = task,
             .language = raw_q.language,
             .word_timestamps = raw_q.word_timestamps or out_fmt == .ass or raw_q.max_words_per_cue > 0,
@@ -935,7 +945,7 @@ fn executeTranscription(
         .n_threads = state.opts.inference_threads,
     };
 
-    const transcript = speech.decode.Transcriber.transcribePcm16k(a, state.model, mono.samples, t_opts) catch |err| {
+    const transcript = infer(state, mono.samples, t_opts) catch |err| {
         if (want_stream) return true;
         var msg_buf: [128]u8 = undefined;
         const msg = std.fmt.bufPrint(&msg_buf, "Transcription failed: {s}", .{@errorName(err)}) catch "Transcription failed";

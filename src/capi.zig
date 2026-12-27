@@ -626,6 +626,14 @@ export fn zsr_result_format_v1(
     const out_fmt = speech.OutputFormat.fromName(fp[0..format_len]) orelse return mapError(error.UnsupportedFormat);
     const a = capiAllocator();
     const owned: *const OwnedResult = @fieldParentPtr("c_res", r);
+    if (out_fmt == .txt) {
+        const z = a.allocSentinel(u8, owned.text_z.len + 1, 0) catch return mapError(error.OutOfMemory);
+        @memcpy(z[0..owned.text_z.len], owned.text_z);
+        z[owned.text_z.len] = '\n';
+        ot.* = z.ptr;
+        ol.* = z.len;
+        return .ok;
+    }
     if (out_fmt == .verbose_json) {
         const z = dupeZ(a, owned.json_z) catch |err| return mapError(err);
         ot.* = z.ptr;
