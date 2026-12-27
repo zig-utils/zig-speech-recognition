@@ -283,7 +283,7 @@ function packOptions(opts?: TranscribeOptions): { buf: Uint8Array, refs: Uint8Ar
   buf[5] = integer('beamSize', opts?.beamSize ?? 1, 1, 255)
   buf[6] = (opts?.useVad ?? true) ? 1 : 0
   buf[7] = (opts?.dynamicAudioCtx ?? true) ? 1 : 0
-  buf[8] = (opts?.wordTimestamps ?? (opts?.format === 'ass' || !!opts?.maxWordsPerCue)) ? 1 : 0
+  buf[8] = (opts?.wordTimestamps || opts?.format === 'ass' || !!opts?.maxWordsPerCue) ? 1 : 0
   buf[9] = (opts?.diarize ?? false) ? 1 : 0
   buf[10] = (opts?.temperatureFallback ?? true) ? 1 : 0
   buf[11] = (opts?.withoutTimestamps ?? false) ? 1 : 0

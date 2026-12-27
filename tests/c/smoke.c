@@ -1,6 +1,7 @@
 #include "zig_speech_recognition.h"
 
 #include <math.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -31,6 +32,14 @@ int main(void) {
     }
 
     zsr_transcribe_options_v1 opts = zsr_default_options_v1();
+    check(opts.size == sizeof(opts), "native options size");
+    if (sizeof(void *) == 8) {
+        check(sizeof(opts) == 96 && offsetof(zsr_transcribe_options_v1, language) == 24 &&
+              offsetof(zsr_transcribe_options_v1, draft_model) == 56 &&
+              offsetof(zsr_transcribe_options_v1, speakers) == 64 &&
+              offsetof(zsr_transcribe_options_v1, patience) == 80 &&
+              offsetof(zsr_transcribe_options_v1, vad_speech_pad_ms) == 92, "64-bit option offsets");
+    }
     opts.use_vad = 0;
     opts.threads = 1;
 

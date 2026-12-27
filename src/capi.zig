@@ -624,6 +624,12 @@ export fn zsr_result_format_v1(
     const out_fmt = speech.OutputFormat.fromName(fp[0..format_len]) orelse return mapError(error.UnsupportedFormat);
     const a = capiAllocator();
     const owned: *const OwnedResult = @fieldParentPtr("c_res", r);
+    if (out_fmt == .verbose_json) {
+        const z = dupeZ(a, owned.json_z) catch |err| return mapError(err);
+        ot.* = z.ptr;
+        ol.* = z.len;
+        return .ok;
+    }
 
     const segs = a.alloc(speech.Segment, owned.segments.len) catch return mapError(error.OutOfMemory);
     defer a.free(segs);
