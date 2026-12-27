@@ -61,13 +61,12 @@ fn decodeContainer(allocator: std.mem.Allocator, bytes: []const u8, opts: Prepro
         else => {},
     }
 
-    // Codecs whose public loader returns an owned frame can still be mixed
-    // and resampled without materializing the entire source-rate mono signal.
-    var loaded = audio.Audio.loadFromMemory(allocator, bytes) catch return error.InvalidAudio;
-    defer loaded.deinit();
-    var dst = try Sink.init(allocator, loaded.totalSamples(), loaded.sample_rate, loaded.channels);
+    var dst = Sink{ .allocator = allocator };
     defer dst.deinit();
-    for (loaded.frames.items) |*frame| try dst.write(frame);
+    _ = audio.decodeCompressed(allocator, bytes, .{ .context = &dst, .writeFn = Sink.writeCompressed }) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return error.InvalidAudio,
+    };
     return dst.finish(opts);
 }
 
@@ -129,6 +128,25 @@ const Sink = struct {
         if (n > (self.expected orelse max_audio_bytes) - self.output.items.len) return error.InvalidAudio;
         const out = try self.output.addManyAsSlice(self.allocator, n);
         self.stream.render(out);
+    }
+
+    /// Consume borrowed native floats before the decoder reuses its packet buffer.
+    fn writeCompressed(ctx: *anyopaque, samples: []const f32, format: audio.PcmFormat) !void {
+        const self: *Sink = @ptrCast(@alignCast(ctx));
+        const a = self.allocator;
+        const channels = format.channels;
+        try self.stream.configure(a, format.sample_rate, channels);
+        if (samples.len % channels != 0) return error.InvalidAudio;
+        var remaining = samples;
+        while (remaining.len != 0) {
+            const n = @min(8192, remaining.len / channels);
+            const block = remaining[0 .. n * channels];
+            const mono = try self.stream.frames.addManyAsSlice(a, n);
+            downmixF32(mono, block, channels);
+            try validateSamples(mono);
+            try self.drain(false);
+            remaining = remaining[block.len..];
+        }
     }
 
     fn write(self: *Sink, frame: *const audio.AudioFrame) !void {
