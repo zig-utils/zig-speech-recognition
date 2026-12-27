@@ -47,12 +47,18 @@ pub const Tensor = struct {
 /// - `a`: `[rank, in_features]`
 /// - `b`: `[out_features, rank]`
 pub const LoraAdapter = struct {
+    pub const max_rank = 64;
+    pub fn validate(rank: usize, alpha: f32) !void {
+        if (rank == 0 or rank > max_rank) return error.InvalidLoraRank;
+        if (!std.math.isFinite(alpha) or alpha <= 0) return error.InvalidLoraAlpha;
+    }
     rank: usize,
     scale: f32,
     a: []f32,
     b: []f32,
 
     pub fn init(allocator: std.mem.Allocator, out_features: usize, in_features: usize, rank: usize, alpha: f32) !LoraAdapter {
+        try validate(rank, alpha);
         const a = try allocator.alloc(f32, rank * in_features);
         errdefer allocator.free(a);
         const b = try allocator.alloc(f32, out_features * rank);

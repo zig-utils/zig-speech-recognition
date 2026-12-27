@@ -81,11 +81,11 @@ pub fn parseHeader(allocator: std.mem.Allocator, bytes: []const u8) !ParsedSafet
             }
             continue;
         }
-        if (kv.value_ptr.* != .object) continue;
+        if (kv.value_ptr.* != .object) return error.InvalidModel;
         const obj = kv.value_ptr.object;
-        const dtype_v = obj.get("dtype") orelse continue;
-        const shape_v = obj.get("shape") orelse continue;
-        const off_v = obj.get("data_offsets") orelse continue;
+        const dtype_v = obj.get("dtype") orelse return error.InvalidModel;
+        const shape_v = obj.get("shape") orelse return error.InvalidModel;
+        const off_v = obj.get("data_offsets") orelse return error.InvalidModel;
         if (dtype_v != .string or shape_v != .array or off_v != .array or off_v.array.items.len != 2) return error.InvalidModel;
         if (off_v.array.items[0] != .integer or off_v.array.items[1] != .integer) return error.InvalidModel;
         const s_i = off_v.array.items[0].integer;
@@ -412,27 +412,30 @@ pub fn loadLoraAdapter(allocator: std.mem.Allocator, model: *wm_mod.WhisperModel
     var parsed = try parseHeader(allocator, bytes);
     defer parsed.deinit(allocator);
 
-    const alpha: f32 = if (parsed.metadata.get("lora_alpha")) |s|
-        std.fmt.parseFloat(f32, s) catch 16.0
-    else
-        16.0;
-
-    var attached: usize = 0;
+    if (parsed.metadata.get("format")) |fmt| {
+        if (!std.mem.eql(u8, fmt, "zsr-lora-v1")) return error.UnsupportedAdapterFormat;
+    }
+    const alpha = try std.fmt.parseFloat(f32, parsed.metadata.get("lora_alpha") orelse return error.MissingLoraAlpha);
+    const Pending = struct { target: *tensor_mod.WeightMatrix, adapter: tensor_mod.LoraAdapter };
+    var pending: std.ArrayList(Pending) = .empty;
+    defer pending.deinit(allocator);
+    errdefer for (pending.items) |entry| entry.adapter.deinit(allocator);
     var it = parsed.entries.valueIterator();
     while (it.next()) |e| {
         if (!std.mem.endsWith(u8, e.name, ".lora_a")) continue;
         const prefix = e.name[0 .. e.name.len - ".lora_a".len];
         var b_name_buf: [160]u8 = undefined;
-        const b_name = std.fmt.bufPrint(&b_name_buf, "{s}.lora_b", .{prefix}) catch continue;
-        const eb = parsed.entries.get(b_name) orelse continue;
-        if (e.shape.len != 2 or eb.shape.len != 2) continue;
+        const b_name = std.fmt.bufPrint(&b_name_buf, "{s}.lora_b", .{prefix}) catch return error.InvalidAdapterName;
+        const eb = parsed.entries.get(b_name) orelse return error.MissingAdapterPair;
+        if (e.shape.len != 2 or eb.shape.len != 2) return error.AdapterShapeMismatch;
         const rank = e.shape[0];
+        try tensor_mod.LoraAdapter.validate(rank, alpha);
         const in_f = e.shape[1];
         const out_f = eb.shape[0];
-        if (eb.shape[1] != rank or rank == 0) continue;
+        if (eb.shape[1] != rank) return error.AdapterShapeMismatch;
 
-        const target_w = findTargetWeight(model, prefix) orelse continue;
-        if (target_w.rows != out_f or target_w.cols != in_f) continue;
+        const target_w = findTargetWeight(model, prefix) orelse return error.UnsupportedAdapterTarget;
+        if (target_w.rows != out_f or target_w.cols != in_f) return error.AdapterShapeMismatch;
 
         const a_buf = try allocator.alloc(f32, rank * in_f);
         errdefer allocator.free(a_buf);
@@ -442,16 +445,16 @@ pub fn loadLoraAdapter(allocator: std.mem.Allocator, model: *wm_mod.WhisperModel
         errdefer allocator.free(b_buf);
         quant.dequantizeRow(eb.dtype, bytes[eb.data_start..eb.data_end], b_buf);
 
-        if (target_w.lora) |*old| old.deinit(allocator);
-        target_w.lora = .{
-            .rank = rank,
-            .scale = alpha / @as(f32, @floatFromInt(rank)),
-            .a = a_buf,
-            .b = b_buf,
-        };
-        attached += 1;
+        for (pending.items) |prior| if (prior.target == target_w) return error.DuplicateAdapter;
+        try pending.append(allocator, .{ .target = target_w, .adapter = .{ .rank = rank, .scale = alpha / @as(f32, @floatFromInt(rank)), .a = a_buf, .b = b_buf } });
     }
-    return attached;
+    if (pending.items.len == 0) return error.NoMatchingAdapters;
+    if (pending.items.len * 2 != parsed.entries.count()) return error.IncompleteAdapterSet;
+    for (pending.items) |entry| {
+        if (entry.target.lora) |*old| old.deinit(allocator);
+        entry.target.lora = entry.adapter;
+    }
+    return pending.items.len;
 }
 
 fn findTargetWeight(m: *wm_mod.WhisperModel, prefix: []const u8) ?*tensor_mod.WeightMatrix {

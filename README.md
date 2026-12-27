@@ -20,7 +20,7 @@ Built with Zig `0.17.1` and zero Python, PyTorch, ONNX, or `ffmpeg` runtime depe
   - **Acoustic Speaker Diarization** (`--diarize`) with speaker-tagged JSON/SRT/VTT output.
   - **Enterprise PII Redaction** (`--redact email,phone,ssn,card,ip`) powered by `zig-regex`.
   - **Real-Time LocalAgreement-2 Streaming** (`asr stream` and `zsr_stream_*_v1`).
-  - **Native LoRA Fine-Tuning** (`asr train`) exporting HuggingFace-compatible `.safetensors` adapters loadable via `--lora`.
+  - **Native LoRA Fine-Tuning** (`asr train`) exporting native `zsr-lora-v1` `.safetensors` adapters loadable via `--lora`.
   - **OpenAI-Compatible HTTP/1.1 + Live SSE Server** (`asr serve`) powered by `zig-http` and `zig-mime`.
   - **8 Output Formats**: `txt`, `json`, `verbose_json`, `srt`, `vtt`, `tsv`, `lrc`, and `ass` karaoke.
 
@@ -75,3 +75,8 @@ bun scripts/check-pin.ts
 ## License
 
 MIT
+
+
+### Adapter format
+
+Training targets the final decoder cross-attention output projection. Native Safetensors checkpoints store the format name zsr-lora-v1 and a positive lora_alpha in metadata. Each target has paired F32 matrices named decoder.blocks.N.cross_attn.out.lora_a (rank × input) and decoder.blocks.N.cross_attn.out.lora_b (output × rank). Ranks 1 through 64 are supported. Loading rejects unmatched or incompatible pairs before replacing any adapter. PEFT naming and configuration files are outside this schema.

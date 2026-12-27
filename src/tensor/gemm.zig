@@ -853,8 +853,8 @@ fn applyLoraResidual(m: usize, w: *const WeightMatrix, x: []const f32, y: []f32)
     const n = w.rows;
     const k = w.cols;
     const r = lora.rank;
-    if (r == 0 or r > 64) return;
-    var hidden: [64]f32 = undefined;
+    var hidden: [@TypeOf(lora).max_rank]f32 = undefined;
+    std.debug.assert(r > 0 and r <= hidden.len);
     for (0..m) |i| {
         const xrow = x[i * k .. (i + 1) * k];
         const yrow = y[i * n .. (i + 1) * n];

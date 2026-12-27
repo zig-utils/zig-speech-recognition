@@ -312,6 +312,7 @@ pub fn trainLora(
     samples: []const TrainSample,
     opts: TrainOptions,
 ) !TrainMetrics {
+    try tensor_mod.LoraAdapter.validate(opts.rank, opts.alpha);
     if (samples.len == 0 or model.d_layers.len == 0) return .{ .epoch = 0, .avg_loss = 0.0, .samples_seen = 0 };
 
     const last = &model.d_layers[model.d_layers.len - 1];
@@ -325,6 +326,7 @@ pub fn trainLora(
         target_w.lora = try tensor_mod.LoraAdapter.init(allocator, target_w.rows, target_w.cols, opts.rank, opts.alpha);
     }
     const lora = &target_w.lora.?;
+    if (lora.rank != opts.rank or lora.scale != opts.alpha / @as(f32, @floatFromInt(opts.rank))) return error.AdapterConfigMismatch;
 
     var adam_a = try AdamState.init(allocator, lora.a.len);
     defer adam_a.deinit(allocator);
@@ -487,7 +489,7 @@ fn clipGradNorm(ga: []f32, gb: []f32, max_norm: f32) void {
     }
 }
 
-/// Export all attached LoRA adapters from `model` into a compact HuggingFace-style `.safetensors` buffer.
+/// Export all attached LoRA adapters from `model` into a native zsr-lora-v1 `.safetensors` buffer.
 pub fn saveLoraSafetensors(allocator: std.mem.Allocator, model: *const wm_mod.WhisperModel, alpha: f32) ![]u8 {
     var tensors: std.ArrayList(st.WriterTensor) = .empty;
     defer {
@@ -501,13 +503,17 @@ pub fn saveLoraSafetensors(allocator: std.mem.Allocator, model: *const wm_mod.Wh
     const addIfPresent = struct {
         fn add(a: std.mem.Allocator, list: *std.ArrayList(st.WriterTensor), prefix: []const u8, w: *const tensor_mod.WeightMatrix) !void {
             const lora = w.lora orelse return;
+            try list.ensureUnusedCapacity(a, 2);
             const name_a = try std.fmt.allocPrint(a, "{s}.lora_a", .{prefix});
+            errdefer a.free(name_a);
             const shape_a = try a.dupe(usize, &.{ lora.rank, w.cols });
-            try list.append(a, .{ .name = name_a, .dtype = "F32", .shape = shape_a, .bytes = std.mem.sliceAsBytes(lora.a) });
+            errdefer a.free(shape_a);
 
             const name_b = try std.fmt.allocPrint(a, "{s}.lora_b", .{prefix});
+            errdefer a.free(name_b);
             const shape_b = try a.dupe(usize, &.{ w.rows, lora.rank });
-            try list.append(a, .{ .name = name_b, .dtype = "F32", .shape = shape_b, .bytes = std.mem.sliceAsBytes(lora.b) });
+            list.appendAssumeCapacity(.{ .name = name_a, .dtype = "F32", .shape = shape_a, .bytes = std.mem.sliceAsBytes(lora.a) });
+            list.appendAssumeCapacity(.{ .name = name_b, .dtype = "F32", .shape = shape_b, .bytes = std.mem.sliceAsBytes(lora.b) });
         }
     }.add;
 
@@ -522,7 +528,7 @@ pub fn saveLoraSafetensors(allocator: std.mem.Allocator, model: *const wm_mod.Wh
     }
 
     var alpha_buf: [32]u8 = undefined;
-    const alpha_str = std.fmt.bufPrint(&alpha_buf, "{d:.3}", .{alpha}) catch "16.0";
+    const alpha_str = std.fmt.bufPrint(&alpha_buf, "{e}", .{alpha}) catch return error.InvalidLoraAlpha;
     return st.writeSafetensors(allocator, tensors.items, &.{
         .{ .k = "format", .v = "zsr-lora-v1" },
         .{ .k = "lora_alpha", .v = alpha_str },
@@ -595,6 +601,10 @@ test "LoRA full decoder loss matches finite differences for both factors" {
     w.lora = try tensor_mod.LoraAdapter.init(a, 16, 16, 2, 8);
     const l = &w.lora.?;
     for (l.b, 0..) |*v, i| v.* = @sin(@as(f32, @floatFromInt(i))) * 0.4;
+    const saved = try saveLoraSafetensors(a, &model, 8);
+    defer a.free(saved);
+    try std.testing.expectEqual(@as(usize, 1), try st.loadLoraAdapter(a, &model, saved));
+    for ([_]usize{ 0, 65 }) |rank| try std.testing.expectError(error.InvalidLoraRank, tensor_mod.LoraAdapter.init(a, 16, 16, rank, 8));
     const mel: [80 * 16]f32 = @splat(0.1);
     const samples = [_]TrainSample{.{ .mel = &mel, .n_mel_frames = 16, .tokens = &.{ 1, 2, 3, 4 }, .loss_start_idx = 1 }};
     var opts = TrainOptions{ .epochs = 1, .spec_augment = false, .n_threads = 1, .rank = 2, .alpha = 8, .grad_clip = 0, .weight_decay = 0, .learning_rate = 0, .eps = 1 };

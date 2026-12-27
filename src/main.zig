@@ -76,7 +76,8 @@ fn loadModelWithOptionalLora(
     if (lora_path) |lp| {
         const bytes = try std.Io.Dir.cwd().readFileAlloc(app.io, lp, a, .limited(256 * 1024 * 1024));
         defer a.free(bytes);
-        _ = try speech.model.safetensors.loadLoraAdapter(a, &model, bytes);
+        const count = try speech.model.safetensors.loadLoraAdapter(a, &model, bytes);
+        try app.stderr.print("Attached {d} adapter(s) from {s}\n", .{ count, lp });
     }
     return model;
 }
@@ -727,8 +728,8 @@ fn actionTrain(ctx: *cli.BaseCommand.ParseContext) !void {
     };
 
     const epochs: usize = if (ctx.getOption("epochs")) |e| std.fmt.parseInt(usize, e, 10) catch 5 else 5;
-    const rank: usize = if (ctx.getOption("rank")) |r| std.fmt.parseInt(usize, r, 10) catch 8 else 8;
-    const alpha: f32 = if (ctx.getOption("alpha")) |al| std.fmt.parseFloat(f32, al) catch 16.0 else 16.0;
+    const rank: usize = if (ctx.getOption("rank")) |r| try std.fmt.parseInt(usize, r, 10) else 8;
+    const alpha: f32 = if (ctx.getOption("alpha")) |al| try std.fmt.parseFloat(f32, al) else 16.0;
     const lr: f32 = if (ctx.getOption("lr")) |l| std.fmt.parseFloat(f32, l) catch 1e-3 else 1e-3;
     const threads: usize = if (ctx.getOption("threads")) |t| std.fmt.parseInt(usize, t, 10) catch 2 else 2;
 
