@@ -65,6 +65,8 @@ pub const StreamSession = struct {
     noise: f32 = 0,
     failed: bool = false,
     revised: bool = false,
+    last_aligned: usize = 0,
+    repaired: bool = false,
     voiced_since_decode: bool = false,
     trailing_silence_samples: usize = 0,
     total_samples_seen: u64 = 0,
@@ -106,6 +108,8 @@ pub const StreamSession = struct {
     }
 
     pub fn reset(self: *StreamSession) void {
+        self.last_aligned = 0;
+        self.repaired = false;
         self.failed = false;
         self.revised = false;
         self.noise = 0;
@@ -231,13 +235,12 @@ pub const StreamSession = struct {
                 continue;
             }
             if (!endpoint or voiced or self.prev_hypothesis.len == 0) {
-                const hyp = self.decodeCurrentBuffer(!endpoint and !rotate) catch |err| switch (err) {
+                self.decodeCurrentBuffer(!endpoint, rotate, committed) catch |err| switch (err) {
                     error.NeedMoreAudio => continue,
                     else => return err,
                 };
-                try self.observe(hyp, committed);
             }
-            if (endpoint or rotate) {
+            if (endpoint or (rotate and self.pcm_buf.items.len == window)) {
                 try self.commitTail(committed);
                 self.keepContext(if (endpoint) 0 else @min(16000, window / 2));
             }
@@ -258,11 +261,13 @@ pub const StreamSession = struct {
         var hyp = raw;
         errdefer a.free(hyp);
         const prefix = self.prev_hypothesis[0..self.confirmed_prefix_len];
-        if (prefix.len != 0 and !std.mem.startsWith(u8, hyp, prefix)) {
+        self.repaired = prefix.len != 0 and !std.mem.startsWith(u8, hyp, prefix);
+        if (self.repaired) {
             // A revised prefix is immutable to the caller. Align by complete
             // words or non-space characters, never by a stale byte offset.
             const suffix = alignedSuffix(prefix, hyp);
-            const reconciled = try std.mem.concat(a, u8, &.{ prefix, suffix });
+            const separator: []const u8 = if (suffix.len > 0 and suffix[0] != ' ' and unicode.joinAfter(unicode.lastScalar(prefix), suffix)) " " else "";
+            const reconciled = try std.mem.concat(a, u8, &.{ prefix, separator, suffix });
             a.free(hyp);
             hyp = reconciled;
         }
@@ -292,7 +297,13 @@ pub const StreamSession = struct {
     fn commitTail(self: *StreamSession, committed: *std.ArrayList(u8)) !void {
         const a = self.allocator;
         try appendText(a, committed, self.prev_hypothesis[self.confirmed_prefix_len..]);
-        try self.remember(self.current_ids.items);
+        if (self.repaired and self.current_ids.items.len != 0) {
+            const accepted = try self.model.tokenizer.encode(a, self.prev_hypothesis);
+            defer a.free(accepted);
+            try self.remember(accepted);
+        } else try self.remember(self.current_ids.items);
+        self.repaired = false;
+        self.last_aligned = 0;
         self.current_ids.clearRetainingCapacity();
         self.clearHypotheses();
         self.revised = true;
@@ -367,7 +378,7 @@ pub const StreamSession = struct {
         try self.consume(tail, &committed);
         const active = self.pcm_buf.items[self.context_samples..];
         if (active.len >= 400 and self.pendingVoice())
-            try self.observe(try self.decodeCurrentBuffer(false), &committed);
+            try self.decodeCurrentBuffer(false, false, &committed);
         try appendText(self.allocator, &committed, self.prev_hypothesis[self.confirmed_prefix_len..]);
         const result = try self.update(&committed, true);
         self.reset();
@@ -379,7 +390,7 @@ pub const StreamSession = struct {
         return tokens.len != 0 and probabilities.len == tokens.len;
     }
 
-    fn decodeCurrentBuffer(self: *StreamSession, slide: bool) ![]u8 {
+    fn decodeCurrentBuffer(self: *StreamSession, slide: bool, forced: bool, committed: *std.ArrayList(u8)) !void {
         const h = self.model.hparams;
         // Dynamic audio_ctx: compute Mel + encode ONLY active speech length + 1.5s margin!
         const active_enc_frames = @min(@as(usize, h.n_audio_ctx), @max(@as(usize, 100), (self.pcm_buf.items.len / 320) + 75));
@@ -417,7 +428,7 @@ pub const StreamSession = struct {
             res = fresh;
         }
         if (res.incomplete()) {
-            if (slide) {
+            if (slide and !forced) {
                 self.voiced_since_decode = true;
                 return error.NeedMoreAudio;
             }
@@ -425,16 +436,24 @@ pub const StreamSession = struct {
         }
         try self.capture(res.tokens, res.discardHistory(), self.model.tokenizer.special.eot);
         const trimmed = std.mem.trim(u8, res.text, " \t\r\n");
-        const prefix = self.prev_hypothesis[0..self.confirmed_prefix_len];
-        if (slide and dur_ms >= 6000 and prefix.len != 0 and !res.fallback_triggered and std.ascii.startsWithIgnoreCase(trimmed, prefix)) {
+        if (slide and !forced and trimmed.len == 0 and self.prev_hypothesis.len != 0) {
+            self.voiced_since_decode = true;
+            return;
+        }
+        try self.observe(try self.allocator.dupe(u8, trimmed), committed);
+        const agreed = self.prev_hypothesis[0..self.confirmed_prefix_len];
+        if (slide and (forced or (dur_ms >= 6000 and agreed.len > self.last_aligned)) and !res.discardHistory() and std.ascii.startsWithIgnoreCase(trimmed, agreed)) {
+            self.last_aligned = agreed.len;
             const words = try @import("Transcriber.zig").computeChunkWordTimings(self.allocator, self.model, cross_kv, res.tokens, res.token_probs, &.{.{ .tok_start = 0, .tok_end = res.tokens.len, .start_ms = 0, .end_ms = dur_ms }}, 0, dur_ms, res.language, dec_opts.task, dec_opts.n_threads);
             defer {
                 for (words) |w| w.deinit(self.allocator);
                 self.allocator.free(words);
             }
-            if (try self.slideStable(trimmed, res.text.len - std.mem.trimStart(u8, res.text, " \t\r\n").len, words, dur_ms)) |suffix| return suffix;
+            if (try self.slideStable(trimmed, res.text.len - std.mem.trimStart(u8, res.text, " \t\r\n").len, words, dur_ms)) |suffix| {
+                self.allocator.free(suffix);
+                self.last_aligned = 0;
+            }
         }
-        return self.allocator.dupe(u8, trimmed);
     }
 
     // Slide only where the confirmed text, token boundary, and DTW word end
@@ -447,13 +466,13 @@ pub const StreamSession = struct {
         var accepted: usize = 0;
         var end: usize = 0;
         for (words) |word| {
-            if (word.end_ms > duration - 1000) break;
+            if (word.end_ms > duration - @min(1000, duration / 4)) break;
             while (offset < text.len and text[offset] == ' ') offset += 1;
             if (!std.mem.startsWith(u8, text[offset..], word.text)) break;
             offset += word.text.len;
             if (offset > self.confirmed_prefix_len) break;
             while (ids < self.current_ids.items.len and bytes < offset + leading) : (ids += 1) bytes += self.model.tokenizer.tokenBytes(self.current_ids.items[ids]).len;
-            if (bytes != offset + leading or word.end_ms < 2000) continue;
+            if (bytes != offset + leading or word.end_ms < @min(2000, @max(20, duration / 5))) continue;
             cut = offset;
             accepted = ids;
             end = self.context_samples + @as(usize, word.end_ms / 20) * 320;
@@ -470,15 +489,24 @@ pub const StreamSession = struct {
         const rest = self.current_ids.items[accepted..];
         std.mem.copyForwards(u32, self.current_ids.items[0..rest.len], rest);
         self.current_ids.items.len = rest.len;
-        self.clearHypotheses();
+        // Keep the aligned suffix of every observation in the agreement ring.
+        for (self.extra_hyps[0..self.extra_count]) |*item| {
+            const revised = if (std.ascii.startsWithIgnoreCase(item.*, text[0..cut])) std.mem.trimStart(u8, item.*[cut..], " ") else alignedSuffix(text[0..cut], item.*);
+            const next = try a.dupe(u8, revised);
+            a.free(item.*);
+            item.* = next;
+        }
+        a.free(self.prev_hypothesis);
         self.prev_hypothesis = old;
         self.confirmed_prefix_len = confirmed;
-        const drop = end - 16000;
+        if (duration < 6000) end -= @min(1920, end / 960 * 320);
+        const history = if (duration < 6000) 0 else @min(16000, (end / 640) * 320);
+        const drop = end - history;
         self.spectra.advance(drop);
         const remaining = self.pcm_buf.items[drop..];
         std.mem.copyForwards(f32, self.pcm_buf.items[0..remaining.len], remaining);
         self.pcm_buf.items.len = remaining.len;
-        self.context_samples = 16000;
+        self.context_samples = history;
         return suffix;
     }
 };
@@ -524,7 +552,7 @@ fn alignedSuffix(prefix: []const u8, text: []const u8) []const u8 {
     }
     var scores: [33]usize = @splat(0);
     var rest = afterUnits(text, begin -| 32);
-    var best = afterUnits(text, count);
+    var best = text;
     var length: usize = 0;
     var distance: usize = std.math.maxInt(usize);
     for (begin -| 32..count + 32) |i| {
@@ -600,7 +628,7 @@ test "stream reconciles shorter and multilingual revisions without re-emitting" 
     var confirmed: std.ArrayList(u8) = .empty;
     defer confirmed.deinit(a);
     for ([_][]const u8{ "hello", "hello", "hi", "hi again", "hi again" }) |hyp| try session.observe(try a.dupe(u8, hyp), &confirmed);
-    try std.testing.expectEqualStrings("hello again", confirmed.items);
+    try std.testing.expectEqualStrings("hello hi again", confirmed.items);
     try std.testing.expectEqual(@as(usize, 6), longestCommonWordPrefix("你好", "你好世界"));
 }
 
@@ -664,6 +692,7 @@ test "redacted stream retains raw partial cards and publishes continuous CJK" {
 }
 
 test "stream aligns insertions, deletions, and repeated words" {
+    try std.testing.expectEqualStrings("new words", alignedSuffix("we agree", "new words"));
     try std.testing.expectEqualStrings(" today", alignedSuffix("we agree", "agree today"));
     try std.testing.expectEqualStrings(" today", alignedSuffix("we agree", "we all agree today"));
     try std.testing.expectEqualStrings(" again", alignedSuffix("yes yes", "oh yes yes again"));
