@@ -922,3 +922,21 @@ test "callback-only publication bounds sensitive text and masks both sides of th
     try std.testing.expectEqual(100, probe.seen);
     try std.testing.expect(probe.valid);
 }
+
+test "conditioned PCM inference fits below a single full-length 16 kHz buffer" {
+    const a = std.testing.allocator;
+    var m = try wm_mod.initSynthetic(a, .{ .n_vocab = 64, .n_audio_ctx = 128, .n_audio_state = 16, .n_audio_head = 2, .n_audio_layer = 1, .n_text_ctx = 16, .n_text_state = 16, .n_text_head = 2, .n_text_layer = 1, .n_mels = 80 });
+    defer m.deinit(a);
+    // Borrow four minutes of s16le. The former canonical recording alone
+    // needed 15,360,000 bytes, before preprocessing and inference scratch.
+    const input = try a.alloc(u8, 240 * 16000 * 2);
+    defer a.free(input);
+    @memset(input, 0);
+    const workspace = try a.alloc(u8, 6 * 1024 * 1024);
+    defer a.free(workspace);
+    var fixed = std.heap.FixedBufferAllocator.init(workspace);
+    const result = try transcribe(fixed.allocator(), &m, .{ .s16le = .{ .bytes = input, .rate = 16000, .channels = 1 } }, .{}, .{ .use_vad = false });
+    defer result.deinit(fixed.allocator());
+    try std.testing.expectEqual(240000, result.duration_ms);
+    try std.testing.expectEqual(0, result.segment_count);
+}
