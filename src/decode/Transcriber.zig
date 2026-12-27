@@ -622,19 +622,37 @@ pub const Session = struct {
 };
 
 fn speakerAt(labels: []const u32, offset: u32, start: u32, end: u32) ?u32 {
-    const mid = start + (end -| start) / 2;
-    const id = labels[@min((mid -| offset) / 500, labels.len - 1)];
-    return if (id == diarize_mod.unknown_speaker) null else id;
+    // Weight evidence by intersection with the word. Ambiguous turns
+    // (including ties) remain unknown.
+    const lo = start -| offset;
+    const hi = @max(lo +| 1, end -| offset);
+    var best: u32 = diarize_mod.unknown_speaker;
+    var weight: u32 = 0;
+    const first = @min(lo / 250, labels.len);
+    const last = @min((hi +| 249) / 250, labels.len);
+    for (first..last) |i| {
+        const id = labels[i];
+        if (id == diarize_mod.unknown_speaker) continue;
+        var support: u32 = 0;
+        for (first..last) |j| if (labels[j] == id) {
+            const cell: u32 = @intCast(j * 250);
+            support += @min(hi, cell + 250) -| @max(lo, cell);
+        };
+        if (support > weight) {
+            weight = support;
+            best = id;
+        }
+    }
+    return if (weight > (hi - lo) / 2) best else null;
 }
 
-// Use 750 ms of acoustic evidence every 500 ms. Preserve the exact
-// original text between turns, including punctuation and BPE separators.
+// Use 375 ms of acoustic evidence every 250 ms.
 fn splitTurns(a: std.mem.Allocator, pcm: []const f32, segments: *std.ArrayList(Segment), opts: diarize_mod.DiarizeOptions, keep_words: bool, speakers: ?*diarize_mod.Speakers, offset: u32) !void {
-    const count = @max(1, (pcm.len + 7999) / 8000);
+    const count = @max(1, (pcm.len + 3999) / 4000);
     const spans = try a.alloc(diarize_mod.SegmentSpan, count);
     defer a.free(spans);
     for (spans, 0..) |*span, i| {
-        span.* = .{ .start_ms = @intCast(i * 500 -| 125), .end_ms = @intCast(@min(pcm.len / 16, i * 500 + 625)) };
+        span.* = .{ .start_ms = @intCast(i * 250 -| 62), .end_ms = @intCast(@min(pcm.len / 16, i * 250 + 313)) };
     }
     const labels = try diarize_mod.diarizeWindow(a, pcm, spans, opts, speakers);
     defer a.free(labels);
@@ -1108,4 +1126,10 @@ test "output failure halts delivery at the failed segment" {
     try list.resize(a, 3);
     try std.testing.expectError(error.BrokenPipe, publishSegments(a, &list, 0, false, .{ .callback = .{ .ctx = &calls, .write = Writer.write } }));
     try std.testing.expectEqual(1, calls);
+}
+
+test "speaker assignment preserves an interjection and leaves exact ties unknown" {
+    const labels = [_]u32{ 0, 1, 0 };
+    try std.testing.expectEqual(@as(?u32, 1), speakerAt(&labels, 0, 270, 470));
+    try std.testing.expect(speakerAt(&labels, 0, 150, 350) == null);
 }

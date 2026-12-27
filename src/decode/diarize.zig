@@ -347,9 +347,11 @@ pub const unknown_speaker = std.math.maxInt(u32);
 pub const Speakers = struct {
     const Vector = [EMBED_DIM]f32;
     sums: std.ArrayList(Vector) = .empty,
+    weights: std.ArrayList(f32) = .empty,
 
     pub fn deinit(self: *Speakers, a: std.mem.Allocator) void {
         self.sums.deinit(a);
+        self.weights.deinit(a);
     }
 
     fn similarity(x: *const Vector, y: *const Vector) f32 {
@@ -367,24 +369,74 @@ pub const Speakers = struct {
         const ids = try a.alloc(u32, n);
         defer a.free(ids);
         const limit = if (opts.num_speakers > 0) opts.num_speakers else @max(1, opts.max_speakers);
-        for (groups, 0..) |*group, i| {
-            var best: ?usize = null;
-            var score: f32 = -math.inf(f32);
-            for (self.sums.items, 0..) |*mean, k| {
-                if (std.mem.indexOfScalar(u32, ids[0..i], @intCast(k)) != null) continue;
-                const sim = similarity(mean, group);
-                if (sim > score) {
-                    best = k;
-                    score = sim;
+        // Rectangular Hungarian assignment. Unused recording identities
+        // are columns at the new-speaker threshold, not mandatory clusters.
+        const known = self.sums.items.len;
+        const m = @min(limit, known + n);
+        if (m < n or !math.isFinite(opts.merge_threshold)) return error.InvalidArgument;
+        const Col = struct { row: usize = 0, via: usize = 0, used: bool = false, potential: f64 = 0, dist: f64 = math.inf(f64) };
+        const cols = try a.alloc(Col, m + 1);
+        defer a.free(cols);
+        @memset(cols, .{});
+        const dual = try a.alloc(f64, n + 1);
+        defer a.free(dual);
+        @memset(dual, 0);
+        for (1..n + 1) |row| {
+            cols[0].row = row;
+            for (cols) |*col| {
+                col.used = false;
+                col.dist = math.inf(f64);
+            }
+            var at: usize = 0;
+            while (cols[at].row != 0) {
+                cols[at].used = true;
+                const r = cols[at].row;
+                var delta = math.inf(f64);
+                var next: usize = 0;
+                for (cols[1..], 1..) |*col, k| {
+                    if (col.used) continue;
+                    const score = if (k <= known) similarity(&groups[r - 1], &self.sums.items[k - 1]) else opts.merge_threshold;
+                    if (!math.isFinite(score)) return error.InvalidAudio;
+                    const cost = -@as(f64, score) - dual[r] - col.potential;
+                    if (cost < col.dist) {
+                        col.dist = cost;
+                        col.via = at;
+                    }
+                    if (col.dist < delta) {
+                        delta = col.dist;
+                        next = k;
+                    }
                 }
+                for (cols) |*col| {
+                    if (col.used) {
+                        dual[col.row] += delta;
+                        col.potential -= delta;
+                    } else col.dist -= delta;
+                }
+                at = next;
             }
-            if (self.sums.items.len < limit and (best == null or score < opts.merge_threshold)) {
-                best = self.sums.items.len;
-                try self.sums.append(a, @splat(0));
+            while (at != 0) {
+                const prev = cols[at].via;
+                cols[at].row = cols[prev].row;
+                at = prev;
             }
-            const index = best orelse return error.InvalidArgument;
-            ids[i] = @intCast(index);
-            for (&self.sums.items[index], group) |*sum, v| sum.* += v;
+        }
+        try self.sums.ensureTotalCapacity(a, m);
+        try self.weights.ensureTotalCapacity(a, m);
+        for (cols[1..], 0..) |col, k| {
+            if (col.row == 0) continue;
+            const id = if (k < known) k else self.sums.items.len;
+            if (id == self.sums.items.len) {
+                self.sums.appendAssumeCapacity(@splat(0));
+                self.weights.appendAssumeCapacity(0);
+            }
+            ids[col.row - 1] = @intCast(id);
+        }
+        for (items, labels) |v, local| {
+            const id = ids[local];
+            const weight = &self.weights.items[id];
+            weight.* = @min(weight.* + 1, 32);
+            for (&self.sums.items[id], v) |*mean, value| mean.* += (value - mean.*) / weight.*;
         }
         for (labels) |*label| label.* = ids[label.*];
     }
@@ -456,7 +508,12 @@ pub fn diarizeWindow(allocator: std.mem.Allocator, pcm_16k: []const f32, segment
     if (count == 0) return labels;
     const valid = try allocator.alloc(u32, count);
     defer allocator.free(valid);
-    try clusterWindows(allocator, embeds[0..count], valid, opts);
+    var local = opts;
+    if (speakers != null and opts.num_speakers != 0) {
+        local.max_speakers = opts.num_speakers;
+        local.num_speakers = 0;
+    }
+    try clusterWindows(allocator, embeds[0..count], valid, local);
     if (speakers) |bank| try bank.assign(allocator, embeds[0..count], valid, opts);
     for (positions[0..count], valid) |i, id| labels[i] = id;
     return labels;
@@ -703,4 +760,31 @@ test "local speaker IDs follow centroids across reversed turns" {
     try speakers.assign(a, &.{ y, x }, &ids, .{ .num_speakers = 2 });
     try std.testing.expectEqualSlices(u32, &.{ 1, 0 }, &ids);
     try std.testing.expectEqual(2, speakers.sums.items.len);
+}
+
+test "joint assignment reserves a strong match and bounds old speaker evidence" {
+    const a = std.testing.allocator;
+    var bank = Speakers{};
+    defer bank.deinit(a);
+    var x: Speakers.Vector = @splat(0);
+    x[0] = 1;
+    var y: Speakers.Vector = @splat(0);
+    y[1] = 1;
+    const opts = DiarizeOptions{ .num_speakers = 2 };
+    var labels = [_]u32{ 0, 0 };
+    try bank.assign(a, &.{ x, x }, &labels, opts);
+    try std.testing.expectEqual(1, bank.sums.items.len);
+    try bank.assign(a, &.{ y, y }, &labels, opts);
+    try std.testing.expectEqual(2, bank.sums.items.len);
+    var ambiguous: Speakers.Vector = @splat(0);
+    ambiguous[0] = 0.8;
+    ambiguous[1] = 0.6;
+    labels = .{ 0, 1 };
+    try bank.assign(a, &.{ ambiguous, x }, &labels, opts);
+    try std.testing.expectEqualSlices(u32, &.{ 1, 0 }, &labels);
+    for (0..80) |_| {
+        labels = .{ 0, 0 };
+        try bank.assign(a, &.{ x, x }, &labels, opts);
+    }
+    try std.testing.expectEqual(32, bank.weights.items[0]);
 }
