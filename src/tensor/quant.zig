@@ -826,8 +826,41 @@ pub fn vecDot(qtype: QuantType, w_row: []const u8, x: []const f32, x_q8: ?[]cons
             if (x_q8) |xq| return vecDotQ6_KxQ8_0(w_row, xq, k / 256);
             return vecDotKQuantFallback(.q6_k, w_row, x);
         },
-        .q2_k, .q3_k => return vecDotKQuantFallback(qtype, w_row, x),
+        .q2_k => return dotLowK(.q2_k, w_row, x),
+        .q3_k => return dotLowK(.q3_k, w_row, x),
     }
+}
+
+/// Decode one 16-value scale group directly into vector accumulators.
+/// Q3 stores a separate high-bit plane and packed six-bit signed scales.
+fn dotLowK(comptime kind: QuantType, bytes: []const u8, x: []const f32) f32 {
+    const q3 = kind == .q3_k;
+    const V = @Vector(8, f32);
+    const U = @Vector(8, u8);
+    var acc: V = @splat(0);
+    for (0..x.len / 256) |b| {
+        const block = bytes[b * kind.blockBytes() ..][0..kind.blockBytes()];
+        const d = if (q3) readF16(block[108..110]) else readF16(block[80..82]);
+        const qs = block[if (q3) @as(usize, 32) else 16..];
+        for (0..16) |i| {
+            const sc = if (q3) ((block[96 + i % 8] >> @intCast(i / 8 * 4)) & 15) | (((block[104 + i % 4] >> @intCast(i / 4 * 2)) & 3) << 4) else block[i] & 15;
+            const scale: V = @splat(d * @as(f32, @floatFromInt(@as(i32, sc) - @as(i32, if (q3) 32 else 0))));
+            const bias: V = if (q3) @splat(0) else @splat(-readF16(block[82..84]) * @as(f32, @floatFromInt(block[i] >> 4)));
+            const shift: @Vector(8, u3) = @splat(@intCast((i / 2) % 4 * 2));
+            inline for (0..2) |half| {
+                const lane = i % 2 * 16 + half * 8;
+                const raw: U = qs[i / 8 * 32 + lane ..][0..8].*;
+                var values: V = @floatFromInt((raw >> shift) & @as(U, @splat(3)));
+                if (q3) {
+                    const high: U = block[lane..][0..8].*;
+                    const mask: U = @splat(@as(u8, 1) << @intCast(i / 2));
+                    values -= @select(f32, (high & mask) == @as(U, @splat(0)), @as(V, @splat(4)), @as(V, @splat(0)));
+                }
+                acc = @mulAdd(V, @mulAdd(V, values, scale, bias), x[b * 256 + i * 16 + half * 8 ..][0..8].*, acc);
+            }
+        }
+    }
+    return @reduce(.Add, acc);
 }
 
 fn vecDotKQuantFallback(qtype: QuantType, w_row: []const u8, x: []const f32) f32 {
@@ -3146,4 +3179,28 @@ test "Q8_0, Q5_0, Q4_0, and F16 quantize + dequantize + fused vecDot match refer
     const ref_q6k = vecDot(.q6_k, &q6k_blk, &x_f32, &x_q8);
     const m_q6k = matMul4x4(.q6_k, &q6k_blk, &q6k_blk, &q6k_blk, &q6k_blk, &x_f32, &x_f32, &x_f32, &x_f32, &x_q8, &x_q8, &x_q8, &x_q8);
     for (0..4) |r| for (0..4) |c| try std.testing.expectApproxEqAbs(ref_q6k, m_q6k[r][c], 1e-4);
+}
+
+test "packed low K dots agree with dense signed multi-block reference" {
+    var prng = std.Random.DefaultPrng.init(123);
+    const random = prng.random();
+    var x: [768]f32 = undefined;
+    for (&x) |*v| v.* = random.float(f32) - 0.5;
+    inline for (.{ QuantType.q2_k, QuantType.q3_k }) |kind| {
+        const stride = comptime kind.blockBytes();
+        var bytes: [3 * stride]u8 = undefined;
+        random.bytes(&bytes);
+        for (0..3) |b| {
+            const block = bytes[b * stride ..];
+            if (kind == .q2_k) {
+                writeF16(block[80..82], 0.02);
+                writeF16(block[82..84], 0.01);
+            } else writeF16(block[108..110], -0.02);
+        }
+        var dense: [768]f32 = undefined;
+        dequantizeRow(kind, &bytes, &dense);
+        var expected: f64 = 0;
+        for (x, dense) |v, w| expected += @as(f64, v) * w;
+        try std.testing.expectApproxEqAbs(@as(f32, @floatCast(expected)), vecDot(kind, &bytes, &x, null), 0.0001);
+    }
 }
