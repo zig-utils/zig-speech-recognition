@@ -494,7 +494,7 @@ pub const MoonshineModel = struct {
             for (stream.segments.items) |seg| seg.deinit(a);
             stream.segments.deinit(a);
         }
-        try source.conditioned(a, pre, .{ .ctx = &stream, .write = WindowDecoder.write });
+        try source.conditioned(a, pre, .{ .ctx = &stream, .write = WindowDecoder.write, .cancelled = output.cancelled });
         while (stream.pending.items.len != 0) try stream.advance();
         _ = try transcriber.publishSegments(a, &stream.segments, stream.published, true, output);
         return .{ .duration_ms = @intCast(stream.cursor / 16), .segments = try stream.segments.toOwnedSlice(a) };

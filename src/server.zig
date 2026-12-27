@@ -623,7 +623,7 @@ fn infer(state: *AppState, source: speech.audio.ingest.Source, pre: speech.audio
     var session = try speech.decode.Transcriber.Session.init(state.allocator, state.model, opts);
     defer session.deinit();
     var input = InferenceInput{ .state = state, .session = &session, .live = live };
-    try source.conditioned(state.allocator, pre, .{ .ctx = &input, .write = InferenceInput.write });
+    try source.conditioned(state.allocator, pre, .{ .ctx = &input, .write = InferenceInput.write, .cancelled = opts.cancelled });
     state.infer_mutex.lock();
     defer state.infer_mutex.unlock();
     return session.finish();

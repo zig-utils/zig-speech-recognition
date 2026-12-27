@@ -154,7 +154,7 @@ pub fn transcribePcm16k(
 pub fn transcribe(a: std.mem.Allocator, model: *const wm_mod.WhisperModel, source: ingest.Source, pre: ingest.PreprocessOptions, opts: TranscribeOptions) !Transcript {
     var session = try Session.init(a, model, opts);
     defer session.deinit();
-    try source.conditioned(a, pre, .{ .ctx = &session, .write = Session.receive });
+    try source.conditioned(a, pre, .{ .ctx = &session, .write = Session.receive, .cancelled = opts.cancelled });
     return session.finish();
 }
 

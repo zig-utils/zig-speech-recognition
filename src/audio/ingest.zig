@@ -44,9 +44,11 @@ pub fn loadMono16kFromBytes(
 /// A synchronous consumer. The slice is valid until write returns.
 pub const MonoSink = struct {
     ctx: *anyopaque,
+    cancelled: ?*const std.atomic.Value(bool) = null,
     write: *const fn (*anyopaque, []const f32) anyerror!void,
 
     pub fn send(self: MonoSink, samples: []const f32) !void {
+        if (self.cancelled) |flag| if (flag.load(.acquire)) return error.Cancelled;
         if (samples.len != 0) try self.write(self.ctx, samples);
     }
 };
@@ -109,7 +111,7 @@ pub const Source = union(enum) {
         if (!opts.remove_dc and !opts.normalize_peak and !opts.normalize_rms and !opts.highpass_80hz) return self.stream(a, target);
         var pre = Conditioner{ .a = a, .opts = opts, .target = target };
         defer pre.samples.deinit(a);
-        try self.stream(a, .{ .ctx = &pre, .write = Conditioner.push });
+        try self.stream(a, .{ .ctx = &pre, .write = Conditioner.push, .cancelled = target.cancelled });
         try pre.flush();
     }
 
