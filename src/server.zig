@@ -436,6 +436,117 @@ const InferenceJob = struct {
     req_id: u64,
 };
 
+/// Single producer and writer per admitted SSE request. The writer owns
+/// socket traffic. A slow client can retain at most 32 queued deltas.
+const LiveStream = struct {
+    a: std.mem.Allocator,
+    later: *http.server.Later,
+    mutex: http.io.Mutex = .{},
+    ready: http.io.Condition = .{},
+    cancelled: std.atomic.Value(bool) = .init(false),
+    deltas: [32][]u8 = undefined,
+    head: usize = 0,
+    count: usize = 0,
+    sent: usize = 0,
+    finished: bool = false,
+    done: ?[]u8 = null,
+    thread: ?std.Thread = null,
+
+    fn emit(raw: *anyopaque, seg: *const speech.Segment) void {
+        const self: *LiveStream = @ptrCast(@alignCast(raw));
+        if (self.cancelled.load(.acquire)) return;
+        self.enqueue(seg) catch self.cancelled.store(true, .release);
+    }
+
+    fn enqueue(self: *LiveStream, seg: *const speech.Segment) !void {
+        var event: std.ArrayList(u8) = .empty;
+        defer event.deinit(self.a);
+        try event.appendSlice(self.a, "{\"type\":\"transcript.text.delta\",\"delta\":");
+        const text = try std.mem.concat(self.a, u8, &.{ if (self.sent == 0) "" else " ", seg.text });
+        defer self.a.free(text);
+        try speech.formats.appendJsonStr(self.a, &event, text);
+        try event.print(self.a, ",\"start\":{d:.3},\"end\":{d:.3}}}", .{ @as(f64, @floatFromInt(seg.start_ms)) / 1000, @as(f64, @floatFromInt(seg.end_ms)) / 1000 });
+        self.mutex.lock();
+        defer self.mutex.unlock();
+        if (self.count == self.deltas.len) return error.SlowConsumer;
+        self.deltas[(self.head + self.count) % self.deltas.len] = try event.toOwnedSlice(self.a);
+        self.count += 1;
+        self.sent += 1;
+        self.ready.broadcast();
+    }
+
+    fn next(self: *LiveStream) ?[]u8 {
+        self.mutex.lock();
+        defer self.mutex.unlock();
+        while (self.count == 0 and !self.finished) self.ready.wait(&self.mutex);
+        if (self.count == 0) return null;
+        const item = self.deltas[self.head];
+        self.head = (self.head + 1) % self.deltas.len;
+        self.count -= 1;
+        return item;
+    }
+
+    fn write(self: *LiveStream, bytes: []const u8) !void {
+        var off: usize = 0;
+        const deadline = monotonicNs() + 5 * std.time.ns_per_s;
+        while (off < bytes.len) {
+            if (monotonicNs() >= deadline) return error.SlowConsumer;
+            const n = self.later.conn.stream.write(bytes[off..]) catch |err| switch (err) {
+                error.WouldBlock => {
+                    http.io.sleepMs(1);
+                    continue;
+                },
+                else => return err,
+            };
+            if (n == 0) return error.Disconnected;
+            off += n;
+        }
+    }
+
+    // JSON is compact and contains no unescaped newlines. Frame it directly
+    // to enforce a write deadline and avoid retaining events in Later's arena.
+    fn send(self: *LiveStream, kind: []const u8, data: []const u8) !void {
+        var buf: [128]u8 = undefined;
+        const len = "event: \ndata: \n\n".len + kind.len + data.len;
+        try self.write(try std.fmt.bufPrint(&buf, "{x}\r\nevent: {s}\ndata: ", .{ len, kind }));
+        try self.write(data);
+        try self.write("\n\n\r\n");
+    }
+
+    fn writer(self: *LiveStream) void {
+        self.drain() catch self.cancelled.store(true, .release);
+    }
+
+    fn drain(self: *LiveStream) !void {
+        while (self.next()) |data| {
+            defer self.a.free(data);
+            try self.send("transcript.text.delta", data);
+        }
+        if (!self.later.streamed) return;
+        if (self.done != null and !self.cancelled.load(.acquire))
+            try self.send("transcript.text.done", self.done.?)
+        else
+            try self.send("transcript.text.error", "{\"type\":\"transcript.text.error\",\"error\":\"Transcription interrupted\"}");
+        try self.write("0\r\n\r\n");
+    }
+
+    fn complete(self: *LiveStream, tr: speech.Transcript) !void {
+        const json = try speech.formats.renderVerboseJson(self.a, tr);
+        defer self.a.free(json);
+        self.done = try std.mem.concat(self.a, u8, &.{ "{\"type\":\"transcript.text.done\",", json[1..] });
+    }
+
+    fn join(self: *LiveStream) void {
+        self.mutex.lock();
+        self.finished = true;
+        self.ready.broadcast();
+        self.mutex.unlock();
+        if (self.thread) |th| th.join();
+        while (self.next()) |data| self.a.free(data);
+        if (self.done) |data| self.a.free(data);
+    }
+};
+
 fn runInferenceJob(job: *InferenceJob) void {
     const state = job.state;
     const later = job.later;
@@ -458,13 +569,11 @@ fn runInferenceJob(job: *InferenceJob) void {
         later.finish();
         return;
     }
-    const streamed = executeTranscription(state, ct, body, q, if (kind == .translate) .translate else .transcribe, &later.res, later);
+    var live = LiveStream{ .a = state.allocator, .later = later };
+    const streamed = executeTranscription(state, ct, body, q, if (kind == .translate) .translate else .transcribe, &later.res, &live);
     state.infer_mutex.unlock();
-    if (streamed) {
-        later.finishStream();
-    } else {
-        later.finish();
-    }
+    if (streamed) live.join();
+    later.finish();
 }
 
 fn executeDetect(state: *AppState, content_type: []const u8, body: []const u8, res: *http.Response) void {
@@ -550,7 +659,7 @@ fn executeTranscription(
     raw_q: RawAudioQuery,
     task: speech.decode.decoder.Task,
     res: *http.Response,
-    later_opt: ?*http.server.Later,
+    live: *LiveStream,
 ) bool {
     const a = state.allocator;
 
@@ -771,43 +880,17 @@ fn executeTranscription(
     };
     defer mono.deinit(a);
 
-    // Live SSE: open chunked stream BEFORE decoding so each segment flushes immediately as it finishes!
-    const LiveSseCtx = struct {
-        allocator: std.mem.Allocator,
-        later: *http.server.Later,
-        failed: bool = false,
-    };
-    var live_sse_ctx: LiveSseCtx = undefined;
-    var seg_cb: ?speech.decode.Transcriber.SegmentCallback = null;
-    var sse_started = false;
-
     if (want_stream) {
-        if (later_opt) |later| {
-            if (later.beginSse(200, "*")) |_| {
-                sse_started = true;
-                live_sse_ctx = .{ .allocator = a, .later = later };
-                seg_cb = .{
-                    .ctx = @ptrCast(&live_sse_ctx),
-                    .on_segment = struct {
-                        fn emit(raw: *anyopaque, seg: *const speech.Segment) void {
-                            const c: *LiveSseCtx = @ptrCast(@alignCast(raw));
-                            if (c.failed) return;
-                            var ev: std.ArrayList(u8) = .empty;
-                            defer ev.deinit(c.allocator);
-                            ev.appendSlice(c.allocator, "{\"type\":\"transcript.text.delta\",\"delta\":") catch return;
-                            speech.formats.appendJsonStr(c.allocator, &ev, seg.text) catch return;
-                            ev.print(c.allocator, ",\"start\":{d:.3},\"end\":{d:.3}}}", .{
-                                @as(f64, @floatFromInt(seg.start_ms)) / 1000.0,
-                                @as(f64, @floatFromInt(seg.end_ms)) / 1000.0,
-                            }) catch return;
-                            c.later.writeSseEvent("transcript.text.delta", ev.items) catch {
-                                c.failed = true;
-                            };
-                        }
-                    }.emit,
-                };
-            } else |_| {}
-        }
+        live.thread = std.Thread.spawn(.{}, LiveStream.writer, .{live}) catch {
+            writeJsonError(res, 503, "Stream writer unavailable");
+            return false;
+        };
+        live.later.beginSse(200, "*") catch {
+            live.cancelled.store(true, .release);
+            live.join();
+            writeJsonError(res, 500, "Could not start event stream");
+            return false;
+        };
     }
 
     const t_opts = speech.TranscribeOptions{
@@ -832,12 +915,13 @@ fn executeTranscription(
         .redact = redact_cats,
         .silero_vad = state.silero_vad,
         .draft_model = state.draft_model,
-        .segment_cb = seg_cb,
+        .segment_cb = if (want_stream) .{ .ctx = live, .on_segment = LiveStream.emit } else null,
+        .cancelled = if (want_stream) &live.cancelled else null,
         .n_threads = state.opts.inference_threads,
     };
 
     const transcript = speech.decode.Transcriber.transcribePcm16k(a, state.model, mono.samples, t_opts) catch |err| {
-        if (sse_started) return true;
+        if (want_stream) return true;
         var msg_buf: [128]u8 = undefined;
         const msg = std.fmt.bufPrint(&msg_buf, "Transcription failed: {s}", .{@errorName(err)}) catch "Transcription failed";
         writeJsonError(res, 500, msg);
@@ -849,19 +933,9 @@ fn executeTranscription(
     _ = state.audio_ms_total.fetchAdd(transcript.duration_ms, .monotonic);
     _ = state.processing_ms_total.fetchAdd(transcript.processing_ms, .monotonic);
 
-    if (sse_started) {
-        if (later_opt) |later| {
-            var ev: std.ArrayList(u8) = .empty;
-            defer ev.deinit(a);
-            ev.appendSlice(a, "{\"type\":\"transcript.text.done\",\"text\":") catch return true;
-            speech.formats.appendJsonStr(a, &ev, transcript.text) catch return true;
-            ev.print(a, ",\"duration\":{d:.3},\"rtf\":{d:.4}}}", .{
-                @as(f64, @floatFromInt(transcript.duration_ms)) / 1000.0,
-                transcript.rtf,
-            }) catch return true;
-            later.writeSseEvent("transcript.text.done", ev.items) catch {};
-            return true;
-        }
+    if (want_stream) {
+        live.complete(transcript) catch live.cancelled.store(true, .release);
+        return true;
     }
 
     const rendered = speech.formats.renderWithOptions(a, transcript, out_fmt, .{

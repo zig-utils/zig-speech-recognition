@@ -97,6 +97,7 @@ pub const TranscribeOptions = struct {
     draft_model: ?*const wm_mod.WhisperModel = null,
     /// Optional real-time callback fired as each segment finishes decoding (powers live SSE!).
     segment_cb: ?SegmentCallback = null,
+    cancelled: ?*const std.atomic.Value(bool) = null,
     n_threads: usize = 4,
 };
 
@@ -181,6 +182,7 @@ pub fn transcribePcm16k(
     const draft = if (decoder.canSpeculate(opts.temperature, opts.beam_size)) opts.draft_model else null;
     if (draft) |dm| try decoder.validateDraft(model, dm);
     for (spans, 0..) |span, chunk_index| {
+        if (opts.cancelled) |flag| if (flag.load(.acquire)) return error.Cancelled;
         const chunk_pcm = pcm_16k[span.start_sample..span.end_sample];
         if (chunk_pcm.len < 400) continue;
         const chunk_dur_ms: u32 = @intCast((chunk_pcm.len * 1000) / 16_000);
