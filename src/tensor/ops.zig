@@ -222,12 +222,12 @@ pub fn layerNormMT(
             while (j + VecLen <= d_val) : (j += VecLen) {
                 const xv: Vec = xrow[j..][0..VecLen].*;
                 const gv: Vec = c.gamma[j..][0..VecLen].*;
-                const bv: Vec = c.beta[j..][0..VecLen].*;
+                const bv: Vec = if (c.beta.len == 0) @splat(0) else c.beta[j..][0..VecLen].*;
                 const norm_v = (xv - mean_v) * istd_v;
                 yrow[j..][0..VecLen].* = @mulAdd(Vec, norm_v, gv, bv);
             }
             while (j < d_val) : (j += 1) {
-                yrow[j] = (xrow[j] - mean) * inv_std * c.gamma[j] + c.beta[j];
+                yrow[j] = (xrow[j] - mean) * inv_std * c.gamma[j] + (if (c.beta.len == 0) 0 else c.beta[j]);
             }
         }
     }.exec;

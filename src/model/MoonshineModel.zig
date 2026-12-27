@@ -1,4 +1,4 @@
-//! Moonshine ASR Architecture (variable-length waveform Conv1d stem + RoPE + RMSNorm + SwiGLU
+//! Moonshine ASR Architecture (variable-length waveform Conv1d stem + RoPE + LayerNorm + GELU/SwiGLU
 //! encoder-decoder, `.safetensors`). Unlike Whisper's fixed 30s window, Moonshine processes only
 //! the exact audio duration — 5x faster on short utterances with zero 30s padding waste!
 const std = @import("std");
@@ -21,6 +21,9 @@ pub const MoonshineConfig = struct {
     vocab_size: usize = 32_768,
     rotary_dim: usize = 32,
     rope_theta: f64 = 10_000.0,
+    bos: u32 = 1,
+    eos: u32 = 2,
+    max_positions: usize = 194,
 };
 
 pub const MoonshineEncBlock = struct {
@@ -30,9 +33,10 @@ pub const MoonshineEncBlock = struct {
     v_w: WeightMatrix = .{},
     o_w: WeightMatrix = .{},
     norm2_w: []f32 = &.{},
-    gate_w: WeightMatrix = .{},
-    up_w: WeightMatrix = .{},
-    down_w: WeightMatrix = .{},
+    fc1_w: WeightMatrix = .{},
+    fc2_w: WeightMatrix = .{},
+    fc1_b: []f32 = &.{},
+    fc2_b: []f32 = &.{},
 
     pub fn deinit(self: *MoonshineEncBlock, a: std.mem.Allocator) void {
         if (self.norm1_w.len > 0) a.free(self.norm1_w);
@@ -41,9 +45,10 @@ pub const MoonshineEncBlock = struct {
         self.v_w.deinit(a);
         self.o_w.deinit(a);
         if (self.norm2_w.len > 0) a.free(self.norm2_w);
-        self.gate_w.deinit(a);
-        self.up_w.deinit(a);
-        self.down_w.deinit(a);
+        self.fc1_w.deinit(a);
+        self.fc2_w.deinit(a);
+        a.free(self.fc1_b);
+        a.free(self.fc2_b);
     }
 };
 
@@ -59,9 +64,10 @@ pub const MoonshineDecBlock = struct {
     cross_v_w: WeightMatrix = .{},
     cross_o_w: WeightMatrix = .{},
     norm3_w: []f32 = &.{},
-    gate_w: WeightMatrix = .{},
-    up_w: WeightMatrix = .{},
-    down_w: WeightMatrix = .{},
+    fc1_w: WeightMatrix = .{},
+    fc2_w: WeightMatrix = .{},
+    fc1_b: []f32 = &.{},
+    fc2_b: []f32 = &.{},
 
     pub fn deinit(self: *MoonshineDecBlock, a: std.mem.Allocator) void {
         if (self.norm1_w.len > 0) a.free(self.norm1_w);
@@ -75,9 +81,10 @@ pub const MoonshineDecBlock = struct {
         self.cross_v_w.deinit(a);
         self.cross_o_w.deinit(a);
         if (self.norm3_w.len > 0) a.free(self.norm3_w);
-        self.gate_w.deinit(a);
-        self.up_w.deinit(a);
-        self.down_w.deinit(a);
+        self.fc1_w.deinit(a);
+        self.fc2_w.deinit(a);
+        a.free(self.fc1_b);
+        a.free(self.fc2_b);
     }
 };
 
@@ -85,6 +92,10 @@ pub const MoonshineModel = struct {
     cfg: MoonshineConfig,
     tokenizer: tok_mod.Tokenizer,
     // 3-stage waveform Conv1d frontend: s=64 (k=127), s=3 (k=7), s=2 (k=3) => total downsample 384x (~41.67 Hz)
+    group_w: []f32 = &.{},
+    group_b: []f32 = &.{},
+    conv2_b: []f32 = &.{},
+    conv3_b: []f32 = &.{},
     conv1_w: WeightMatrix = .{},
     conv2_w: WeightMatrix = .{},
     conv3_w: WeightMatrix = .{},
@@ -97,6 +108,10 @@ pub const MoonshineModel = struct {
 
     pub fn deinit(self: *MoonshineModel, a: std.mem.Allocator) void {
         self.tokenizer.deinit(a);
+        a.free(self.group_w);
+        a.free(self.group_b);
+        a.free(self.conv2_b);
+        a.free(self.conv3_b);
         self.conv1_w.deinit(a);
         self.conv2_w.deinit(a);
         self.conv3_w.deinit(a);
@@ -122,7 +137,6 @@ pub const MoonshineModel = struct {
         attn_out: []f32 = &.{},
         proj: []f32 = &.{},
         gate: []f32 = &.{},
-        up: []f32 = &.{},
         q8_scratch: []u8 = &.{},
 
         pub fn ensureCapacity(
@@ -159,7 +173,6 @@ pub const MoonshineModel = struct {
             next.attn_out = try allocator.alloc(f32, need_enc);
             next.proj = try allocator.alloc(f32, need_enc);
             next.gate = try allocator.alloc(f32, need_ff);
-            next.up = try allocator.alloc(f32, need_ff);
             next.q8_scratch = try allocator.alloc(u8, need_q8);
             self.deinit(allocator);
             self.* = next;
@@ -176,7 +189,6 @@ pub const MoonshineModel = struct {
             if (self.attn_out.len > 0) allocator.free(self.attn_out);
             if (self.proj.len > 0) allocator.free(self.proj);
             if (self.gate.len > 0) allocator.free(self.gate);
-            if (self.up.len > 0) allocator.free(self.up);
             if (self.q8_scratch.len > 0) allocator.free(self.q8_scratch);
             self.* = .{};
         }
@@ -223,7 +235,6 @@ pub const MoonshineModel = struct {
         const attn_out = ws.attn_out[0 .. t_enc * d];
         const proj = ws.proj[0 .. t_enc * d];
         const gate = ws.gate[0 .. t_enc * self.cfg.ff_dim];
-        const up = ws.up[0 .. t_enc * self.cfg.ff_dim];
 
         // Stage 1: Conv1d(1 -> d, k=127, s=64) directly into seq-first `[t1, d]` + SIMD tanh!
         try ops.conv1dSeqFirstScratch(allocator, pcm_16k, 1, pcm_16k.len, &self.conv1_w, null, 127, 64, 0, c1, ws.im2col, ws.q8_scratch, n_threads);
@@ -242,18 +253,30 @@ pub const MoonshineModel = struct {
             while (i < c1.len) : (i += 1) c1[i] = std.math.tanh(c1[i]);
         }
 
+        // GroupNorm with one group spans all channels and time positions.
+        var sum: f64 = 0;
+        for (c1) |v1| sum += v1;
+        const count: f64 = @floatFromInt(c1.len);
+        const mean = sum / count;
+        var sq: f64 = 0;
+        for (c1) |v1| sq += (v1 - mean) * (v1 - mean);
+        const inv = 1.0 / @sqrt(sq / count + 1e-5);
+        for (0..t1) |t| for (c1[t * d ..][0..d], self.group_w, self.group_b) |*v1, g, b| {
+            v1.* = @floatCast((v1.* - mean) * inv * g + b);
+        };
+
         // Stage 2: Seq-to-Seq Conv1d(d -> c2_ch, k=7, s=3) + multi-threaded GELU (zero transpose!)
-        try ops.conv1dSeqToSeqScratch(allocator, c1, d, t1, &self.conv2_w, null, 7, 3, 0, c2, ws.im2col, ws.q8_scratch, n_threads);
+        try ops.conv1dSeqToSeqScratch(allocator, c1, d, t1, &self.conv2_w, self.conv2_b, 7, 3, 0, c2, ws.im2col, ws.q8_scratch, n_threads);
         ops.geluInplaceMT(c2, n_threads);
 
         // Stage 3: Seq-to-Seq Conv1d(c2_ch -> d, k=3, s=2) + multi-threaded GELU (zero transpose!)
         const x = try allocator.alloc(f32, t_enc * d);
         errdefer allocator.free(x);
-        try ops.conv1dSeqToSeqScratch(allocator, c2, c2_ch, t2, &self.conv3_w, null, 3, 2, 0, x, ws.im2col, ws.q8_scratch, n_threads);
+        try ops.conv1dSeqToSeqScratch(allocator, c2, c2_ch, t2, &self.conv3_w, self.conv3_b, 3, 2, 0, x, ws.im2col, ws.q8_scratch, n_threads);
         ops.geluInplaceMT(x, n_threads);
 
         for (self.enc_blocks) |*blk| {
-            ops.rmsNormMT(x, blk.norm1_w, norm, t_enc, d, 1e-5, n_threads);
+            ops.layerNormMT(x, blk.norm1_w, &.{}, norm, t_enc, d, 1e-5, n_threads);
             const qkv = [_]gemm.LinearTarget{
                 .{ .w = &blk.q_w, .bias = null, .y = q },
                 .{ .w = &blk.k_w, .bias = null, .y = k },
@@ -266,18 +289,14 @@ pub const MoonshineModel = struct {
             gemm.linearForwardEx(t_enc, &blk.o_w, attn_out, null, proj, 0, blk.o_w.rows, ws.q8_scratch, n_threads);
             ops.addInplace(x, proj);
 
-            ops.rmsNormMT(x, blk.norm2_w, norm, t_enc, d, 1e-5, n_threads);
-            const gu = [_]gemm.LinearTarget{
-                .{ .w = &blk.gate_w, .bias = null, .y = gate },
-                .{ .w = &blk.up_w, .bias = null, .y = up },
-            };
-            gemm.linearForwardMultiEx(t_enc, norm, &gu, ws.q8_scratch, n_threads);
-            ops.swiglu(gate, up, gate);
-            gemm.linearForwardEx(t_enc, &blk.down_w, gate, null, proj, 0, blk.down_w.rows, ws.q8_scratch, n_threads);
+            ops.layerNormMT(x, blk.norm2_w, &.{}, norm, t_enc, d, 1e-5, n_threads);
+            gemm.linearForwardEx(t_enc, &blk.fc1_w, norm, blk.fc1_b, gate, 0, blk.fc1_w.rows, ws.q8_scratch, n_threads);
+            ops.geluInplaceMT(gate, n_threads);
+            gemm.linearForwardEx(t_enc, &blk.fc2_w, gate, blk.fc2_b, proj, 0, blk.fc2_w.rows, ws.q8_scratch, n_threads);
             ops.addInplace(x, proj);
         }
 
-        ops.rmsNormMT(x, self.enc_norm_w, x, t_enc, d, 1e-5, n_threads);
+        ops.layerNormMT(x, self.enc_norm_w, &.{}, x, t_enc, d, 1e-5, n_threads);
         return .{ .data = x, .t_enc = t_enc };
     }
 
@@ -326,7 +345,6 @@ pub const MoonshineModel = struct {
         attn_out: []f32 = &.{},
         proj: []f32 = &.{},
         gate: []f32 = &.{},
-        up: []f32 = &.{},
         q8_scratch: []u8 = &.{},
 
         pub fn init(allocator: std.mem.Allocator, d: usize, ff_dim: usize) !DecodeWorkspace {
@@ -340,13 +358,11 @@ pub const MoonshineModel = struct {
             errdefer allocator.free(attn_out);
             const proj = try allocator.alloc(f32, d);
             errdefer allocator.free(proj);
-            const gate = try allocator.alloc(f32, ff_dim);
+            const gate = try allocator.alloc(f32, 2 * ff_dim);
             errdefer allocator.free(gate);
-            const up = try allocator.alloc(f32, ff_dim);
-            errdefer allocator.free(up);
             const max_k = @max(d, ff_dim);
             const q8_scratch = try allocator.alloc(u8, ((max_k + 31) / 32) * 34);
-            return .{ .x = x, .norm = norm, .q = q, .attn_out = attn_out, .proj = proj, .gate = gate, .up = up, .q8_scratch = q8_scratch };
+            return .{ .x = x, .norm = norm, .q = q, .attn_out = attn_out, .proj = proj, .gate = gate, .q8_scratch = q8_scratch };
         }
 
         pub fn deinit(self: *DecodeWorkspace, allocator: std.mem.Allocator) void {
@@ -356,7 +372,6 @@ pub const MoonshineModel = struct {
             if (self.attn_out.len > 0) allocator.free(self.attn_out);
             if (self.proj.len > 0) allocator.free(self.proj);
             if (self.gate.len > 0) allocator.free(self.gate);
-            if (self.up.len > 0) allocator.free(self.up);
             if (self.q8_scratch.len > 0) allocator.free(self.q8_scratch);
             self.* = .{};
         }
@@ -399,7 +414,7 @@ pub const MoonshineModel = struct {
         const new_len = pos + 1;
         for (self.dec_blocks, 0..) |*blk, li| {
             // 1. Causal Self-Attention with fused QKV writing directly into self_kv + RoPE
-            ops.rmsNorm(ws.x, blk.norm1_w, ws.norm, 1, d, 1e-5);
+            ops.layerNorm(ws.x, blk.norm1_w, &.{}, ws.norm, 1, d, 1e-5);
             const k_slot = self_kv.slotK(li, pos);
             const v_slot = self_kv.slotV(li, pos);
             const qkv = [_]gemm.LinearTarget{
@@ -415,26 +430,23 @@ pub const MoonshineModel = struct {
             ops.addInplace(ws.x, ws.proj);
 
             // 2. Cross-Attention
-            ops.rmsNorm(ws.x, blk.norm2_w, ws.norm, 1, d, 1e-5);
+            ops.layerNorm(ws.x, blk.norm2_w, &.{}, ws.norm, 1, d, 1e-5);
             gemm.linearForwardEx(1, &blk.cross_q_w, ws.norm, null, ws.q, 0, blk.cross_q_w.rows, ws.q8_scratch, n_threads);
             ops.flashAttentionMT(ws.q, cross_kv.layerK(li), cross_kv.layerV(li), ws.attn_out, 1, cross_kv.enc_len, self.cfg.n_heads, h_dim, false, 0, null, n_threads);
             gemm.linearForwardEx(1, &blk.cross_o_w, ws.attn_out, null, ws.proj, 0, blk.cross_o_w.rows, ws.q8_scratch, n_threads);
             ops.addInplace(ws.x, ws.proj);
 
             // 3. Fused Gate/Up SwiGLU MLP
-            ops.rmsNorm(ws.x, blk.norm3_w, ws.norm, 1, d, 1e-5);
-            const gu = [_]gemm.LinearTarget{
-                .{ .w = &blk.gate_w, .bias = null, .y = ws.gate },
-                .{ .w = &blk.up_w, .bias = null, .y = ws.up },
-            };
-            gemm.linearForwardMultiEx(1, ws.norm, &gu, ws.q8_scratch, n_threads);
-            ops.swiglu(ws.gate, ws.up, ws.gate);
-            gemm.linearForwardEx(1, &blk.down_w, ws.gate, null, ws.proj, 0, blk.down_w.rows, ws.q8_scratch, n_threads);
+            ops.layerNorm(ws.x, blk.norm3_w, &.{}, ws.norm, 1, d, 1e-5);
+            gemm.linearForwardEx(1, &blk.fc1_w, ws.norm, blk.fc1_b, ws.gate, 0, blk.fc1_w.rows, ws.q8_scratch, n_threads);
+            const hidden = ws.gate[0..self.cfg.ff_dim];
+            ops.swiglu(ws.gate[self.cfg.ff_dim..], hidden, hidden);
+            gemm.linearForwardEx(1, &blk.fc2_w, hidden, blk.fc2_b, ws.proj, 0, blk.fc2_w.rows, ws.q8_scratch, n_threads);
             ops.addInplace(ws.x, ws.proj);
         }
         self_kv.len = new_len;
 
-        ops.rmsNorm(ws.x, self.dec_norm_w, ws.norm, 1, d, 1e-5);
+        ops.layerNorm(ws.x, self.dec_norm_w, &.{}, ws.norm, 1, d, 1e-5);
         gemm.linearForwardEx(1, &self.embed_tokens, ws.norm, null, logits_out[0..self.cfg.vocab_size], 0, self.cfg.vocab_size, ws.q8_scratch, n_threads);
     }
 
@@ -555,9 +567,7 @@ pub fn loadFromFile(allocator: std.mem.Allocator, io: std.Io, path: []const u8) 
                         mapped.destroy(mmap_io);
                         file.close(mmap_io);
                     }
-                    const vocab_bytes = try st.readVocabulary(allocator, io, path);
-                    defer allocator.free(vocab_bytes);
-                    var m = try loadFromSafetensorsBorrowed(allocator, mapped.memory, vocab_bytes);
+                    var m = try loadWithSidecars(allocator, io, path, mapped.memory);
                     m.backing = .{ .mmap = .{ .file = file, .map = mapped } };
                     return m;
                 } else |_| {}
@@ -583,203 +593,151 @@ pub fn loadFromFile(allocator: std.mem.Allocator, io: std.Io, path: []const u8) 
         return null;
     }
     errdefer allocator.free(bytes);
-    const vocab_bytes = try st.readVocabulary(allocator, io, path);
-    defer allocator.free(vocab_bytes);
-    var m = try loadFromSafetensorsBorrowed(allocator, bytes, vocab_bytes);
+    var m = try loadWithSidecars(allocator, io, path, bytes);
     m.backing = .{ .heap = bytes };
     return m;
 }
 
 /// Load a Moonshine ASR model directly from HuggingFace `.safetensors` bytes (copies weights).
 pub fn loadFromSafetensors(allocator: std.mem.Allocator, bytes: []const u8, vocab_json: ?[]const u8) !MoonshineModel {
-    return loadFromSafetensorsInternal(allocator, bytes, vocab_json, false);
+    return loadFromSafetensorsInternal(allocator, bytes, vocab_json, false, null);
 }
 
 /// Zero-copy Moonshine `.safetensors` loader borrowing weight slices directly from `bytes`.
 pub fn loadFromSafetensorsBorrowed(allocator: std.mem.Allocator, bytes: []const u8, vocab_json: ?[]const u8) !MoonshineModel {
-    return loadFromSafetensorsInternal(allocator, bytes, vocab_json, true);
+    return loadFromSafetensorsInternal(allocator, bytes, vocab_json, true, null);
 }
 
-fn loadFromSafetensorsInternal(allocator: std.mem.Allocator, bytes: []const u8, vocab_json: ?[]const u8, borrow: bool) !MoonshineModel {
-    var parsed = try st.parseHeader(allocator, bytes);
-    defer parsed.deinit(allocator);
+const Reader = struct {
+    a: std.mem.Allocator,
+    header: *const st.ParsedSafetensors,
+    bytes: []const u8,
+    borrow: bool,
+    prefix: []const u8,
 
-    var cfg = MoonshineConfig{};
-    var max_enc: usize = 0;
-    var max_dec: usize = 0;
-    var found_enc = false;
-    var found_dec = false;
-
-    var it = parsed.entries.valueIterator();
-    while (it.next()) |e| {
-        const name = if (std.mem.startsWith(u8, e.name, "model.")) e.name["model.".len..] else e.name;
-        if (std.mem.eql(u8, name, "encoder.conv1.weight") and e.shape.len >= 2) {
-            cfg.d_model = e.shape[0];
-        } else if (std.mem.eql(u8, name, "decoder.embed_tokens.weight") and e.shape.len == 2) {
-            cfg.vocab_size = e.shape[0];
-            cfg.d_model = e.shape[1];
-        } else if (std.mem.startsWith(u8, name, "encoder.layers.")) {
-            const rest = name["encoder.layers.".len..];
-            if (std.mem.indexOfScalar(u8, rest, '.')) |dot| {
-                if (std.fmt.parseInt(usize, rest[0..dot], 10)) |idx| {
-                    found_enc = true;
-                    if (idx > max_enc) max_enc = idx;
-                    const suf = rest[dot + 1 ..];
-                    if ((std.mem.eql(u8, suf, "mlp.gate_proj.weight") or std.mem.eql(u8, suf, "mlp.fc1.weight")) and e.shape.len == 2) {
-                        cfg.ff_dim = e.shape[0];
-                    }
-                } else |_| {}
+    fn entry(self: Reader, name: []const u8) !st.TensorEntry {
+        var buf: [192]u8 = undefined;
+        const key = try std.fmt.bufPrint(&buf, "{s}{s}", .{ self.prefix, name });
+        return self.header.entries.get(key) orelse error.InvalidModel;
+    }
+    fn matrix(self: Reader, name: []const u8, shape: []const usize) !WeightMatrix {
+        const e = try self.entry(name);
+        if (!std.mem.eql(usize, e.shape, shape)) return error.InvalidModel;
+        return loadMatFromSt(self.a, e.dtype, shape[0], shape[1] * (if (shape.len == 3) shape[2] else 1), self.bytes[e.data_start..e.data_end], self.borrow);
+    }
+    fn vector(self: Reader, name: []const u8, count: usize) ![]f32 {
+        const e = try self.entry(name);
+        if (!std.mem.eql(usize, e.shape, &.{count})) return error.InvalidModel;
+        return loadVecF32FromSt(self.a, e.dtype, count, self.bytes[e.data_start..e.data_end]);
+    }
+    fn layers(self: Reader, blocks: anytype, d: usize, ff: usize, comptime decoder: bool) !void {
+        for (blocks, 0..) |*b, i| {
+            var buf: [80]u8 = undefined;
+            var r = self;
+            r.prefix = try std.fmt.bufPrint(&buf, "{s}{s}.layers.{d}.", .{ self.prefix, if (decoder) "decoder" else "encoder", i });
+            b.norm1_w = try r.vector("input_layernorm.weight", d);
+            b.norm2_w = try r.vector("post_attention_layernorm.weight", d);
+            inline for (.{ "q", "k", "v", "o" }) |key| {
+                @field(b, key ++ "_w") = try r.matrix("self_attn." ++ key ++ "_proj.weight", &.{ d, d });
+                if (decoder) @field(b, "cross_" ++ key ++ "_w") = try r.matrix("encoder_attn." ++ key ++ "_proj.weight", &.{ d, d });
             }
-        } else if (std.mem.startsWith(u8, name, "decoder.layers.")) {
-            const rest = name["decoder.layers.".len..];
-            if (std.mem.indexOfScalar(u8, rest, '.')) |dot| {
-                if (std.fmt.parseInt(usize, rest[0..dot], 10)) |idx| {
-                    found_dec = true;
-                    if (idx > max_dec) max_dec = idx;
-                } else |_| {}
-            }
+            if (decoder) b.norm3_w = try r.vector("final_layernorm.weight", d);
+            const out = if (decoder) 2 * ff else ff;
+            b.fc1_w = try r.matrix("mlp.fc1.weight", &.{ out, d });
+            b.fc1_b = try r.vector("mlp.fc1.bias", out);
+            b.fc2_w = try r.matrix("mlp.fc2.weight", &.{ d, ff });
+            b.fc2_b = try r.vector("mlp.fc2.bias", d);
         }
     }
-    if (found_enc) cfg.enc_layers = max_enc + 1;
-    if (found_dec) cfg.dec_layers = max_dec + 1;
-    cfg.n_heads = if (cfg.d_model % 8 == 0) 8 else @max(@as(usize, 1), cfg.d_model / 32);
-    cfg.rotary_dim = @min(@as(usize, 32), cfg.d_model / cfg.n_heads);
+};
 
-    var model = blk: {
-        var tokenizer = try st.loadVocabJson(allocator, vocab_json orelse return error.MissingVocabulary, @intCast(cfg.vocab_size));
-        errdefer tokenizer.deinit(allocator);
-        const enc_blocks = try allocator.alloc(MoonshineEncBlock, cfg.enc_layers);
-        errdefer allocator.free(enc_blocks);
-        @memset(enc_blocks, .{});
-        const dec_blocks = try allocator.alloc(MoonshineDecBlock, cfg.dec_layers);
-        @memset(dec_blocks, .{});
-        break :blk MoonshineModel{ .cfg = cfg, .tokenizer = tokenizer, .enc_blocks = enc_blocks, .dec_blocks = dec_blocks };
+fn readSidecar(a: std.mem.Allocator, io: std.Io, path: []const u8, name: []const u8) !?[]u8 {
+    const file = try std.fs.path.join(a, &.{ std.fs.path.dirname(path) orelse ".", name });
+    defer a.free(file);
+    return std.Io.Dir.cwd().readFileAlloc(io, file, a, .limited(32 * 1024 * 1024)) catch |err| switch (err) {
+        error.FileNotFound => null,
+        else => err,
     };
-    errdefer model.deinit(allocator);
+}
 
-    var it2 = parsed.entries.valueIterator();
-    while (it2.next()) |e| {
-        const name = if (std.mem.startsWith(u8, e.name, "model.")) e.name["model.".len..] else e.name;
-        const payload = bytes[e.data_start..e.data_end];
-        var rows: usize = 1;
-        var cols: usize = 1;
-        var nelems: usize = 1;
-        for (e.shape) |d| nelems *= d;
-        if (e.shape.len == 1) {
-            cols = e.shape[0];
-        } else if (e.shape.len == 2) {
-            rows = e.shape[0];
-            cols = e.shape[1];
-        } else if (e.shape.len == 3) {
-            rows = e.shape[0];
-            cols = e.shape[1] * e.shape[2];
-        }
+fn loadWithSidecars(a: std.mem.Allocator, io: std.Io, path: []const u8, bytes: []const u8) !MoonshineModel {
+    const vocab = try readSidecar(a, io, path, "tokenizer.json") orelse try st.readVocabulary(a, io, path);
+    defer a.free(vocab);
+    const config = try readSidecar(a, io, path, "config.json");
+    defer if (config) |c| a.free(c);
+    return loadFromSafetensorsInternal(a, bytes, vocab, true, config);
+}
 
-        if (std.mem.eql(u8, name, "encoder.conv1.weight")) {
-            model.conv1_w.deinit(allocator);
-            model.conv1_w = try loadMatFromSt(allocator, e.dtype, rows, cols, payload, borrow);
-        } else if (std.mem.eql(u8, name, "encoder.conv2.weight")) {
-            model.conv2_w.deinit(allocator);
-            model.conv2_w = try loadMatFromSt(allocator, e.dtype, rows, cols, payload, borrow);
-        } else if (std.mem.eql(u8, name, "encoder.conv3.weight")) {
-            model.conv3_w.deinit(allocator);
-            model.conv3_w = try loadMatFromSt(allocator, e.dtype, rows, cols, payload, borrow);
-        } else if (std.mem.eql(u8, name, "encoder.layer_norm.weight") or std.mem.eql(u8, name, "encoder.final_norm.weight")) {
-            if (model.enc_norm_w.len > 0) allocator.free(model.enc_norm_w);
-            model.enc_norm_w = try loadVecF32FromSt(allocator, e.dtype, nelems, payload);
-        } else if (std.mem.eql(u8, name, "decoder.embed_tokens.weight")) {
-            model.embed_tokens.deinit(allocator);
-            model.embed_tokens = try loadMatFromSt(allocator, e.dtype, rows, cols, payload, borrow);
-        } else if (std.mem.eql(u8, name, "decoder.norm.weight") or std.mem.eql(u8, name, "decoder.final_norm.weight")) {
-            if (model.dec_norm_w.len > 0) allocator.free(model.dec_norm_w);
-            model.dec_norm_w = try loadVecF32FromSt(allocator, e.dtype, nelems, payload);
-        } else if (std.mem.startsWith(u8, name, "encoder.layers.")) {
-            const rest = name["encoder.layers.".len..];
-            const dot = std.mem.indexOfScalar(u8, rest, '.') orelse continue;
-            const idx = std.fmt.parseInt(usize, rest[0..dot], 10) catch continue;
-            if (idx >= model.enc_blocks.len) continue;
-            const blk = &model.enc_blocks[idx];
-            const suf = rest[dot + 1 ..];
-            if (std.mem.eql(u8, suf, "input_layernorm.weight")) {
-                if (blk.norm1_w.len > 0) allocator.free(blk.norm1_w);
-                blk.norm1_w = try loadVecF32FromSt(allocator, e.dtype, nelems, payload);
-            } else if (std.mem.eql(u8, suf, "self_attn.q_proj.weight")) {
-                blk.q_w.deinit(allocator);
-                blk.q_w = try loadMatFromSt(allocator, e.dtype, rows, cols, payload, borrow);
-            } else if (std.mem.eql(u8, suf, "self_attn.k_proj.weight")) {
-                blk.k_w.deinit(allocator);
-                blk.k_w = try loadMatFromSt(allocator, e.dtype, rows, cols, payload, borrow);
-            } else if (std.mem.eql(u8, suf, "self_attn.v_proj.weight")) {
-                blk.v_w.deinit(allocator);
-                blk.v_w = try loadMatFromSt(allocator, e.dtype, rows, cols, payload, borrow);
-            } else if (std.mem.eql(u8, suf, "self_attn.o_proj.weight")) {
-                blk.o_w.deinit(allocator);
-                blk.o_w = try loadMatFromSt(allocator, e.dtype, rows, cols, payload, borrow);
-            } else if (std.mem.eql(u8, suf, "post_attention_layernorm.weight")) {
-                if (blk.norm2_w.len > 0) allocator.free(blk.norm2_w);
-                blk.norm2_w = try loadVecF32FromSt(allocator, e.dtype, nelems, payload);
-            } else if (std.mem.eql(u8, suf, "mlp.gate_proj.weight")) {
-                blk.gate_w.deinit(allocator);
-                blk.gate_w = try loadMatFromSt(allocator, e.dtype, rows, cols, payload, borrow);
-            } else if (std.mem.eql(u8, suf, "mlp.up_proj.weight")) {
-                blk.up_w.deinit(allocator);
-                blk.up_w = try loadMatFromSt(allocator, e.dtype, rows, cols, payload, borrow);
-            } else if (std.mem.eql(u8, suf, "mlp.down_proj.weight")) {
-                blk.down_w.deinit(allocator);
-                blk.down_w = try loadMatFromSt(allocator, e.dtype, rows, cols, payload, borrow);
-            }
-        } else if (std.mem.startsWith(u8, name, "decoder.layers.")) {
-            const rest = name["decoder.layers.".len..];
-            const dot = std.mem.indexOfScalar(u8, rest, '.') orelse continue;
-            const idx = std.fmt.parseInt(usize, rest[0..dot], 10) catch continue;
-            if (idx >= model.dec_blocks.len) continue;
-            const blk = &model.dec_blocks[idx];
-            const suf = rest[dot + 1 ..];
-            if (std.mem.eql(u8, suf, "input_layernorm.weight")) {
-                if (blk.norm1_w.len > 0) allocator.free(blk.norm1_w);
-                blk.norm1_w = try loadVecF32FromSt(allocator, e.dtype, nelems, payload);
-            } else if (std.mem.eql(u8, suf, "self_attn.q_proj.weight")) {
-                blk.q_w.deinit(allocator);
-                blk.q_w = try loadMatFromSt(allocator, e.dtype, rows, cols, payload, borrow);
-            } else if (std.mem.eql(u8, suf, "self_attn.k_proj.weight")) {
-                blk.k_w.deinit(allocator);
-                blk.k_w = try loadMatFromSt(allocator, e.dtype, rows, cols, payload, borrow);
-            } else if (std.mem.eql(u8, suf, "self_attn.v_proj.weight")) {
-                blk.v_w.deinit(allocator);
-                blk.v_w = try loadMatFromSt(allocator, e.dtype, rows, cols, payload, borrow);
-            } else if (std.mem.eql(u8, suf, "self_attn.o_proj.weight")) {
-                blk.o_w.deinit(allocator);
-                blk.o_w = try loadMatFromSt(allocator, e.dtype, rows, cols, payload, borrow);
-            } else if (std.mem.eql(u8, suf, "post_attention_layernorm.weight")) {
-                if (blk.norm2_w.len > 0) allocator.free(blk.norm2_w);
-                blk.norm2_w = try loadVecF32FromSt(allocator, e.dtype, nelems, payload);
-            } else if (std.mem.eql(u8, suf, "encoder_attn.q_proj.weight")) {
-                blk.cross_q_w.deinit(allocator);
-                blk.cross_q_w = try loadMatFromSt(allocator, e.dtype, rows, cols, payload, borrow);
-            } else if (std.mem.eql(u8, suf, "encoder_attn.k_proj.weight")) {
-                blk.cross_k_w.deinit(allocator);
-                blk.cross_k_w = try loadMatFromSt(allocator, e.dtype, rows, cols, payload, borrow);
-            } else if (std.mem.eql(u8, suf, "encoder_attn.v_proj.weight")) {
-                blk.cross_v_w.deinit(allocator);
-                blk.cross_v_w = try loadMatFromSt(allocator, e.dtype, rows, cols, payload, borrow);
-            } else if (std.mem.eql(u8, suf, "encoder_attn.o_proj.weight")) {
-                blk.cross_o_w.deinit(allocator);
-                blk.cross_o_w = try loadMatFromSt(allocator, e.dtype, rows, cols, payload, borrow);
-            } else if (std.mem.eql(u8, suf, "final_layernorm.weight")) {
-                if (blk.norm3_w.len > 0) allocator.free(blk.norm3_w);
-                blk.norm3_w = try loadVecF32FromSt(allocator, e.dtype, nelems, payload);
-            } else if (std.mem.eql(u8, suf, "mlp.gate_proj.weight")) {
-                blk.gate_w.deinit(allocator);
-                blk.gate_w = try loadMatFromSt(allocator, e.dtype, rows, cols, payload, borrow);
-            } else if (std.mem.eql(u8, suf, "mlp.up_proj.weight")) {
-                blk.up_w.deinit(allocator);
-                blk.up_w = try loadMatFromSt(allocator, e.dtype, rows, cols, payload, borrow);
-            } else if (std.mem.eql(u8, suf, "mlp.down_proj.weight")) {
-                blk.down_w.deinit(allocator);
-                blk.down_w = try loadMatFromSt(allocator, e.dtype, rows, cols, payload, borrow);
-            }
-        }
+const ConfigFile = struct {
+    hidden_size: usize,
+    intermediate_size: usize,
+    vocab_size: usize,
+    encoder_num_hidden_layers: usize,
+    decoder_num_hidden_layers: usize,
+    encoder_num_attention_heads: usize,
+    decoder_num_attention_heads: usize,
+    encoder_num_key_value_heads: ?usize = null,
+    decoder_num_key_value_heads: ?usize = null,
+    partial_rotary_factor: f64,
+    rope_theta: f64 = 10000,
+    decoder_start_token_id: u32 = 1,
+    eos_token_id: u32 = 2,
+    max_position_embeddings: usize = 194,
+    encoder_hidden_act: []const u8 = "gelu",
+    decoder_hidden_act: []const u8 = "silu",
+    attention_bias: bool = false,
+
+    fn resolve(c: ConfigFile) !MoonshineConfig {
+        const heads = c.encoder_num_attention_heads;
+        if (heads == 0 or heads != c.decoder_num_attention_heads or (c.encoder_num_key_value_heads orelse heads) != heads or
+            (c.decoder_num_key_value_heads orelse heads) != heads or c.hidden_size % heads != 0 or c.hidden_size == 0 or c.hidden_size > 8192 or
+            c.intermediate_size == 0 or c.intermediate_size > 65536 or c.vocab_size > 200000 or c.vocab_size < 3 or c.max_position_embeddings < 2 or c.max_position_embeddings > 8192 or
+            c.encoder_num_hidden_layers == 0 or c.decoder_num_hidden_layers == 0 or c.encoder_num_hidden_layers > 128 or c.decoder_num_hidden_layers > 128 or
+            c.attention_bias or !std.mem.eql(u8, c.encoder_hidden_act, "gelu") or !std.mem.eql(u8, c.decoder_hidden_act, "silu") or
+            !(c.partial_rotary_factor > 0 and c.partial_rotary_factor <= 1) or !(c.rope_theta > 0 and std.math.isFinite(c.rope_theta))) return error.InvalidModel;
+        const rotary: usize = @intFromFloat(c.partial_rotary_factor * @as(f64, @floatFromInt(c.hidden_size / heads)));
+        if (rotary == 0 or rotary % 2 != 0) return error.InvalidModel;
+        return .{ .d_model = c.hidden_size, .ff_dim = c.intermediate_size, .vocab_size = c.vocab_size, .n_heads = heads, .rotary_dim = rotary, .rope_theta = c.rope_theta, .enc_layers = c.encoder_num_hidden_layers, .dec_layers = c.decoder_num_hidden_layers, .bos = c.decoder_start_token_id, .eos = c.eos_token_id, .max_positions = c.max_position_embeddings };
     }
+};
+
+fn loadFromSafetensorsInternal(a: std.mem.Allocator, bytes: []const u8, vocab_json: ?[]const u8, borrow: bool, config: ?[]const u8) !MoonshineModel {
+    var parsed = try st.parseHeader(a, bytes);
+    defer parsed.deinit(a);
+    const r = Reader{ .a = a, .header = &parsed, .bytes = bytes, .borrow = borrow, .prefix = if (parsed.entries.contains("model.encoder.conv1.weight")) "model." else "" };
+    const cfg: MoonshineConfig = if (config) |json| blk: {
+        const doc = try std.json.parseFromSlice(ConfigFile, a, json, .{ .ignore_unknown_fields = true });
+        defer doc.deinit();
+        break :blk try doc.value.resolve();
+    } else blk: {
+        // Exact published architectures for the byte-only loading API.
+        const emb = try r.entry("decoder.embed_tokens.weight");
+        if (emb.shape.len != 2 or emb.shape[0] != 32768) return error.MissingConfiguration;
+        break :blk switch (emb.shape[1]) {
+            288 => .{},
+            416 => .{ .d_model = 416, .enc_layers = 8, .dec_layers = 8, .ff_dim = 1664 },
+            else => return error.MissingConfiguration,
+        };
+    };
+    const d = cfg.d_model;
+    var model = MoonshineModel{ .cfg = cfg, .tokenizer = try tok_mod.Tokenizer.initSentencePiece(a, vocab_json orelse return error.MissingVocabulary, cfg.vocab_size, cfg.bos, cfg.eos) };
+    errdefer model.deinit(a);
+    model.conv1_w = try r.matrix("encoder.conv1.weight", &.{ d, 1, 127 });
+    model.group_w = try r.vector("encoder.groupnorm.weight", d);
+    model.group_b = try r.vector("encoder.groupnorm.bias", d);
+    model.conv2_w = try r.matrix("encoder.conv2.weight", &.{ 2 * d, d, 7 });
+    model.conv2_b = try r.vector("encoder.conv2.bias", 2 * d);
+    model.conv3_w = try r.matrix("encoder.conv3.weight", &.{ d, 2 * d, 3 });
+    model.conv3_b = try r.vector("encoder.conv3.bias", d);
+    model.enc_norm_w = try r.vector("encoder.layer_norm.weight", d);
+    model.dec_norm_w = try r.vector("decoder.norm.weight", d);
+    model.embed_tokens = try r.matrix("decoder.embed_tokens.weight", &.{ cfg.vocab_size, d });
+    model.enc_blocks = try a.alloc(MoonshineEncBlock, cfg.enc_layers);
+    @memset(model.enc_blocks, .{});
+    model.dec_blocks = try a.alloc(MoonshineDecBlock, cfg.dec_layers);
+    @memset(model.dec_blocks, .{});
+    try r.layers(model.enc_blocks, d, cfg.ff_dim, false);
+    try r.layers(model.dec_blocks, d, cfg.ff_dim, true);
     return model;
 }
 
@@ -802,10 +760,13 @@ test "MoonshineModel synthetic end-to-end encodeAudio + decodeStep + transcribeG
         .v_w = try WeightMatrix.initEmpty(a, cfg.d_model, cfg.d_model, .f32),
         .o_w = try WeightMatrix.initEmpty(a, cfg.d_model, cfg.d_model, .f32),
         .norm2_w = try a.alloc(f32, cfg.d_model),
-        .gate_w = try WeightMatrix.initEmpty(a, cfg.ff_dim, cfg.d_model, .f32),
-        .up_w = try WeightMatrix.initEmpty(a, cfg.ff_dim, cfg.d_model, .f32),
-        .down_w = try WeightMatrix.initEmpty(a, cfg.d_model, cfg.ff_dim, .f32),
+        .fc1_b = try a.alloc(f32, cfg.ff_dim),
+        .fc2_b = try a.alloc(f32, cfg.d_model),
+        .fc1_w = try WeightMatrix.initEmpty(a, cfg.ff_dim, cfg.d_model, .f32),
+        .fc2_w = try WeightMatrix.initEmpty(a, cfg.d_model, cfg.ff_dim, .f32),
     };
+    @memset(enc_blocks[0].fc1_b, 0);
+    @memset(enc_blocks[0].fc2_b, 0);
     @memset(enc_blocks[0].norm1_w, 1.0);
     @memset(enc_blocks[0].norm2_w, 1.0);
 
@@ -822,10 +783,13 @@ test "MoonshineModel synthetic end-to-end encodeAudio + decodeStep + transcribeG
         .cross_v_w = try WeightMatrix.initEmpty(a, cfg.d_model, cfg.d_model, .f32),
         .cross_o_w = try WeightMatrix.initEmpty(a, cfg.d_model, cfg.d_model, .f32),
         .norm3_w = try a.alloc(f32, cfg.d_model),
-        .gate_w = try WeightMatrix.initEmpty(a, cfg.ff_dim, cfg.d_model, .f32),
-        .up_w = try WeightMatrix.initEmpty(a, cfg.ff_dim, cfg.d_model, .f32),
-        .down_w = try WeightMatrix.initEmpty(a, cfg.d_model, cfg.ff_dim, .f32),
+        .fc1_b = try a.alloc(f32, 2 * cfg.ff_dim),
+        .fc2_b = try a.alloc(f32, cfg.d_model),
+        .fc1_w = try WeightMatrix.initEmpty(a, 2 * cfg.ff_dim, cfg.d_model, .f32),
+        .fc2_w = try WeightMatrix.initEmpty(a, cfg.d_model, cfg.ff_dim, .f32),
     };
+    @memset(dec_blocks[0].fc1_b, 0);
+    @memset(dec_blocks[0].fc2_b, 0);
     @memset(dec_blocks[0].norm1_w, 1.0);
     @memset(dec_blocks[0].norm2_w, 1.0);
     @memset(dec_blocks[0].norm3_w, 1.0);
@@ -833,6 +797,10 @@ test "MoonshineModel synthetic end-to-end encodeAudio + decodeStep + transcribeG
     var m = MoonshineModel{
         .cfg = cfg,
         .tokenizer = try tok_mod.Tokenizer.initSynthetic(a, @intCast(cfg.vocab_size)),
+        .group_w = try a.alloc(f32, cfg.d_model),
+        .group_b = try a.alloc(f32, cfg.d_model),
+        .conv2_b = try a.alloc(f32, cfg.d_model),
+        .conv3_b = try a.alloc(f32, cfg.d_model),
         .conv1_w = try WeightMatrix.initEmpty(a, cfg.d_model, 127, .f32),
         .conv2_w = try WeightMatrix.initEmpty(a, cfg.d_model, cfg.d_model * 7, .f32),
         .conv3_w = try WeightMatrix.initEmpty(a, cfg.d_model, cfg.d_model * 3, .f32),
@@ -843,6 +811,10 @@ test "MoonshineModel synthetic end-to-end encodeAudio + decodeStep + transcribeG
         .dec_norm_w = try a.alloc(f32, cfg.d_model),
     };
     defer m.deinit(a);
+    @memset(m.group_w, 1);
+    @memset(m.group_b, 0);
+    @memset(m.conv2_b, 0);
+    @memset(m.conv3_b, 0);
     @memset(m.enc_norm_w, 1.0);
     @memset(m.dec_norm_w, 1.0);
 
@@ -865,4 +837,19 @@ test "Moonshine workspace growth is transactional on allocation failure" {
         }
     };
     try std.testing.checkAllAllocationFailures(std.testing.allocator, Case.run, .{});
+}
+
+test "Moonshine requires configured projection shapes and compatible heads" {
+    const a = std.testing.allocator;
+    const bytes = try st.writeSafetensors(a, &.{.{ .name = "mlp.fc1.weight", .dtype = "F32", .shape = &.{ 2, 1 }, .bytes = &.{ 0, 0, 0, 0, 0, 0, 0, 0 } }}, &.{});
+    defer a.free(bytes);
+    var parsed = try st.parseHeader(a, bytes);
+    defer parsed.deinit(a);
+    const r = Reader{ .a = a, .header = &parsed, .bytes = bytes, .borrow = true, .prefix = "" };
+    try std.testing.expectError(error.InvalidModel, r.matrix("mlp.fc1.weight", &.{ 1, 2 }));
+    try std.testing.expectError(error.InvalidModel, r.vector("mlp.fc1.bias", 2));
+    var c = ConfigFile{ .hidden_size = 416, .intermediate_size = 1664, .vocab_size = 32768, .encoder_num_hidden_layers = 8, .decoder_num_hidden_layers = 8, .encoder_num_attention_heads = 8, .decoder_num_attention_heads = 8, .partial_rotary_factor = 0.62 };
+    try std.testing.expectEqual(32, (try c.resolve()).rotary_dim);
+    c.decoder_num_attention_heads = 7;
+    try std.testing.expectError(error.InvalidModel, c.resolve());
 }
