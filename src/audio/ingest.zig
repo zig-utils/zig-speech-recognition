@@ -1,6 +1,6 @@
-//! Zero-workaround ASR audio ingestion built directly on Pantry `zig-audio`:
+//! ASR audio ingestion built directly on `zig-audio`:
 //! Decodes WAV/RF64, FLAC, MP3, OGG (Vorbis & Opus), MP4/M4A (AAC-LC & ALAC), WebM/Matroska,
-//! AIFF, CAF, plus raw PCM (`s16le`, `f32le`), downmixes to mono, resamples via `zig-audio`'s
+//! AIFF, plus raw PCM (`s16le`, `f32le`), downmixes to mono, resamples via `zig-audio`'s
 //! anti-aliased 32-tap sinc `Resampler` to 16,000 Hz float32, and applies optional DC removal,
 //! 80 Hz speech high-pass filtering, and RMS normalization.
 const std = @import("std");
@@ -38,7 +38,7 @@ pub fn loadMono16kFromBytes(
     bytes: []const u8,
     opts: PreprocessOptions,
 ) !MonoAudio16k {
-    return decodeContainer(allocator, bytes, opts, null, null);
+    return decodeContainer(allocator, bytes, opts, null);
 }
 
 /// A synchronous consumer. The slice is valid until write returns.
@@ -63,7 +63,7 @@ pub const Source = union(enum) {
 
     pub fn stream(self: Source, a: std.mem.Allocator, target: MonoSink) !void {
         switch (self) {
-            .bytes => |data| _ = try decodeContainer(a, data, .{}, null, target),
+            .bytes => |data| _ = try decodeContainer(a, data, .{}, target),
             .pipe => |f| _ = try f.decodePipe(a, .{}, target),
             .file => |f| _ = try decodeFile(a, f.io, f.path, .{}, target),
             .mono => |samples| {
@@ -139,45 +139,58 @@ pub const FileSource = struct {
     file: std.Io.File,
     io: std.Io,
 
-    fn read(self: FileSource, dst: []u8) !usize {
-        return self.file.readStreaming(self.io, &.{dst}) catch |err| switch (err) {
-            error.EndOfStream => 0,
+    fn decodePipe(self: FileSource, a: std.mem.Allocator, opts: PreprocessOptions, target: ?MonoSink) !MonoAudio16k {
+        const regular = if (self.file.stat(self.io)) |st| st.kind == .file else |_| false;
+        return self.decodeInput(a, opts, target, regular);
+    }
+
+    fn decodeInput(self: FileSource, a: std.mem.Allocator, opts: PreprocessOptions, target: ?MonoSink, regular: bool) !MonoAudio16k {
+        var buffer: [32768]u8 = undefined;
+        var reader = if (regular) self.file.reader(self.io, &buffer) else self.file.readerStreaming(self.io, &buffer);
+        return decodeReader(a, &reader, regular, opts, target) catch |err| switch (err) {
+            error.ReadFailed => return reader.err orelse error.ReadFailed,
+            error.EndOfStream => return error.InvalidAudio,
             else => return err,
         };
     }
 
-    fn exact(self: FileSource, dst: []u8) !void {
-        var rest = dst;
-        while (rest.len != 0) {
-            const n = try self.read(rest);
-            if (n == 0) return error.InvalidAudio;
-            rest = rest[n..];
+    fn decodeReader(a: std.mem.Allocator, reader: *std.Io.File.Reader, regular: bool, opts: PreprocessOptions, target: ?MonoSink) !MonoAudio16k {
+        const input = &reader.interface;
+        const kind = audio.AudioFormat.fromMagicBytes(try input.peek(12));
+        if (kind == .aiff) {
+            const h = try audio.AiffHeader.read(input);
+            if (h.channels <= 0 or h.channels > 255 or !std.math.isFinite(h.sample_rate) or h.sample_rate < 1 or h.sample_rate > std.math.maxInt(u32)) return error.InvalidAudio;
+            const format = h.getSampleFormat() orelse return error.InvalidAudio;
+            const bytes = @as(u64, h.num_frames) * @as(u64, @intCast(h.channels)) * format.bytesPerSample();
+            if (bytes > h.data_size) return error.InvalidAudio;
+            return readPcm(a, input, format, @intCast(h.channels), @intFromFloat(h.sample_rate), bytes, opts, target);
         }
-    }
-
-    fn decodePipe(self: FileSource, a: std.mem.Allocator, opts: PreprocessOptions, target: ?MonoSink) !MonoAudio16k {
-        var scratch: [32768]u8 = undefined;
-        try self.exact(scratch[0..12]);
-        if (audio.AudioFormat.fromMagicBytes(scratch[0..12]) != .wav) {
-            // The container API requires random access to the encoded bytes.
-            var input: std.ArrayList(u8) = .empty;
-            defer input.deinit(a);
-            try input.appendSlice(a, scratch[0..12]);
-            while (true) {
-                const n = try self.read(&scratch);
-                if (n == 0) break;
-                if (input.items.len + n > 256 * 1024 * 1024) return error.AudioTooLarge;
-                try input.appendSlice(a, scratch[0..n]);
-            }
-            return decodeContainer(a, input.items, opts, null, target);
+        if (kind != .wav) {
+            var dst = Sink{ .allocator = a, .target = target };
+            defer dst.deinit();
+            const sink = audio.PcmSink{ .context = &dst, .writeFn = Sink.writeCompressed };
+            const result = if (regular and (kind == .m4a or kind == .alac))
+                audio.codecs.aac.decodeM4aFile(a, reader, sink)
+            else
+                audio.decodeCompressedReader(a, input, sink);
+            _ = result catch |err| {
+                if (dst.consumer_error) |consumer| return consumer;
+                return switch (err) {
+                    error.SeekRequired, error.PacketTooLarge, error.IndexTooLarge, error.OutOfMemory, error.ReadFailed => err,
+                    else => error.InvalidAudio,
+                };
+            };
+            return dst.finish(opts);
         }
+        input.toss(12);
+        var scratch: [40]u8 = undefined;
         // Walk RIFF chunks without retaining metadata or waiting for EOF.
         var header: ?audio.WavHeader = null;
         var extended: ?u64 = null;
         var remaining: u64 = undefined;
         while (true) {
             var chunk: [8]u8 = undefined;
-            try self.exact(&chunk);
+            try input.readSliceAll(&chunk);
             const size: u64 = std.mem.readInt(u32, chunk[4..8], .little);
             const id = chunk[0..4];
             if (std.mem.eql(u8, id, "data")) {
@@ -185,7 +198,7 @@ pub const FileSource = struct {
                 break;
             }
             const prefix: usize = @intCast(@min(size, 40));
-            try self.exact(scratch[0..prefix]);
+            try input.readSliceAll(scratch[0..prefix]);
             if (std.mem.eql(u8, id, "fmt ")) {
                 if (size < 16) return error.InvalidAudio;
                 const code = std.mem.readInt(u16, scratch[0..2], .little);
@@ -202,57 +215,59 @@ pub const FileSource = struct {
                     .num_samples = null,
                 };
             } else if (std.mem.eql(u8, id, "ds64") and size >= 24) extended = std.mem.readInt(u64, scratch[8..16], .little);
-            var skip = size + size % 2 - prefix;
-            while (skip > 0) {
-                const n: usize = @intCast(@min(skip, scratch.len));
-                try self.exact(scratch[0..n]);
-                skip -= n;
-            }
+            try input.discardAll64(size + size % 2 - prefix);
         }
         const fmt = header orelse return error.InvalidAudio;
         if (fmt.channels == 0 or fmt.channels > 255 or fmt.sample_rate == 0) return error.InvalidAudio;
         const format = fmt.getSampleFormat() orelse return error.InvalidAudio;
         const stride = @as(usize, fmt.channels) * format.bytesPerSample();
         if (stride == 0 or stride != fmt.block_align) return error.InvalidAudio;
+        return readPcm(a, input, format, @intCast(fmt.channels), fmt.sample_rate, remaining, opts, target);
+    }
+
+    fn readPcm(a: std.mem.Allocator, input: *std.Io.Reader, format: audio.SampleFormat, channels: u8, rate: u32, size: u64, opts: PreprocessOptions, target: ?MonoSink) !MonoAudio16k {
+        const stride = @as(usize, channels) * format.bytesPerSample();
+        if (stride == 0) return error.InvalidAudio;
         var dst = Sink{ .allocator = a, .target = target };
         defer dst.deinit();
-        try dst.stream.configure(a, fmt.sample_rate, @intCast(fmt.channels));
-        const unknown = remaining == std.math.maxInt(u64);
-        var pending: usize = 0;
-        while (remaining > 0) {
-            const capacity: usize = @intCast(@min(remaining, scratch.len - pending));
-            const n = try self.read(scratch[pending..][0..capacity]);
-            if (n == 0) {
-                if (!unknown) return error.InvalidAudio;
-                break;
-            }
-            remaining -= n;
-            const size = pending + n;
-            const complete = size - size % stride;
-            const frame = audio.AudioFrame.initFromData(a, scratch[0..complete], complete / stride, format, @intCast(fmt.channels), fmt.sample_rate);
+        try dst.stream.configure(a, rate, channels);
+        const unknown = size == std.math.maxInt(u64);
+        var remaining = size;
+        while (remaining != 0) {
+            if (remaining < stride) return error.TruncatedPcmFrame;
+            input.fill(stride) catch |err| switch (err) {
+                error.EndOfStream => {
+                    if (input.bufferedLen() != 0) return error.TruncatedPcmFrame;
+                    if (!unknown) return error.InvalidAudio;
+                    break;
+                },
+                else => return err,
+            };
+            const available: usize = @intCast(@min(remaining, input.bufferedLen()));
+            const complete = available - available % stride;
+            const frame = audio.AudioFrame.initFromData(a, input.buffered()[0..complete], complete / stride, format, channels, rate);
             try dst.write(&frame);
-            pending = size - complete;
-            std.mem.copyForwards(u8, scratch[0..pending], scratch[complete..size]);
+            input.toss(complete);
+            remaining -= complete;
         }
-        if (pending != 0) return error.TruncatedPcmFrame;
         return dst.finish(opts);
     }
 };
 
-fn decodeContainer(allocator: std.mem.Allocator, bytes: []const u8, opts: PreprocessOptions, source: ?FileSource, target: ?MonoSink) !MonoAudio16k {
-    if (bytes.len == 0 or (source == null and bytes.len > max_audio_bytes)) return error.InvalidAudio;
+fn decodeContainer(allocator: std.mem.Allocator, bytes: []const u8, opts: PreprocessOptions, target: ?MonoSink) !MonoAudio16k {
+    if (bytes.len == 0 or bytes.len > max_audio_bytes) return error.InvalidAudio;
 
     switch (audio.AudioFormat.fromMagicBytes(bytes)) {
         .wav => {
             var reader = audio.WavReader.fromMemory(allocator, bytes) catch return error.InvalidAudio;
             defer reader.deinit();
-            return readFrames(allocator, &reader, reader.header.num_samples orelse return error.InvalidAudio, reader.header.sample_rate, bytes.len, opts, source, target);
+            return readFrames(allocator, &reader, reader.header.num_samples orelse return error.InvalidAudio, reader.header.sample_rate, bytes.len, opts, target);
         },
         .aiff => {
             var reader = audio.AiffReader.fromMemory(allocator, bytes) catch return error.InvalidAudio;
             const rate = reader.header.sample_rate;
             if (!std.math.isFinite(rate) or rate < 1 or rate > std.math.maxInt(u32)) return error.InvalidAudio;
-            return readFrames(allocator, &reader, reader.header.num_frames, @intFromFloat(rate), bytes.len, opts, source, target);
+            return readFrames(allocator, &reader, reader.header.num_frames, @intFromFloat(rate), bytes.len, opts, target);
         },
         else => {},
     }
@@ -266,29 +281,11 @@ fn decodeContainer(allocator: std.mem.Allocator, bytes: []const u8, opts: Prepro
     return dst.finish(opts);
 }
 
-fn readFrames(a: std.mem.Allocator, reader: anytype, count: u64, rate: u32, size: usize, opts: PreprocessOptions, source: ?FileSource, target: ?MonoSink) !MonoAudio16k {
+fn readFrames(a: std.mem.Allocator, reader: anytype, count: u64, rate: u32, size: usize, opts: PreprocessOptions, target: ?MonoSink) !MonoAudio16k {
     const ch = reader.header.channels;
     if (ch <= 0 or ch > 255 or count > size / @as(usize, @intCast(ch))) return error.InvalidAudio;
     var dst = try Sink.init(a, count, rate, @intCast(ch), target);
     defer dst.deinit();
-    if (source) |src| {
-        const format = reader.header.getSampleFormat() orelse return error.InvalidAudio;
-        const stride = @as(usize, @intCast(ch)) * format.bytesPerSample();
-        const offset = reader.header.data_offset;
-        if (offset > size or stride == 0 or count > (size - offset) / stride) return error.InvalidAudio;
-        const buf = try a.alloc(u8, stride * @min(count, 8192));
-        defer a.free(buf);
-        var pos: usize = 0;
-        while (pos < count) {
-            const n = @min(count - pos, 8192);
-            const block = buf[0 .. n * stride];
-            if (try src.file.readPositionalAll(src.io, block, offset + pos * stride) != block.len) return error.InvalidAudio;
-            const frame = audio.AudioFrame.initFromData(a, block, n, format, @intCast(ch), rate);
-            try dst.write(&frame);
-            pos += n;
-        }
-        return dst.finish(opts);
-    }
     while (reader.readFrames(8192) catch return error.InvalidAudio) |f| {
         var frame = f;
         defer frame.deinit();
@@ -586,18 +583,8 @@ fn decodeFile(allocator: std.mem.Allocator, io: std.Io, path: []const u8, opts: 
     const file = try std.Io.Dir.cwd().openFile(io, path, .{});
     defer file.close(io);
     const stat = try file.stat(io);
-    if (stat.kind != .file) return (FileSource{ .file = file, .io = io }).decodePipe(allocator, opts, target);
-    if (stat.size > std.math.maxInt(usize) or (target == null and stat.size > max_audio_bytes)) return error.StreamTooLong;
-    if (stat.size != 0 and stat.kind == .file) {
-        if (file.createMemoryMap(io, .{ .len = @intCast(stat.size), .protection = .{ .read = true, .write = false }, .populate = false })) |map| {
-            var mapped = map;
-            defer mapped.destroy(io);
-            return decodeContainer(allocator, mapped.memory, opts, .{ .file = file, .io = io }, target);
-        } else |err| if (target != null) return err;
-    }
-    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(max_audio_bytes));
-    defer allocator.free(bytes);
-    return decodeContainer(allocator, bytes, opts, null, target);
+    if (target == null and stat.size > max_audio_bytes) return error.StreamTooLong;
+    return (FileSource{ .file = file, .io = io }).decodeInput(allocator, opts, target, stat.kind == .file);
 }
 
 /// Convert raw little-endian 16-bit signed PCM (`s16le`) at `sample_rate` / `channels` to 16 kHz mono f32.
