@@ -24,6 +24,15 @@ Built with Zig `0.17.1` and zero Python, PyTorch, ONNX, or `ffmpeg` runtime depe
   - **OpenAI-Compatible HTTP/1.1 + Live SSE Server** (`asr serve`) powered by `zig-http` and `zig-mime`.
   - **Output formats** <!-- formats --> `txt`, `json`, `verbose_json`, `jsonl`, `md`, `html`, `srt`, `vtt`, `tsv`, `csv`, `lrc`, `ass` <!-- /formats -->
 
+## Audio memory use
+
+Compressed files decode in blocks through `zig-audio`. The speech engine downmixes
+each block and keeps one sinc resampler active across packet boundaries. It
+retains the final 16 kHz mono recording (64,000 bytes per second) for inference.
+The encoded container stays available during decoding through a read-only file
+mapping where supported, or an input byte buffer. Codec scratch depends on
+the format and packet size.
+
 ## Quick Start
 
 ```bash
