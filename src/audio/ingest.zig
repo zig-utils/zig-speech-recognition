@@ -101,6 +101,16 @@ pub const Source = union(enum) {
         }
     }
 
+    /// Conditioning is independent of transport packet sizes. A window is at
+    /// most one Whisper context and only the last window can be short.
+    pub fn conditioned(self: Source, a: std.mem.Allocator, opts: PreprocessOptions, target: MonoSink) !void {
+        if (!opts.remove_dc and !opts.normalize_peak and !opts.normalize_rms and !opts.highpass_80hz) return self.stream(a, target);
+        var pre = Conditioner{ .a = a, .opts = opts, .target = target };
+        defer pre.samples.deinit(a);
+        try self.stream(a, .{ .ctx = &pre, .write = Conditioner.push });
+        try pre.flush();
+    }
+
     /// Language detection only consumes the first model window.
     pub fn prefix(self: Source, a: std.mem.Allocator, limit: usize) ![]f32 {
         const Head = struct {
@@ -622,7 +632,41 @@ pub fn validateSamples(samples: []const f32) !void {
     for (samples) |v| if (!std.math.isFinite(v)) return error.InvalidAudio;
 }
 
+const Conditioner = struct {
+    a: std.mem.Allocator,
+    opts: PreprocessOptions,
+    samples: std.ArrayList(f32) = .empty,
+    filter: Highpass = .{},
+    target: MonoSink,
+
+    fn push(ctx: *anyopaque, block: []const f32) !void {
+        const self: *Conditioner = @ptrCast(@alignCast(ctx));
+        var rest = block;
+        const window = 30 * TARGET_SAMPLE_RATE;
+        while (rest.len > 0) {
+            const n = @min(window - self.samples.items.len, rest.len);
+            try self.samples.appendSlice(self.a, rest[0..n]);
+            rest = rest[n..];
+            if (self.samples.items.len == window) try self.flush();
+        }
+    }
+
+    fn flush(self: *Conditioner) !void {
+        preprocess(self.samples.items, self.opts, &self.filter);
+        try validateSamples(self.samples.items);
+        try self.target.send(self.samples.items);
+        self.samples.clearRetainingCapacity();
+    }
+};
+
+const Highpass = struct { x: ?f32 = null, y: f32 = 0 };
+
 pub fn applyPreprocess(samples: []f32, opts: PreprocessOptions) void {
+    var filter = Highpass{};
+    preprocess(samples, opts, &filter);
+}
+
+fn preprocess(samples: []f32, opts: PreprocessOptions, filter: *Highpass) void {
     if (samples.len == 0) return;
     const V8 = @Vector(8, f32);
 
@@ -646,8 +690,8 @@ pub fn applyPreprocess(samples: []f32, opts: PreprocessOptions) void {
     if (opts.highpass_80hz) {
         // First-order 80 Hz DC/rumble high-pass at 16 kHz (RC = 1/(2*pi*80), alpha ~= 0.9695)
         const alpha: f32 = 0.9695;
-        var prev_x: f32 = samples[0];
-        var prev_y: f32 = 0.0;
+        var prev_x: f32 = filter.x orelse samples[0];
+        var prev_y: f32 = filter.y;
         for (samples) |*s| {
             const x = s.*;
             const y = alpha * (prev_y + x - prev_x);
@@ -655,6 +699,7 @@ pub fn applyPreprocess(samples: []f32, opts: PreprocessOptions) void {
             prev_y = y;
             s.* = y;
         }
+        filter.* = .{ .x = prev_x, .y = prev_y };
     }
 
     if (opts.normalize_rms) {
