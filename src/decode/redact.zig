@@ -206,6 +206,57 @@ pub const Redactor = struct {
         a.free(words);
     }
 
+    /// Apply the same original byte ranges to segment text and aligned words.
+    /// Timing boundaries can put a word in a neighboring segment. Match in
+    /// transcript order, and keep a marker in each affected segment.
+    pub fn redactSegments(self: *const Redactor, a: std.mem.Allocator, segments: anytype) !void {
+        var joined: std.ArrayList(u8) = .empty;
+        defer joined.deinit(a);
+        var count: usize = 0;
+        for (segments, 0..) |seg, i| {
+            if (i > 0) try joined.append(a, ' ');
+            try joined.appendSlice(a, seg.text);
+            count += seg.words.len;
+        }
+        const text = joined.items;
+        const hits = try self.matches(a, text);
+        defer a.free(hits);
+        if (hits.len == 0) return;
+        const offsets = try a.alloc(usize, count);
+        defer a.free(offsets);
+        var cursor: usize = 0;
+        var wi: usize = 0;
+        for (segments) |seg| {
+            for (seg.words) |w| {
+                while (cursor < text.len and std.ascii.isWhitespace(text[cursor])) cursor += 1;
+                if (!std.mem.startsWith(u8, text[cursor..], w.text)) return error.WordAlignmentMismatch;
+                offsets[wi] = cursor;
+                cursor += w.text.len;
+                wi += 1;
+            }
+        }
+        var start: usize = 0;
+        wi = 0;
+        var h: usize = 0;
+        var wh: usize = 0;
+        for (segments) |*seg| {
+            const end = start + seg.text.len;
+            while (h < hits.len and hits[h].end <= start) h += 1;
+            if (h < hits.len and hits[h].start < end) {
+                const masked = try render(a, text, hits[h..], start, end);
+                a.free(seg.text);
+                seg.text = masked;
+            }
+            const next = wi + seg.words.len;
+            if (wi < next) {
+                while (wh < hits.len and hits[wh].end <= offsets[wi]) wh += 1;
+                try replaceWords(a, &seg.words, text, offsets[wi..next], hits[wh..]);
+            }
+            wi = next;
+            start = end + 1;
+        }
+    }
+
     pub fn redactWords(self: *const Redactor, a: std.mem.Allocator, words_ptr: *[]align_mod.WordTiming) !void {
         var joined: std.ArrayList(u8) = .empty;
         defer joined.deinit(a);

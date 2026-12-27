@@ -311,15 +311,7 @@ pub fn transcribePcm16k(
             const sub_trim = std.mem.trim(u8, sub_raw, " \t\r\n");
             if (sub_trim.len == 0) continue;
 
-            // Suppress consecutive identical sub-segment echoes (common Whisper tail hallucination)
-            if (segments.items.len > 0 and std.mem.eql(u8, segments.items[segments.items.len - 1].text, sub_trim)) {
-                continue;
-            }
-
-            const seg_text = if (redactor) |*r|
-                try r.redact(allocator, sub_trim)
-            else
-                try allocator.dupe(u8, sub_trim);
+            const seg_text = try allocator.dupe(u8, sub_trim);
             errdefer allocator.free(seg_text);
 
             // Partition aligned words strictly once into this sub-segment (zero duplicates, zero drops!)
@@ -345,15 +337,13 @@ pub fn transcribePcm16k(
                         w.text = &.{};
                     }
                     seg_words = wlist;
-                    // Redact aligned word timings whenever this segment contained PII (O(1) skip on clean segments!)
-                    if (redactor) |*r| {
-                        if (!std.mem.eql(u8, seg_text, sub_trim)) {
-                            try r.redactWords(allocator, &seg_words);
-                        }
-                    }
                 }
             }
 
+            errdefer {
+                for (seg_words) |w| w.deinit(allocator);
+                allocator.free(seg_words);
+            }
             try segments.append(allocator, .{
                 .id = @intCast(segments.items.len),
                 .start_ms = sr.start_ms,
@@ -364,10 +354,16 @@ pub fn transcribePcm16k(
                 .compression_ratio = decoded.compression_ratio,
                 .words = seg_words,
             });
-            if (opts.segment_cb) |cb| {
+            if (redactor == null) if (opts.segment_cb) |cb| {
                 cb.on_segment(cb.ctx, &segments.items[segments.items.len - 1]);
-            }
+            };
         }
+    }
+
+    // Do not publish a sensitive prefix before its continuation is known.
+    if (redactor) |*r| {
+        try r.redactSegments(allocator, segments.items);
+        if (opts.segment_cb) |cb| for (segments.items) |*seg| cb.on_segment(cb.ctx, seg);
     }
 
     // 3. Optional Acoustic Speaker Diarization
@@ -581,4 +577,21 @@ fn fixedWindowSpans(allocator: std.mem.Allocator, total_samples: usize, window_s
 fn monotonicNs() u64 {
     const instant = std.Io.Clock.awake.now(std.Io.Threaded.global_single_threaded.io());
     return @intCast(@max(0, instant.nanoseconds));
+}
+
+test "redaction covers phone numbers crossing segment and timing boundaries" {
+    const a = std.testing.allocator;
+    var r = try redact_mod.Redactor.init(a, &.{.phone});
+    defer r.deinit();
+    var segments: [2]Segment = undefined;
+    for ([_][]const u8{ "555 867", "5309" }, 0..) |text, i| {
+        segments[i] = .{ .id = @intCast(i), .start_ms = 0, .end_ms = 200, .text = try a.dupe(u8, text), .words = try a.alloc(align_mod.WordTiming, 1) };
+        segments[i].words[0] = .{ .text = try a.dupe(u8, text), .start_ms = 0, .end_ms = 200, .probability = 1 };
+    }
+    defer for (segments) |seg| seg.deinit(a);
+    try r.redactSegments(a, &segments);
+    for (segments) |seg| {
+        try std.testing.expectEqualStrings("[REDACTED:PHONE]", seg.text);
+        try std.testing.expectEqualStrings(seg.text, seg.words[0].text);
+    }
 }
