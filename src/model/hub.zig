@@ -200,10 +200,14 @@ pub fn detectFormat(bytes: []const u8, path_hint: []const u8) ModelFormat {
 }
 
 pub fn loadFromBytes(allocator: std.mem.Allocator, bytes: []const u8, path_hint: []const u8) !WhisperModel {
+    return loadFromBytesWithVocab(allocator, bytes, path_hint, null);
+}
+
+pub fn loadFromBytesWithVocab(allocator: std.mem.Allocator, bytes: []const u8, path_hint: []const u8, vocab: ?[]const u8) !WhisperModel {
     return switch (detectFormat(bytes, path_hint)) {
         .ggml => ggml.loadFromBytes(allocator, bytes),
         .gguf => gguf.loadFromBytes(allocator, bytes),
-        .safetensors => st.loadWhisperFromBytes(allocator, bytes, null),
+        .safetensors => st.loadWhisperFromBytes(allocator, bytes, vocab),
         .unknown => error.InvalidModel,
     };
 }
@@ -231,44 +235,13 @@ pub fn loadFromFile(allocator: std.mem.Allocator, io: std.Io, path: []const u8) 
                     .populate = false,
                 })) |mm| {
                     var mapped = mm;
-                    const fmt = detectFormat(mapped.memory, path);
-                    if (fmt == .ggml or fmt == .gguf or fmt == .safetensors) {
-                        var m = blk: {
-                            if (fmt == .ggml) {
-                                break :blk ggml.loadFromBytesBorrowed(allocator, mapped.memory) catch |err| {
-                                    mapped.destroy(mmap_io);
-                                    file.close(mmap_io);
-                                    return err;
-                                };
-                            } else if (fmt == .gguf) {
-                                break :blk gguf.loadFromBytesBorrowed(allocator, mapped.memory) catch |err| {
-                                    mapped.destroy(mmap_io);
-                                    file.close(mmap_io);
-                                    return err;
-                                };
-                            } else {
-                                var vocab_bytes: ?[]u8 = null;
-                                defer if (vocab_bytes) |vb| allocator.free(vb);
-                                if (std.fs.path.dirname(path)) |dir| {
-                                    const vp = try std.fs.path.join(allocator, &.{ dir, "vocab.json" });
-                                    defer allocator.free(vp);
-                                    vocab_bytes = std.Io.Dir.cwd().readFileAlloc(io, vp, allocator, .limited(32 * 1024 * 1024)) catch null;
-                                }
-                                break :blk st.loadWhisperFromBytesBorrowed(allocator, mapped.memory, vocab_bytes) catch |err| {
-                                    mapped.destroy(mmap_io);
-                                    file.close(mmap_io);
-                                    return err;
-                                };
-                            }
-                        };
-                        m.backing = .{ .mmap = .{ .file = file, .map = mapped } };
-                        return m;
-                    }
-                    defer {
+                    errdefer {
                         mapped.destroy(mmap_io);
                         file.close(mmap_io);
                     }
-                    return loadFromBytes(allocator, mapped.memory, path);
+                    var m = try loadBorrowed(allocator, io, path, mapped.memory);
+                    m.backing = .{ .mmap = .{ .file = file, .map = mapped } };
+                    return m;
                 } else |_| {}
             }
         }
@@ -279,38 +252,23 @@ pub fn loadFromFile(allocator: std.mem.Allocator, io: std.Io, path: []const u8) 
 
     // Fallback: single-buffer zero-copy heap load (GGML, GGUF, and Safetensors!)
     const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(ggml.max_model_bytes));
-    const fmt = detectFormat(bytes, path);
-    if (fmt == .ggml or fmt == .gguf or fmt == .safetensors) {
-        var m = blk: {
-            if (fmt == .ggml) {
-                break :blk ggml.loadFromBytesBorrowed(allocator, bytes) catch |err| {
-                    allocator.free(bytes);
-                    return err;
-                };
-            } else if (fmt == .gguf) {
-                break :blk gguf.loadFromBytesBorrowed(allocator, bytes) catch |err| {
-                    allocator.free(bytes);
-                    return err;
-                };
-            } else {
-                var vocab_bytes: ?[]u8 = null;
-                defer if (vocab_bytes) |vb| allocator.free(vb);
-                if (std.fs.path.dirname(path)) |dir| {
-                    const vp = try std.fs.path.join(allocator, &.{ dir, "vocab.json" });
-                    defer allocator.free(vp);
-                    vocab_bytes = std.Io.Dir.cwd().readFileAlloc(io, vp, allocator, .limited(32 * 1024 * 1024)) catch null;
-                }
-                break :blk st.loadWhisperFromBytesBorrowed(allocator, bytes, vocab_bytes) catch |err| {
-                    allocator.free(bytes);
-                    return err;
-                };
-            }
-        };
-        m.backing = .{ .heap = bytes };
-        return m;
-    }
-    defer allocator.free(bytes);
-    return loadFromBytes(allocator, bytes, path);
+    errdefer allocator.free(bytes);
+    var m = try loadBorrowed(allocator, io, path, bytes);
+    m.backing = .{ .heap = bytes };
+    return m;
+}
+
+fn loadBorrowed(a: std.mem.Allocator, io: std.Io, path: []const u8, bytes: []const u8) !WhisperModel {
+    return switch (detectFormat(bytes, path)) {
+        .ggml => ggml.loadFromBytesBorrowed(a, bytes),
+        .gguf => gguf.loadFromBytesBorrowed(a, bytes),
+        .safetensors => blk: {
+            const vocab = try st.readVocabulary(a, io, path);
+            defer a.free(vocab);
+            break :blk st.loadWhisperFromBytesBorrowed(a, bytes, vocab);
+        },
+        .unknown => error.InvalidModel,
+    };
 }
 
 /// Resolve a model spec: either a local file path OR a built-in preset alias (`tiny.en-q8_0`,

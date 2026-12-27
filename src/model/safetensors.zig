@@ -95,14 +95,18 @@ pub fn parseHeader(allocator: std.mem.Allocator, bytes: []const u8) !ParsedSafet
         const e_off: usize = @intCast(e_i);
         if (e_off > payload_len) return error.InvalidModel;
 
-        const qtype = parseDtype(dtype_v.string) catch continue;
+        const qtype = try parseDtype(dtype_v.string);
         const shape = try allocator.alloc(usize, shape_v.array.items.len);
         errdefer allocator.free(shape);
+        var byte_count: usize = if (qtype == .f32) 4 else 2;
         for (shape_v.array.items, 0..) |dim, di| {
             if (dim != .integer or dim.integer < 0) return error.InvalidModel;
+            if (dim.integer > std.math.maxInt(u32)) return error.InvalidModel;
             shape[di] = @intCast(dim.integer);
+            byte_count = std.math.mul(usize, byte_count, shape[di]) catch return error.InvalidModel;
         }
 
+        if (byte_count != e_off - s_off) return error.InvalidModel;
         try entries.put(kv.key_ptr.*, .{
             .name = kv.key_ptr.*,
             .dtype = qtype,
@@ -162,7 +166,7 @@ pub fn mapHfWhisperName(buf: []u8, hf_name: []const u8) ?[]const u8 {
 }
 
 /// Infer Whisper HParams directly from HuggingFace tensor shapes when no external `config.json` is supplied.
-fn inferHParams(parsed: *const ParsedSafetensors) wm_mod.HParams {
+fn inferHParams(parsed: *const ParsedSafetensors) !wm_mod.HParams {
     var hp = wm_mod.HParams{};
     var max_enc: usize = 0;
     var max_dec: usize = 0;
@@ -204,6 +208,7 @@ fn inferHParams(parsed: *const ParsedSafetensors) wm_mod.HParams {
             }
         }
     }
+    if (max_enc >= 128 or max_dec >= 128 or hp.n_vocab > 200000) return error.InvalidModel;
     if (found_enc) hp.n_audio_layer = @intCast(max_enc + 1);
     if (found_dec) hp.n_text_layer = @intCast(max_dec + 1);
     // Standard Whisper head_dim = 64
@@ -227,27 +232,12 @@ fn loadWhisperFromBytesInternal(allocator: std.mem.Allocator, bytes: []const u8,
     var parsed = try parseHeader(allocator, bytes);
     defer parsed.deinit(allocator);
 
-    const hp = inferHParams(&parsed);
-    const tokenizer = if (vocab_json) |vj|
-        try loadVocabJson(allocator, vj, hp.n_vocab)
-    else
-        try tok_mod.Tokenizer.initSynthetic(allocator, hp.n_vocab);
-    errdefer {
-        var tk = tokenizer;
-        tk.deinit(allocator);
-    }
-
-    const e_layers = try allocator.alloc(wm_mod.EncoderLayer, hp.n_audio_layer);
-    for (e_layers) |*l| l.* = .{};
-    const d_layers = try allocator.alloc(wm_mod.DecoderLayer, hp.n_text_layer);
-    for (d_layers) |*l| l.* = .{};
-
-    var model = wm_mod.WhisperModel{
-        .hparams = hp,
-        .tokenizer = tokenizer,
-        .e_layers = e_layers,
-        .d_layers = d_layers,
-        .alignment_heads = try wm_mod.defaultAlignmentHeads(allocator, hp),
+    const hp = try inferHParams(&parsed);
+    var model = blk: {
+        var tokenizer = try loadVocabJson(allocator, vocab_json orelse return error.MissingVocabulary, hp.n_vocab);
+        errdefer tokenizer.deinit(allocator);
+        for (tokenizer.tokens[0..tokenizer.special.eot]) |piece| if (piece.len == 0) return error.InvalidVocabulary;
+        break :blk try wm_mod.WhisperModel.initEmpty(allocator, hp, tokenizer, &.{});
     };
     errdefer model.deinit(allocator);
 
@@ -259,7 +249,8 @@ fn loadWhisperFromBytesInternal(allocator: std.mem.Allocator, bytes: []const u8,
         var rows: usize = 1;
         var cols: usize = 1;
         var nelements: usize = 1;
-        for (e.shape) |d| nelements *= d;
+        if (e.shape.len == 0 or e.shape.len > 3) return error.InvalidModel;
+        for (e.shape) |d| nelements = std.math.mul(usize, nelements, d) catch return error.InvalidModel;
         if (e.shape.len == 1) {
             cols = e.shape[0];
         } else if (e.shape.len == 2) {
@@ -271,6 +262,7 @@ fn loadWhisperFromBytesInternal(allocator: std.mem.Allocator, bytes: []const u8,
         }
         try ggml.assignTensorEx(allocator, &model, canonical, e.dtype, rows, cols, nelements, payload, borrow);
     }
+    try model.validate();
     return model;
 }
 
@@ -523,4 +515,23 @@ test "safetensors write + parse + HF name mapping" {
     const dec = try tok.decode(a, &.{ 0, 1 });
     defer a.free(dec);
     try std.testing.expectEqualStrings("hello world", dec);
+}
+
+pub fn readVocabulary(a: std.mem.Allocator, io: std.Io, path: []const u8) ![]u8 {
+    const vp = try std.fs.path.join(a, &.{ std.fs.path.dirname(path) orelse ".", "vocab.json" });
+    defer a.free(vp);
+    return std.Io.Dir.cwd().readFileAlloc(io, vp, a, .limited(32 * 1024 * 1024)) catch |err| switch (err) {
+        error.FileNotFound => error.MissingVocabulary,
+        else => err,
+    };
+}
+
+test "Safetensors model loads require actual vocabulary and matching byte counts" {
+    const a = std.testing.allocator;
+    const blob = try writeSafetensors(a, &.{}, &.{});
+    defer a.free(blob);
+    try std.testing.expectError(error.MissingVocabulary, loadWhisperFromBytes(a, blob, null));
+    const bad = try writeSafetensors(a, &.{.{ .name = "weight", .dtype = "F32", .shape = &.{2}, .bytes = &.{ 0, 0, 0, 0 } }}, &.{});
+    defer a.free(bad);
+    try std.testing.expectError(error.InvalidModel, parseHeader(a, bad));
 }

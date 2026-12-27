@@ -559,18 +559,13 @@ pub fn loadFromFile(allocator: std.mem.Allocator, io: std.Io, path: []const u8) 
                         file.close(mmap_io);
                         return null;
                     }
-                    var vocab_bytes: ?[]u8 = null;
-                    defer if (vocab_bytes) |vb| allocator.free(vb);
-                    if (std.fs.path.dirname(path)) |dir| {
-                        const vp = try std.fs.path.join(allocator, &.{ dir, "vocab.json" });
-                        defer allocator.free(vp);
-                        vocab_bytes = std.Io.Dir.cwd().readFileAlloc(io, vp, allocator, .limited(32 * 1024 * 1024)) catch null;
-                    }
-                    var m = loadFromSafetensorsBorrowed(allocator, mapped.memory, vocab_bytes) catch |err| {
+                    errdefer {
                         mapped.destroy(mmap_io);
                         file.close(mmap_io);
-                        return err;
-                    };
+                    }
+                    const vocab_bytes = try st.readVocabulary(allocator, io, path);
+                    defer allocator.free(vocab_bytes);
+                    var m = try loadFromSafetensorsBorrowed(allocator, mapped.memory, vocab_bytes);
                     m.backing = .{ .mmap = .{ .file = file, .map = mapped } };
                     return m;
                 } else |_| {}
@@ -595,17 +590,10 @@ pub fn loadFromFile(allocator: std.mem.Allocator, io: std.Io, path: []const u8) 
         allocator.free(bytes);
         return null;
     }
-    var vocab_bytes: ?[]u8 = null;
-    defer if (vocab_bytes) |vb| allocator.free(vb);
-    if (std.fs.path.dirname(path)) |dir| {
-        const vp = try std.fs.path.join(allocator, &.{ dir, "vocab.json" });
-        defer allocator.free(vp);
-        vocab_bytes = std.Io.Dir.cwd().readFileAlloc(io, vp, allocator, .limited(32 * 1024 * 1024)) catch null;
-    }
-    var m = loadFromSafetensorsBorrowed(allocator, bytes, vocab_bytes) catch |err| {
-        allocator.free(bytes);
-        return err;
-    };
+    errdefer allocator.free(bytes);
+    const vocab_bytes = try st.readVocabulary(allocator, io, path);
+    defer allocator.free(vocab_bytes);
+    var m = try loadFromSafetensorsBorrowed(allocator, bytes, vocab_bytes);
     m.backing = .{ .heap = bytes };
     return m;
 }
@@ -665,25 +653,15 @@ fn loadFromSafetensorsInternal(allocator: std.mem.Allocator, bytes: []const u8, 
     cfg.n_heads = if (cfg.d_model % 8 == 0) 8 else @max(@as(usize, 1), cfg.d_model / 32);
     cfg.rotary_dim = @min(@as(usize, 32), cfg.d_model / cfg.n_heads);
 
-    const tokenizer = if (vocab_json) |vj|
-        try st.loadVocabJson(allocator, vj, @intCast(cfg.vocab_size))
-    else
-        try tok_mod.Tokenizer.initSynthetic(allocator, @intCast(cfg.vocab_size));
-    errdefer {
-        var tk = tokenizer;
-        tk.deinit(allocator);
-    }
-
-    const enc_blocks = try allocator.alloc(MoonshineEncBlock, cfg.enc_layers);
-    for (enc_blocks) |*b| b.* = .{};
-    const dec_blocks = try allocator.alloc(MoonshineDecBlock, cfg.dec_layers);
-    for (dec_blocks) |*b| b.* = .{};
-
-    var model = MoonshineModel{
-        .cfg = cfg,
-        .tokenizer = tokenizer,
-        .enc_blocks = enc_blocks,
-        .dec_blocks = dec_blocks,
+    var model = blk: {
+        var tokenizer = try st.loadVocabJson(allocator, vocab_json orelse return error.MissingVocabulary, @intCast(cfg.vocab_size));
+        errdefer tokenizer.deinit(allocator);
+        const enc_blocks = try allocator.alloc(MoonshineEncBlock, cfg.enc_layers);
+        errdefer allocator.free(enc_blocks);
+        @memset(enc_blocks, .{});
+        const dec_blocks = try allocator.alloc(MoonshineDecBlock, cfg.dec_layers);
+        @memset(dec_blocks, .{});
+        break :blk MoonshineModel{ .cfg = cfg, .tokenizer = tokenizer, .enc_blocks = enc_blocks, .dec_blocks = dec_blocks };
     };
     errdefer model.deinit(allocator);
 
