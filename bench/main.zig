@@ -78,8 +78,11 @@ fn benchSgemm64x384x384() void {
 fn benchMatvecQ8_0() void {
     matvec(.q8_0, q8[0..384]);
 }
+var vocab_logits: [vocab]f32 = undefined;
 fn benchVocab() void {
-    matvec(.q8_0, q8);
+    const matrix = speech.tensor.Tensor.WeightMatrix{ .rows = vocab, .cols = 384, .qtype = .q8_0, .bytes = std.mem.sliceAsBytes(q8), .owned = false };
+    speech.tensor.gemm.linearForward(1, &matrix, &inputs[0], null, &vocab_logits, 4);
+    g_sink += vocab_logits[vocab - 1];
 }
 fn benchMatvecQ4_0() void {
     matvec(.q4_0, &q4);

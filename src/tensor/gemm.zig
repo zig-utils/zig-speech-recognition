@@ -698,7 +698,11 @@ pub fn linearForwardMultiEx(
             fn run(raw: *anyopaque, global_tile: usize) void {
                 const c: *const Ctx = @ptrCast(@alignCast(raw));
                 var ti: usize = 0;
-                while (ti + 1 < c.n_targs and global_tile >= c.prefix_tiles[ti + 1]) : (ti += 1) {}
+                var upper = c.n_targs;
+                while (ti + 1 < upper) {
+                    const mid = ti + (upper - ti) / 2;
+                    if (global_tile < c.prefix_tiles[mid]) upper = mid else ti = mid;
+                }
                 const local_tile = global_tile - c.prefix_tiles[ti];
                 const t = c.targets[ti];
                 const start = local_tile * tile_rows;

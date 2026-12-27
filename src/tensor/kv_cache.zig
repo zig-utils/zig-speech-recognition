@@ -18,8 +18,7 @@ pub const CrossKVCache = struct {
         const k = try allocator.alloc(f32, total);
         errdefer allocator.free(k);
         const v = try allocator.alloc(f32, total);
-        @memset(k, 0);
-        @memset(v, 0);
+        // Only the projected prefix is readable. Unused capacity is never cleared.
         return .{
             .n_layers = n_layers,
             .max_enc_len = max_enc_len,
@@ -71,8 +70,7 @@ pub const SelfKVCache = struct {
         const k = try allocator.alloc(f32, total);
         errdefer allocator.free(k);
         const v = try allocator.alloc(f32, total);
-        @memset(k, 0);
-        @memset(v, 0);
+        // Only the projected prefix is readable. Unused capacity is never cleared.
         return .{
             .n_layers = n_layers,
             .max_ctx = max_ctx,
