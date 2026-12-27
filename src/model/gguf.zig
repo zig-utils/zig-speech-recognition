@@ -154,7 +154,7 @@ fn loadFromBytesInternal(allocator: std.mem.Allocator, bytes: []const u8, borrow
         } else if (std.mem.eql(u8, key, "tokenizer.ggml.tokens") and vtype == 9) {
             const elem_type = try r.readU32();
             const count = try r.readU64();
-            if (elem_type != 8 or count > 200_000) return error.InvalidModel;
+            if (raw_tokens != null or elem_type != 8 or count > 200_000) return error.InvalidModel;
             const n_tok: usize = @intCast(count);
             // Pre-scan total token bytes to allocate ONE contiguous slab!
             var scan_r = r;
@@ -189,7 +189,7 @@ fn loadFromBytesInternal(allocator: std.mem.Allocator, bytes: []const u8, borrow
     for (0..n_tensors) |i| {
         const name = try r.readStr();
         const ndims_u32 = try r.readU32();
-        if (ndims_u32 == 0 or ndims_u32 > 4) return error.InvalidModel;
+        if (ndims_u32 == 0 or ndims_u32 > 3) return error.InvalidModel;
         var ne: [4]usize = .{ 1, 1, 1, 1 };
         for (0..ndims_u32) |d| {
             const dim_u64 = try r.readU64();
@@ -212,28 +212,13 @@ fn loadFromBytesInternal(allocator: std.mem.Allocator, bytes: []const u8, borrow
     const data_base = if (rem == 0) r.pos else r.pos + (alignment - rem);
     if (data_base > bytes.len) return error.InvalidModel;
 
-    const tokenizer = if (raw_tokens) |toks| blk: {
-        const slab = token_slab;
+    var model = blk: {
+        const toks = raw_tokens orelse return error.MissingVocabulary;
+        var tokenizer = try tok_mod.Tokenizer.initFromSlab(allocator, toks, token_slab, hp.n_vocab);
         raw_tokens = null;
         token_slab = null;
-        break :blk try tok_mod.Tokenizer.initFromSlab(allocator, toks, slab, hp.n_vocab);
-    } else try tok_mod.Tokenizer.initSynthetic(allocator, hp.n_vocab);
-    errdefer {
-        var tk = tokenizer;
-        tk.deinit(allocator);
-    }
-
-    const e_layers = try allocator.alloc(wm_mod.EncoderLayer, hp.n_audio_layer);
-    for (e_layers) |*l| l.* = .{};
-    const d_layers = try allocator.alloc(wm_mod.DecoderLayer, hp.n_text_layer);
-    for (d_layers) |*l| l.* = .{};
-
-    var model = wm_mod.WhisperModel{
-        .hparams = hp,
-        .tokenizer = tokenizer,
-        .e_layers = e_layers,
-        .d_layers = d_layers,
-        .alignment_heads = try wm_mod.defaultAlignmentHeads(allocator, hp),
+        errdefer tokenizer.deinit(allocator);
+        break :blk try wm_mod.WhisperModel.initEmpty(allocator, hp, tokenizer, &.{});
     };
     errdefer model.deinit(allocator);
 
@@ -248,6 +233,7 @@ fn loadFromBytesInternal(allocator: std.mem.Allocator, bytes: []const u8, borrow
         try assignGgufTensor(allocator, &model, d.name, d.qtype, rows, cols, nelements, bytes[start..end], borrow_weights);
     }
 
+    try model.validate();
     return model;
 }
 

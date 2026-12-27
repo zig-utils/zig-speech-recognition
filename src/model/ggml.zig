@@ -107,8 +107,10 @@ fn loadFromBytesInternal(allocator: std.mem.Allocator, bytes: []const u8, borrow
     if (f_n_mel < 0 or f_n_fft < 0 or f_n_mel > 512 or f_n_fft > 2048) return error.InvalidModel;
     const mel_count: usize = @as(usize, @intCast(f_n_mel)) * @as(usize, @intCast(f_n_fft));
     const mel_bytes = try r.readSlice(mel_count * 4);
+    var transferred = false;
+    var tokenized = false;
     const mel_filters = try allocator.alloc(f32, mel_count);
-    errdefer allocator.free(mel_filters);
+    errdefer if (!transferred) allocator.free(mel_filters);
     for (0..mel_count) |i| {
         const bits = std.mem.readInt(u32, mel_bytes[i * 4 ..][0..4], .little);
         mel_filters[i] = @bitCast(bits);
@@ -131,9 +133,9 @@ fn loadFromBytesInternal(allocator: std.mem.Allocator, bytes: []const u8, borrow
     }
 
     const token_slab = try allocator.alloc(u8, @max(slab_bytes, 1));
-    errdefer allocator.free(token_slab);
+    errdefer if (!tokenized) allocator.free(token_slab);
     const raw_tokens = try allocator.alloc([]u8, total_vocab);
-    errdefer allocator.free(raw_tokens);
+    errdefer if (!tokenized) allocator.free(raw_tokens);
 
     var slab_pos: usize = 0;
     for (0..n_tok_file) |i| {
@@ -156,25 +158,13 @@ fn loadFromBytesInternal(allocator: std.mem.Allocator, bytes: []const u8, borrow
         slab_pos += formatted.len;
     }
 
-    const tokenizer = try tok_mod.Tokenizer.initFromSlab(allocator, raw_tokens, token_slab, hparams.n_vocab);
-    errdefer {
-        var tk = tokenizer;
-        tk.deinit(allocator);
-    }
-
-    const e_layers = try allocator.alloc(wm_mod.EncoderLayer, hparams.n_audio_layer);
-    for (e_layers) |*l| l.* = .{};
-    const d_layers = try allocator.alloc(wm_mod.DecoderLayer, hparams.n_text_layer);
-    for (d_layers) |*l| l.* = .{};
-
-    var model = WhisperModel{
-        .hparams = hparams,
-        .mel_filters = mel_filters,
-        .tokenizer = tokenizer,
-        .e_layers = e_layers,
-        .d_layers = d_layers,
-        .alignment_heads = try wm_mod.defaultAlignmentHeads(allocator, hparams),
+    var model = blk: {
+        var tokenizer = try tok_mod.Tokenizer.initFromSlab(allocator, raw_tokens, token_slab, hparams.n_vocab);
+        tokenized = true;
+        errdefer tokenizer.deinit(allocator);
+        break :blk try wm_mod.WhisperModel.initEmpty(allocator, hparams, tokenizer, mel_filters);
     };
+    transferred = true;
     errdefer model.deinit(allocator);
 
     // Parse all tensor entries until EOF
@@ -182,7 +172,7 @@ fn loadFromBytesInternal(allocator: std.mem.Allocator, bytes: []const u8, borrow
         const n_dims_i = try r.readI32();
         const name_len_i = try r.readI32();
         const t_ftype = try r.readU32();
-        if (n_dims_i <= 0 or n_dims_i > 4 or name_len_i <= 0 or name_len_i > 256) return error.InvalidModel;
+        if (n_dims_i <= 0 or n_dims_i > 3 or name_len_i <= 0 or name_len_i > 256) return error.InvalidModel;
         const n_dims: usize = @intCast(n_dims_i);
         const name_len: usize = @intCast(name_len_i);
 
@@ -211,6 +201,7 @@ fn loadFromBytesInternal(allocator: std.mem.Allocator, bytes: []const u8, borrow
         try assignTensorEx(allocator, &model, name, qtype, rows, cols, nelements, payload, borrow_weights);
     }
 
+    try model.validate();
     return model;
 }
 
@@ -276,7 +267,7 @@ pub fn assignTensorEx(
         return;
     }
     if (std.mem.eql(u8, name, "encoder.conv1.bias")) {
-        if (m.e_conv1_b.len > 0) allocator.free(m.e_conv1_b);
+        if (m.e_conv1_b.len > 0) return error.InvalidModel;
         m.e_conv1_b = try loadVecF32(allocator, qtype, nelements, payload);
         return;
     }
@@ -286,27 +277,27 @@ pub fn assignTensorEx(
         return;
     }
     if (std.mem.eql(u8, name, "encoder.conv2.bias")) {
-        if (m.e_conv2_b.len > 0) allocator.free(m.e_conv2_b);
+        if (m.e_conv2_b.len > 0) return error.InvalidModel;
         m.e_conv2_b = try loadVecF32(allocator, qtype, nelements, payload);
         return;
     }
     if (std.mem.eql(u8, name, "encoder.positional_embedding")) {
-        if (m.e_pe.len > 0) allocator.free(m.e_pe);
+        if (m.e_pe.len > 0) return error.InvalidModel;
         m.e_pe = try loadVecF32(allocator, qtype, nelements, payload);
         return;
     }
     if (std.mem.eql(u8, name, "encoder.ln_post.weight")) {
-        if (m.e_ln_post_w.len > 0) allocator.free(m.e_ln_post_w);
+        if (m.e_ln_post_w.len > 0) return error.InvalidModel;
         m.e_ln_post_w = try loadVecF32(allocator, qtype, nelements, payload);
         return;
     }
     if (std.mem.eql(u8, name, "encoder.ln_post.bias")) {
-        if (m.e_ln_post_b.len > 0) allocator.free(m.e_ln_post_b);
+        if (m.e_ln_post_b.len > 0) return error.InvalidModel;
         m.e_ln_post_b = try loadVecF32(allocator, qtype, nelements, payload);
         return;
     }
     if (std.mem.eql(u8, name, "decoder.positional_embedding")) {
-        if (m.d_pe.len > 0) allocator.free(m.d_pe);
+        if (m.d_pe.len > 0) return error.InvalidModel;
         m.d_pe = try loadVecF32(allocator, qtype, nelements, payload);
         return;
     }
@@ -316,12 +307,12 @@ pub fn assignTensorEx(
         return;
     }
     if (std.mem.eql(u8, name, "decoder.ln.weight")) {
-        if (m.d_ln_w.len > 0) allocator.free(m.d_ln_w);
+        if (m.d_ln_w.len > 0) return error.InvalidModel;
         m.d_ln_w = try loadVecF32(allocator, qtype, nelements, payload);
         return;
     }
     if (std.mem.eql(u8, name, "decoder.ln.bias")) {
-        if (m.d_ln_b.len > 0) allocator.free(m.d_ln_b);
+        if (m.d_ln_b.len > 0) return error.InvalidModel;
         m.d_ln_b = try loadVecF32(allocator, qtype, nelements, payload);
         return;
     }
@@ -336,34 +327,49 @@ pub fn assignTensorEx(
         const l = &m.e_layers[idx];
 
         if (std.mem.eql(u8, suf, "attn_ln.weight")) {
+            if (l.attn_ln_w.len != 0) return error.InvalidModel;
             l.attn_ln_w = try loadVecF32(allocator, qtype, nelements, payload);
         } else if (std.mem.eql(u8, suf, "attn_ln.bias")) {
+            if (l.attn_ln_b.len != 0) return error.InvalidModel;
             l.attn_ln_b = try loadVecF32(allocator, qtype, nelements, payload);
         } else if (std.mem.eql(u8, suf, "attn.query.weight")) {
+            if (l.attn_q_w.rows != 0) return error.InvalidModel;
             l.attn_q_w = try loadMatrix(allocator, qtype, rows, cols, payload, borrow);
         } else if (std.mem.eql(u8, suf, "attn.query.bias")) {
+            if (l.attn_q_b.len != 0) return error.InvalidModel;
             l.attn_q_b = try loadVecF32(allocator, qtype, nelements, payload);
         } else if (std.mem.eql(u8, suf, "attn.key.weight")) {
+            if (l.attn_k_w.rows != 0) return error.InvalidModel;
             l.attn_k_w = try loadMatrix(allocator, qtype, rows, cols, payload, borrow);
         } else if (std.mem.eql(u8, suf, "attn.value.weight")) {
+            if (l.attn_v_w.rows != 0) return error.InvalidModel;
             l.attn_v_w = try loadMatrix(allocator, qtype, rows, cols, payload, borrow);
         } else if (std.mem.eql(u8, suf, "attn.value.bias")) {
+            if (l.attn_v_b.len != 0) return error.InvalidModel;
             l.attn_v_b = try loadVecF32(allocator, qtype, nelements, payload);
         } else if (std.mem.eql(u8, suf, "attn.out.weight")) {
+            if (l.attn_out_w.rows != 0) return error.InvalidModel;
             l.attn_out_w = try loadMatrix(allocator, qtype, rows, cols, payload, borrow);
         } else if (std.mem.eql(u8, suf, "attn.out.bias")) {
+            if (l.attn_out_b.len != 0) return error.InvalidModel;
             l.attn_out_b = try loadVecF32(allocator, qtype, nelements, payload);
         } else if (std.mem.eql(u8, suf, "mlp_ln.weight")) {
+            if (l.mlp_ln_w.len != 0) return error.InvalidModel;
             l.mlp_ln_w = try loadVecF32(allocator, qtype, nelements, payload);
         } else if (std.mem.eql(u8, suf, "mlp_ln.bias")) {
+            if (l.mlp_ln_b.len != 0) return error.InvalidModel;
             l.mlp_ln_b = try loadVecF32(allocator, qtype, nelements, payload);
         } else if (std.mem.eql(u8, suf, "mlp.0.weight")) {
+            if (l.mlp_0_w.rows != 0) return error.InvalidModel;
             l.mlp_0_w = try loadMatrix(allocator, qtype, rows, cols, payload, borrow);
         } else if (std.mem.eql(u8, suf, "mlp.0.bias")) {
+            if (l.mlp_0_b.len != 0) return error.InvalidModel;
             l.mlp_0_b = try loadVecF32(allocator, qtype, nelements, payload);
         } else if (std.mem.eql(u8, suf, "mlp.2.weight")) {
+            if (l.mlp_2_w.rows != 0) return error.InvalidModel;
             l.mlp_2_w = try loadMatrix(allocator, qtype, rows, cols, payload, borrow);
         } else if (std.mem.eql(u8, suf, "mlp.2.bias")) {
+            if (l.mlp_2_b.len != 0) return error.InvalidModel;
             l.mlp_2_b = try loadVecF32(allocator, qtype, nelements, payload);
         }
         return;
@@ -379,52 +385,76 @@ pub fn assignTensorEx(
         const l = &m.d_layers[idx];
 
         if (std.mem.eql(u8, suf, "attn_ln.weight")) {
+            if (l.attn_ln_w.len != 0) return error.InvalidModel;
             l.attn_ln_w = try loadVecF32(allocator, qtype, nelements, payload);
         } else if (std.mem.eql(u8, suf, "attn_ln.bias")) {
+            if (l.attn_ln_b.len != 0) return error.InvalidModel;
             l.attn_ln_b = try loadVecF32(allocator, qtype, nelements, payload);
         } else if (std.mem.eql(u8, suf, "attn.query.weight")) {
+            if (l.attn_q_w.rows != 0) return error.InvalidModel;
             l.attn_q_w = try loadMatrix(allocator, qtype, rows, cols, payload, borrow);
         } else if (std.mem.eql(u8, suf, "attn.query.bias")) {
+            if (l.attn_q_b.len != 0) return error.InvalidModel;
             l.attn_q_b = try loadVecF32(allocator, qtype, nelements, payload);
         } else if (std.mem.eql(u8, suf, "attn.key.weight")) {
+            if (l.attn_k_w.rows != 0) return error.InvalidModel;
             l.attn_k_w = try loadMatrix(allocator, qtype, rows, cols, payload, borrow);
         } else if (std.mem.eql(u8, suf, "attn.value.weight")) {
+            if (l.attn_v_w.rows != 0) return error.InvalidModel;
             l.attn_v_w = try loadMatrix(allocator, qtype, rows, cols, payload, borrow);
         } else if (std.mem.eql(u8, suf, "attn.value.bias")) {
+            if (l.attn_v_b.len != 0) return error.InvalidModel;
             l.attn_v_b = try loadVecF32(allocator, qtype, nelements, payload);
         } else if (std.mem.eql(u8, suf, "attn.out.weight")) {
+            if (l.attn_out_w.rows != 0) return error.InvalidModel;
             l.attn_out_w = try loadMatrix(allocator, qtype, rows, cols, payload, borrow);
         } else if (std.mem.eql(u8, suf, "attn.out.bias")) {
+            if (l.attn_out_b.len != 0) return error.InvalidModel;
             l.attn_out_b = try loadVecF32(allocator, qtype, nelements, payload);
         } else if (std.mem.eql(u8, suf, "cross_attn_ln.weight")) {
+            if (l.cross_ln_w.len != 0) return error.InvalidModel;
             l.cross_ln_w = try loadVecF32(allocator, qtype, nelements, payload);
         } else if (std.mem.eql(u8, suf, "cross_attn_ln.bias")) {
+            if (l.cross_ln_b.len != 0) return error.InvalidModel;
             l.cross_ln_b = try loadVecF32(allocator, qtype, nelements, payload);
         } else if (std.mem.eql(u8, suf, "cross_attn.query.weight")) {
+            if (l.cross_q_w.rows != 0) return error.InvalidModel;
             l.cross_q_w = try loadMatrix(allocator, qtype, rows, cols, payload, borrow);
         } else if (std.mem.eql(u8, suf, "cross_attn.query.bias")) {
+            if (l.cross_q_b.len != 0) return error.InvalidModel;
             l.cross_q_b = try loadVecF32(allocator, qtype, nelements, payload);
         } else if (std.mem.eql(u8, suf, "cross_attn.key.weight")) {
+            if (l.cross_k_w.rows != 0) return error.InvalidModel;
             l.cross_k_w = try loadMatrix(allocator, qtype, rows, cols, payload, borrow);
         } else if (std.mem.eql(u8, suf, "cross_attn.value.weight")) {
+            if (l.cross_v_w.rows != 0) return error.InvalidModel;
             l.cross_v_w = try loadMatrix(allocator, qtype, rows, cols, payload, borrow);
         } else if (std.mem.eql(u8, suf, "cross_attn.value.bias")) {
+            if (l.cross_v_b.len != 0) return error.InvalidModel;
             l.cross_v_b = try loadVecF32(allocator, qtype, nelements, payload);
         } else if (std.mem.eql(u8, suf, "cross_attn.out.weight")) {
+            if (l.cross_out_w.rows != 0) return error.InvalidModel;
             l.cross_out_w = try loadMatrix(allocator, qtype, rows, cols, payload, borrow);
         } else if (std.mem.eql(u8, suf, "cross_attn.out.bias")) {
+            if (l.cross_out_b.len != 0) return error.InvalidModel;
             l.cross_out_b = try loadVecF32(allocator, qtype, nelements, payload);
         } else if (std.mem.eql(u8, suf, "mlp_ln.weight")) {
+            if (l.mlp_ln_w.len != 0) return error.InvalidModel;
             l.mlp_ln_w = try loadVecF32(allocator, qtype, nelements, payload);
         } else if (std.mem.eql(u8, suf, "mlp_ln.bias")) {
+            if (l.mlp_ln_b.len != 0) return error.InvalidModel;
             l.mlp_ln_b = try loadVecF32(allocator, qtype, nelements, payload);
         } else if (std.mem.eql(u8, suf, "mlp.0.weight")) {
+            if (l.mlp_0_w.rows != 0) return error.InvalidModel;
             l.mlp_0_w = try loadMatrix(allocator, qtype, rows, cols, payload, borrow);
         } else if (std.mem.eql(u8, suf, "mlp.0.bias")) {
+            if (l.mlp_0_b.len != 0) return error.InvalidModel;
             l.mlp_0_b = try loadVecF32(allocator, qtype, nelements, payload);
         } else if (std.mem.eql(u8, suf, "mlp.2.weight")) {
+            if (l.mlp_2_w.rows != 0) return error.InvalidModel;
             l.mlp_2_w = try loadMatrix(allocator, qtype, rows, cols, payload, borrow);
         } else if (std.mem.eql(u8, suf, "mlp.2.bias")) {
+            if (l.mlp_2_b.len != 0) return error.InvalidModel;
             l.mlp_2_b = try loadVecF32(allocator, qtype, nelements, payload);
         }
     }
@@ -649,6 +679,7 @@ test "GGML saveToBytes + loadFromBytes round-trip with Q8_0 quantization" {
     const blob = try saveToBytes(a, &synth, .q8_0);
     defer a.free(blob);
     try std.testing.expect(isGgml(blob));
+    try std.testing.expectError(error.InvalidModel, loadFromBytes(a, blob[0 .. blob.len - 1]));
 
     var reloaded = try loadFromBytes(a, blob);
     defer reloaded.deinit(a);

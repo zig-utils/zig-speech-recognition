@@ -180,6 +180,53 @@ pub const WhisperModel = struct {
     /// Preselected alignment heads for DTW word-level timestamps.
     alignment_heads: []AlignmentHead = &.{},
 
+    /// Ownership of the tokenizer and filterbank moves only on success.
+    pub fn initEmpty(a: std.mem.Allocator, h: HParams, tok: Tokenizer, filters: []f32) !WhisperModel {
+        if (h.n_audio_head == 0 or h.n_text_head == 0 or h.n_audio_state == 0 or h.n_text_state == 0 or
+            h.n_audio_state % h.n_audio_head != 0 or h.n_text_state % h.n_text_head != 0 or
+            h.n_audio_layer == 0 or h.n_text_layer == 0 or h.n_audio_layer > 128 or h.n_text_layer > 128 or
+            h.n_mels == 0 or h.n_audio_ctx == 0 or h.n_text_ctx == 0 or h.n_vocab == 0) return error.InvalidModel;
+        const enc = try a.alloc(EncoderLayer, h.n_audio_layer);
+        errdefer a.free(enc);
+        @memset(enc, .{});
+        const dec = try a.alloc(DecoderLayer, h.n_text_layer);
+        errdefer a.free(dec);
+        @memset(dec, .{});
+        return .{ .hparams = h, .tokenizer = tok, .mel_filters = filters, .e_layers = enc, .d_layers = dec, .alignment_heads = try defaultAlignmentHeads(a, h) };
+    }
+
+    fn checkMatrix(w: WeightMatrix, rows: usize, cols: usize) !void {
+        if (w.rows != rows or w.cols != cols or w.bytes.len != rows * w.rowBytes()) return error.InvalidModel;
+    }
+
+    fn checkLayer(layer: anytype, d: usize, ff: usize, enc: usize) !void {
+        inline for (@typeInfo(@TypeOf(layer)).@"struct".field_names) |name| {
+            const value = @field(layer, name);
+            const up = comptime std.mem.startsWith(u8, name, "mlp_0");
+            const rows = if (up) ff else d;
+            if (@TypeOf(value) == WeightMatrix) {
+                const cols = if (comptime std.mem.eql(u8, name, "mlp_2_w")) ff else if (comptime std.mem.eql(u8, name, "cross_k_w") or std.mem.eql(u8, name, "cross_v_w")) enc else d;
+                try checkMatrix(value, rows, cols);
+            } else if (value.len != rows) return error.InvalidModel;
+        }
+    }
+
+    pub fn validate(self: *const WhisperModel) !void {
+        const h = self.hparams;
+        const d: usize = h.n_audio_state;
+        const t: usize = h.n_text_state;
+        try checkMatrix(self.e_conv1_w, d, 3 * @as(usize, h.n_mels));
+        try checkMatrix(self.e_conv2_w, d, 3 * d);
+        try checkMatrix(self.d_te, h.n_vocab, t);
+        if (self.e_conv1_b.len != d or self.e_conv2_b.len != d or self.e_pe.len != d * h.n_audio_ctx or self.d_pe.len != t * h.n_text_ctx or
+            self.e_ln_post_w.len != d or self.e_ln_post_b.len != d or self.d_ln_w.len != t or self.d_ln_b.len != t) return error.InvalidModel;
+        const ef = self.e_layers[0].mlp_0_w.rows;
+        const df = self.d_layers[0].mlp_0_w.rows;
+        if (ef == 0 or df == 0) return error.InvalidModel;
+        for (self.e_layers) |l| try checkLayer(l, d, ef, d);
+        for (self.d_layers) |l| try checkLayer(l, t, df, d);
+    }
+
     pub fn deinit(self: *WhisperModel, a: std.mem.Allocator) void {
         if (self.mel_filters.len > 0) a.free(self.mel_filters);
         self.tokenizer.deinit(a);
