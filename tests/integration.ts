@@ -18,6 +18,32 @@ function cli(args: string[], stdin: Buffer = Buffer.alloc(0)) {
   return { code: result.exitCode, out: result.stdout.toString(), err: result.stderr.toString() }
 }
 
+async function compressedBeforeEof() {
+  const bytes = await Bun.file(join(import.meta.dir, '../src/audio/fixtures/live.flac')).bytes()
+  const child = Bun.spawn([asr, 'transcribe', '-m', model, '--no-vad', '--live', '-t', '1', '-'], {
+    stdin: 'pipe', stdout: 'pipe', stderr: 'pipe',
+  })
+  const timeout = setTimeout(() => child.kill(), 30000)
+  try {
+    const reader = child.stdout.getReader()
+    for (let i = 0; i < bytes.length - 1; i += 137) {
+      child.stdin.write(bytes.subarray(i, Math.min(i + 137, bytes.length - 1)))
+    }
+    await child.stdin.flush()
+    const first = await reader.read()
+    assert.ok(!first.done && first.value.length > 0, 'expected live text before the final FLAC byte')
+    assert.equal(child.exitCode, null)
+    child.stdin.write(bytes.subarray(-1))
+    await child.stdin.end()
+    while (!(await reader.read()).done) { /* drain remaining segments */ }
+    assert.equal(await child.exited, 0, await new Response(child.stderr).text())
+  } finally {
+    clearTimeout(timeout)
+    if (child.exitCode === null) child.kill()
+    await child.exited
+  }
+}
+
 async function serve() {
   const server = Bun.spawn([asr, 'serve', '--model', model, '--port', '0', '--threads', '1'], { stderr: 'pipe' })
   const timeout = setTimeout(() => server.kill(), 30000)
@@ -92,6 +118,19 @@ try {
   assert.deepEqual(JSON.parse(unknownSize.out).segments, result.segments)
   assert.notEqual(cli([...transcribe, '-'], openEnded.subarray(0, -1)).code, 0)
 
+  for (const [name, duration] of [['pulse.flac', 2], ['stereo.mp3', 0.45]] as const) {
+    const path = join(import.meta.dir, '../src/audio/fixtures', name)
+    const bytes = Buffer.from(await Bun.file(path).arrayBuffer())
+    const file = cli([...transcribe, path])
+    const piped = cli([...transcribe, '-'], bytes)
+    assert.equal(file.code, 0, file.err)
+    assert.equal(piped.code, 0, piped.err)
+    const decoded = JSON.parse(piped.out)
+    assert.equal(decoded.duration, duration)
+    assert.deepEqual(decoded.segments, JSON.parse(file.out).segments)
+    assert.notEqual(cli([...transcribe, '-'], bytes.subarray(0, -1)).code, 0)
+  }
+
   await Bun.write(manifest, (recording + '\t"hello"\n').repeat(2))
   const evaluation = cli(['eval', '-m', model, '--manifest', manifest, '--report', report, '--beam-size', '2', '--no-vad', '--json'])
   assert.equal(evaluation.code, 0, evaluation.err)
@@ -119,6 +158,7 @@ try {
     assert.notEqual(res.code, 0)
     assert.match(res.err + res.out, /stem|ConflictingOutputs/)
   }
+  await compressedBeforeEof()
   await serve()
   console.log('CLI, PCM uploads, multipart validation and SSE passed')
 } finally {
