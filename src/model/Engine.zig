@@ -267,6 +267,8 @@ pub const MultiLayerAlignmentOut = struct {
 /// Keeps `x`, `norm`, `q`, `attn_out`, `proj`, `mlp_h`, and `q8_scratch` allocated once across
 /// every token step of a chunk (eliminating per-step & per-layer heap alloc/free pairs!).
 pub const DecodeWorkspace = struct {
+    /// Borrowed buffers for training the final cross-attention projection.
+    training: ?struct { residual: []f32, pre_gelu: []f32 } = null,
     x: []f32 = &.{},
     norm: []f32 = &.{},
     q: []f32 = &.{},
@@ -475,6 +477,12 @@ pub fn decodeTokensRangeWithWorkspace(
         // 3. MLP
         ops.layerNorm(x, layer.mlp_ln_w, layer.mlp_ln_b, norm, q_len, d_model, 1e-5);
         gemm.linearForwardEx(q_len, &layer.mlp_0_w, norm, layer.mlp_0_b, mlp_h, 0, layer.mlp_0_w.rows, ws.q8_scratch, n_threads);
+        if (li + 1 == model.d_layers.len) {
+            if (ws.training) |t| {
+                @memcpy(t.residual[0..x.len], x);
+                @memcpy(t.pre_gelu[0..mlp_h.len], mlp_h);
+            }
+        }
         ops.geluInplaceMT(mlp_h, n_threads);
         gemm.linearForwardEx(q_len, &layer.mlp_2_w, mlp_h, layer.mlp_2_b, proj, 0, layer.mlp_2_w.rows, ws.q8_scratch, n_threads);
         ops.addInplace(x, proj);

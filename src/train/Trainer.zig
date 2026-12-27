@@ -1,6 +1,6 @@
 //! Native Pure-Zig LoRA Fine-Tuning (`asr train`) for Whisper Models!
-//! Attaches low-rank adapters (`W_eff = W + (alpha / r) * B @ A`) to decoder/encoder attention
-//! projections while keeping frozen base weights resident in FP16/Q8_0 (QLoRA-style!), trains
+//! Attaches low-rank adapters (`W_eff = W + (alpha / r) * B @ A`) to the final decoder cross-attention
+//! output projection while keeping frozen base weights resident in FP16/Q8_0 (QLoRA-style!), trains
 //! with analytical reverse-mode backprop through cross-entropy token loss, AdamW optimizer,
 //! warmup/cosine LR schedule, gradient clipping, and SpecAugment, and saves `.safetensors`
 //! LoRA adapters loadable at inference via `--lora`.
@@ -10,7 +10,6 @@ const math = std.math;
 const wm_mod = @import("../model/WhisperModel.zig");
 const engine = @import("../model/Engine.zig");
 const tensor_mod = @import("../tensor/Tensor.zig");
-const quant = @import("../tensor/quant.zig");
 const gemm = @import("../tensor/gemm.zig");
 const ops = @import("../tensor/ops.zig");
 const kv_mod = @import("../tensor/kv_cache.zig");
@@ -159,35 +158,15 @@ pub fn crossEntropyLossAndGrad(
         while (i < n_vocab) : (i += 1) {
             if (lrow[i] > m) m = lrow[i];
         }
-        // SIMD-block cutoff-skipping pruned-exp over 51k vocab (terms < m - 22.0 are already 0.0 in drow!)
-        const cutoff = m - 22.0;
-        const cut_v: Vec = @splat(cutoff);
-        var sum: f64 = 0.0;
-        i = 0;
-        while (i + VecLen <= n_vocab) : (i += VecLen) {
-            const v: Vec = lrow[i..][0..VecLen].*;
-            if (@reduce(.Or, v > cut_v)) {
-                const arr: [VecLen]f32 = v;
-                inline for (0..VecLen) |lane| {
-                    if (arr[lane] > cutoff) {
-                        const e = @exp(@as(f64, arr[lane] - m));
-                        drow[i + lane] = @floatCast(e);
-                        sum += e;
-                    }
-                }
-            }
-        }
-        while (i < n_vocab) : (i += 1) {
-            if (lrow[i] > cutoff) {
-                const e = @exp(@as(f64, lrow[i] - m));
-                drow[i] = @floatCast(e);
-                sum += e;
-            }
+        var sum: f64 = 0;
+        for (lrow, drow) |logit, *g| {
+            const e = @exp(@as(f64, logit) - m);
+            g.* = @floatCast(e);
+            sum += e;
         }
         const inv_sum = 1.0 / sum;
-        const tgt = @min(@as(usize, targets[t]), n_vocab - 1);
-        const tgt_prob = @max(1e-12, @as(f64, drow[tgt]) * inv_sum);
-        total_loss += -@log(tgt_prob);
+        const tgt = targets[t];
+        total_loss += @log(sum) + (@as(f64, m) - lrow[tgt]);
 
         const scale_v: Vec = @splat(@floatCast(inv_sum * @as(f64, inv_n)));
         i = 0;
@@ -281,8 +260,52 @@ const AdamState = struct {
     }
 };
 
-/// Attach fresh LoRA adapters to all decoder `cross_attn.out` & `attn.out` projections
-/// and train them over `samples` using analytical backprop + AdamW + cosine LR schedule.
+fn normBackward(x: []const f32, gamma: []const f32, grad: []f32) void {
+    const d = gamma.len;
+    const n: f64 = @floatFromInt(d);
+    for (0..grad.len / d) |row| {
+        const xs = x[row * d ..][0..d];
+        const gs = grad[row * d ..][0..d];
+        var mean: f64 = 0;
+        for (xs) |v| mean += v;
+        mean /= n;
+        var variance: f64 = 0;
+        var sum: f64 = 0;
+        var dot: f64 = 0;
+        for (xs, gs, gamma) |v, *g, w| {
+            const delta = v - mean;
+            variance += delta * delta;
+            g.* *= w;
+            sum += g.*;
+            dot += g.* * delta;
+        }
+        const inv = 1.0 / @sqrt(variance / n + 1e-5);
+        for (xs, gs) |v, *g| g.* = @floatCast(inv * (g.* - sum / n - (v - mean) * inv * inv * dot / n));
+    }
+}
+
+/// Reverse the final normalization and both paths through the residual MLP.
+/// After this pass grad is dL/d(cross_attn.out), with ws.attn_out still intact.
+fn backwardTail(model: *const wm_mod.WhisperModel, ws: *engine.DecodeWorkspace, grad: []f32, w0: []const f32, w2: []const f32) void {
+    const layer = &model.d_layers[model.d_layers.len - 1];
+    const d = model.d_ln_w.len;
+    const ff = layer.mlp_0_w.rows;
+    const m = grad.len / d;
+    const t = ws.training.?;
+    normBackward(ws.x, model.d_ln_w, grad);
+    const hidden = ws.mlp_h[0 .. m * ff];
+    gemm.sgemm(false, false, m, ff, d, 1, grad, d, w2, ff, 0, hidden, ff);
+    for (hidden, t.pre_gelu[0..hidden.len]) |*g, x| {
+        const v: f64 = x;
+        g.* *= @floatCast(0.5 * (1 + ops.erfApprox(v / @sqrt(2.0))) + v * @exp(-0.5 * v * v) / @sqrt(2.0 * math.pi));
+    }
+    const branch = ws.proj[0..grad.len];
+    gemm.sgemm(false, false, m, d, ff, 1, hidden, ff, w0, d, 0, branch, d);
+    normBackward(t.residual, layer.mlp_ln_w, branch);
+    ops.addInplace(grad, branch);
+}
+
+/// Train the final decoder cross-attention output adapter.
 pub fn trainLora(
     allocator: std.mem.Allocator,
     model: *wm_mod.WhisperModel,
@@ -291,10 +314,13 @@ pub fn trainLora(
 ) !TrainMetrics {
     if (samples.len == 0 or model.d_layers.len == 0) return .{ .epoch = 0, .avg_loss = 0.0, .samples_seen = 0 };
 
-    // Attach LoRA on final decoder layer's `cross_out_w` (direct gradient path into final hidden state!)
-    // and all decoder layers' `attn_q_w` / `cross_q_w`
-    const last_li = model.d_layers.len - 1;
-    const target_w = &model.d_layers[last_li].cross_out_w;
+    const last = &model.d_layers[model.d_layers.len - 1];
+    const target_w = &last.cross_out_w;
+    if (last.mlp_0_w.lora != null or last.mlp_2_w.lora != null or model.d_te.lora != null) return error.UnsupportedAdapterTarget;
+    const w0 = try last.mlp_0_w.toF32Alloc(allocator);
+    defer allocator.free(w0);
+    const w2 = try last.mlp_2_w.toF32Alloc(allocator);
+    defer allocator.free(w2);
     if (target_w.lora == null) {
         target_w.lora = try tensor_mod.LoraAdapter.init(allocator, target_w.rows, target_w.cols, opts.rank, opts.alpha);
     }
@@ -337,8 +363,10 @@ pub fn trainLora(
     defer allocator.free(d_logits_buf);
     const d_hidden_buf = try allocator.alloc(f32, max_seq_len * d_model);
     defer allocator.free(d_hidden_buf);
-    const x_in_buf = try allocator.alloc(f32, max_seq_len * d_model);
-    defer allocator.free(x_in_buf);
+    const residual = try allocator.alloc(f32, max_seq_len * d_model);
+    defer allocator.free(residual);
+    const pre_gelu = try allocator.alloc(f32, max_seq_len * last.mlp_0_w.rows);
+    defer allocator.free(pre_gelu);
     const lora_h_buf = try allocator.alloc(f32, max_seq_len * lora.rank);
     defer allocator.free(lora_h_buf);
     const lora_dh_buf = try allocator.alloc(f32, max_seq_len * lora.rank);
@@ -347,6 +375,8 @@ pub fn trainLora(
     defer enc_ws.deinit(allocator);
     var dec_ws: engine.DecodeWorkspace = .{};
     defer dec_ws.deinit(allocator);
+    try dec_ws.ensureCapacity(allocator, max_seq_len, d_model, last.mlp_0_w.rows);
+    dec_ws.training = .{ .residual = residual, .pre_gelu = pre_gelu };
 
     const warmup_steps: usize = if (total_steps >= 10) total_steps / 10 else 0;
 
@@ -385,13 +415,8 @@ pub fn trainLora(
             const d_hidden = d_hidden_buf[0 .. seq_len * d_model];
             gemm.sgemm(false, false, seq_len, d_model, n_vocab, 1.0, d_logits, n_vocab, d_te_f32, d_model, 0.0, d_hidden, d_model);
 
-            // Approximate pre-residual hidden state from token embeddings for LoRA input
-            const x_in = x_in_buf[0 .. seq_len * d_model];
-            for (in_toks, 0..) |tid, ti| {
-                const safe_id = @min(@as(usize, tid), model.d_te.rows - 1);
-                quant.dequantizeRow(model.d_te.qtype, model.d_te.rowSlice(safe_id), x_in[ti * d_model .. (ti + 1) * d_model]);
-            }
-
+            backwardTail(model, &dec_ws, d_hidden, w0, w2);
+            const x_in = dec_ws.attn_out[0 .. seq_len * d_model];
             loraLinearBackwardScratch(
                 seq_len,
                 target_w.rows,
@@ -559,5 +584,48 @@ test "loraLinearBackward matches central finite-difference numerical gradients t
         lb[i] = orig;
         const num = (lp - lm) / (2.0 * eps);
         try std.testing.expectApproxEqAbs(num, db[i], 2e-3);
+    }
+}
+
+test "LoRA full decoder loss matches finite differences for both factors" {
+    const a = std.testing.allocator;
+    var model = try wm_mod.initSynthetic(a, .{ .n_vocab = 64, .n_audio_ctx = 8, .n_audio_state = 16, .n_audio_head = 2, .n_audio_layer = 1, .n_text_ctx = 16, .n_text_state = 16, .n_text_head = 2, .n_text_layer = 1, .n_mels = 80 });
+    defer model.deinit(a);
+    const w = &model.d_layers[0].cross_out_w;
+    w.lora = try tensor_mod.LoraAdapter.init(a, 16, 16, 2, 8);
+    const l = &w.lora.?;
+    for (l.b, 0..) |*v, i| v.* = @sin(@as(f32, @floatFromInt(i))) * 0.4;
+    const mel: [80 * 16]f32 = @splat(0.1);
+    const samples = [_]TrainSample{.{ .mel = &mel, .n_mel_frames = 16, .tokens = &.{ 1, 2, 3, 4 }, .loss_start_idx = 1 }};
+    var opts = TrainOptions{ .epochs = 1, .spec_augment = false, .n_threads = 1, .rank = 2, .alpha = 8, .grad_clip = 0, .weight_decay = 0, .learning_rate = 0, .eps = 1 };
+    // Test the largest derivative in each factor to avoid rounding noise.
+    var numeric: [2]f32 = @splat(0);
+    var indices: [2]usize = @splat(0);
+    var initial: [2]f32 = undefined;
+    const factors = [_][]f32{ l.a, l.b };
+    for (factors, 0..) |params, f| {
+        for (params, 0..) |*v, i| {
+            const original = v.*;
+            const eps = 0.005;
+            v.* = original + eps;
+            const plus = (try trainLora(a, &model, &samples, opts)).avg_loss;
+            v.* = original - eps;
+            const minus = (try trainLora(a, &model, &samples, opts)).avg_loss;
+            v.* = original;
+            const diff = (plus - minus) / (2 * eps);
+            if (@abs(diff) > @abs(numeric[f])) {
+                numeric[f] = diff;
+                indices[f] = i;
+                initial[f] = original;
+            }
+        }
+        try std.testing.expect(@abs(numeric[f]) > 0.0001);
+    }
+    // With one optimizer step the cosine schedule ends at 10% of LR.
+    opts.learning_rate = 10;
+    _ = try trainLora(a, &model, &samples, opts);
+    for (factors, 0..) |params, f| {
+        const expected = numeric[f] / (1 + @abs(numeric[f]));
+        try std.testing.expectApproxEqAbs(expected, initial[f] - params[indices[f]], 0.00015);
     }
 }

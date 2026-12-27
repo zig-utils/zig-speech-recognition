@@ -116,7 +116,7 @@ pub fn addInplace(dst: []f32, src: []const f32) void {
 }
 
 /// Abramowitz & Stegun 7.1.26 erf approximation (max error < 1.5e-7).
-inline fn erfApprox(x: f64) f64 {
+pub inline fn erfApprox(x: f64) f64 {
     const sign: f64 = if (x < 0.0) -1.0 else 1.0;
     const ax = @abs(x);
     const t = 1.0 / (1.0 + 0.3275911 * ax);
