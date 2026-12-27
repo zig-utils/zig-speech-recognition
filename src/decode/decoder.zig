@@ -350,6 +350,21 @@ pub fn decodeChunk(
     const prompt = try buildInitialPrompt(allocator, model, lang_tok, opts);
     defer allocator.free(prompt);
 
+    if (opts.max_tokens == 0 or prompt.len >= model.hparams.n_text_ctx) return .{
+        .tokens = &.{},
+        .token_probs = &.{},
+        .text = &.{},
+        .language = lang_code,
+        .language_prob = lang_prob,
+        .avg_logprob = 0,
+        .no_speech_prob = 0,
+        .compression_ratio = 1,
+        .temperature_used = opts.temperature,
+        .fallback_triggered = false,
+    };
+    if (canSpeculate(opts.temperature, opts.beam_size)) {
+        if (opts.draft_model) |draft| try validateDraft(model, draft);
+    }
     const temps_fallback = [_]f32{ 0.0, 0.2, 0.4, 0.6, 0.8, 1.0 };
     const temps_single = [_]f32{opts.temperature};
     const schedule: []const f32 = if (opts.temperature_fallback and opts.temperature == 0.0) &temps_fallback else &temps_single;
@@ -455,6 +470,22 @@ fn isKnownSilenceHallucination(raw: []const u8) bool {
     return false;
 }
 
+pub fn canSpeculate(temperature: f32, beam_size: usize) bool {
+    return temperature == 0 and beam_size <= 1;
+}
+
+pub fn validateDraft(target: *const WhisperModel, draft: *const WhisperModel) !void {
+    if (target == draft) return;
+    if (target.hparams.n_vocab != draft.hparams.n_vocab or
+        target.hparams.n_text_ctx > draft.hparams.n_text_ctx or
+        target.hparams.n_audio_ctx > draft.hparams.n_audio_ctx or
+        !std.meta.eql(target.tokenizer.special, draft.tokenizer.special)) return error.IncompatibleDraft;
+    for (0..target.tokenizer.special.eot) |i| {
+        const id: u32 = @intCast(i);
+        if (!std.mem.eql(u8, target.tokenizer.tokenBytes(id), draft.tokenizer.tokenBytes(id))) return error.IncompatibleDraft;
+    }
+}
+
 fn decodeOnce(
     allocator: std.mem.Allocator,
     model: *const WhisperModel,
@@ -468,7 +499,7 @@ fn decodeOnce(
     opts: DecodeOptions,
 ) !DecodedChunk {
     // Use lossless speculative decoding when temp == 0, beam_size == 1, and a draft model is attached!
-    if (temp == 0.0 and opts.beam_size <= 1 and opts.draft_model != null and opts.draft_cross_kv != null) {
+    if (canSpeculate(temp, opts.beam_size) and opts.draft_model != null and opts.draft_cross_kv != null) {
         return decodeSpeculative(allocator, model, cross_kv, opts.draft_model.?, opts.draft_cross_kv.?, prompt, lang_code, lang_prob, audio_duration_ms, opts);
     }
     if (temp == 0.0 and opts.beam_size > 1) {
@@ -545,8 +576,10 @@ fn decodeOnce(
     else
         0.0;
 
+    const owned_tokens = try tokens.toOwnedSlice(allocator);
+    errdefer allocator.free(owned_tokens);
     return .{
-        .tokens = try tokens.toOwnedSlice(allocator),
+        .tokens = owned_tokens,
         .token_probs = try probs.toOwnedSlice(allocator),
         .text = text,
         .language = lang_code,
@@ -555,7 +588,7 @@ fn decodeOnce(
         .no_speech_prob = no_speech_prob,
         .compression_ratio = comp_ratio,
         .temperature_used = temp,
-        .fallback_triggered = (temp >= 0.5) or hasRepetitionLoop(tokens.items),
+        .fallback_triggered = (temp >= 0.5) or hasRepetitionLoop(owned_tokens),
     };
 }
 
@@ -649,7 +682,8 @@ fn decodeSpeculative(
     var draft_hist: std.ArrayList(u32) = .empty;
     defer draft_hist.deinit(allocator);
 
-    while (tokens.items.len < max_steps and t_kv.len + K + 1 < th.n_text_ctx) {
+    while (tokens.items.len < max_steps) {
+        const k_step = @min(K, max_steps - tokens.items.len - 1);
         // 1. Draft K tokens cheaply starting from the last accepted token
         const base_t_kv_len = t_kv.len;
         const last_accepted = tokens.items[tokens.items.len - 1];
@@ -657,12 +691,17 @@ fn decodeSpeculative(
 
         // Sync draft KV cache to base_t_kv_len and feed last_accepted
         d_kv.truncate(base_t_kv_len);
+        // A fully accepted batch consumes the last proposed token on the
+        // target only. Replay it before predicting from the bonus token.
+        if (d_kv.len < base_t_kv_len) {
+            try engine.decodeTokensWithWorkspace(allocator, &d_ws, draft, tokens.items[d_kv.len - prompt.len .. base_t_kv_len - prompt.len], draft_cross, &d_kv, &.{}, false, null, opts.n_threads);
+        }
         draft_hist.clearRetainingCapacity();
         try draft_hist.appendSlice(allocator, tokens.items);
 
         var n_drafted: usize = 0;
         var cur_d_tok = last_accepted;
-        while (n_drafted < K and d_kv.len + 1 < dh.n_text_ctx) : (n_drafted += 1) {
+        while (n_drafted < k_step and d_kv.len + 1 < dh.n_text_ctx) : (n_drafted += 1) {
             const dvr = computeVocabRange(draft, draft_hist.items, opts, audio_duration_ms);
             try engine.decodeTokensRangeWithWorkspace(allocator, &d_ws, draft, &.{cur_d_tok}, draft_cross, &d_kv, d_logits, false, dvr.start, dvr.end, null, opts.n_threads);
             applyLogitRules(draft, d_logits, draft_hist.items, opts, audio_duration_ms);
@@ -715,17 +754,19 @@ fn decodeSpeculative(
 
     const text = try target.tokenizer.decode(allocator, tokens.items);
     errdefer allocator.free(text);
+    const owned_tokens = try tokens.toOwnedSlice(allocator);
+    errdefer allocator.free(owned_tokens);
     return .{
-        .tokens = try tokens.toOwnedSlice(allocator),
+        .tokens = owned_tokens,
         .token_probs = try probs.toOwnedSlice(allocator),
         .text = text,
         .language = lang_code,
         .language_prob = lang_prob,
-        .avg_logprob = if (tokens.items.len > 0) @floatCast(sum_logprob / @as(f64, @floatFromInt(tokens.items.len))) else 0.0,
+        .avg_logprob = if (owned_tokens.len > 0) @floatCast(sum_logprob / @as(f64, @floatFromInt(owned_tokens.len))) else 0.0,
         .no_speech_prob = no_speech_prob,
         .compression_ratio = compressionRatio(allocator, text),
         .temperature_used = 0.0,
-        .fallback_triggered = hasRepetitionLoop(tokens.items),
+        .fallback_triggered = hasRepetitionLoop(owned_tokens),
     };
 }
 
@@ -1233,5 +1274,31 @@ test "compressionRatio detects repetitive hallucinations and hasRepetitionLoop c
     for (0..3) |i| {
         try std.testing.expectEqual(ids_ref[i], ids_fast[i]);
         try std.testing.expectApproxEqAbs(lps_ref[i], lps_fast[i], 1e-5);
+    }
+}
+
+test "draft and greedy agree on budgets, log probabilities and loop rollback" {
+    const a = std.testing.allocator;
+    var m = try wm_mod.initSynthetic(a, .{ .n_vocab = 64, .n_audio_ctx = 8, .n_audio_state = 16, .n_audio_head = 2, .n_audio_layer = 1, .n_text_ctx = 16, .n_text_state = 16, .n_text_head = 2, .n_text_layer = 1, .n_mels = 80 });
+    defer m.deinit(a);
+    const mel: [80 * 16]f32 = @splat(0.1);
+    const enc = try engine.encodeMel(a, &m, &mel, 16, 8, 1);
+    defer enc.deinit(a);
+    var cross = try CrossKVCache.init(a, 1, 8, 16);
+    defer cross.deinit(a);
+    engine.precomputeCrossKV(&m, &enc, &cross, 1);
+    for ([_]usize{ 0, 1, 4, 14 }) |budget| {
+        var opts = DecodeOptions{ .max_tokens = budget, .temperature_fallback = false, .without_timestamps = true, .n_threads = 1, .draft_k = 1 };
+        const greedy = try decodeChunk(a, &m, &cross, 100, opts);
+        defer greedy.deinit(a);
+        opts.draft_model = &m;
+        opts.draft_cross_kv = &cross;
+        const spec = try decodeChunk(a, &m, &cross, 100, opts);
+        defer spec.deinit(a);
+        try std.testing.expect(spec.tokens.len <= budget);
+        try std.testing.expectEqualSlices(u32, greedy.tokens, spec.tokens);
+        try std.testing.expectApproxEqAbs(greedy.avg_logprob, spec.avg_logprob, 0.0001);
+        try std.testing.expectEqual(hasRepetitionLoop(greedy.tokens), greedy.fallback_triggered);
+        try std.testing.expectEqual(greedy.fallback_triggered, spec.fallback_triggered);
     }
 }

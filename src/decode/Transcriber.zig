@@ -178,12 +178,14 @@ pub fn transcribePcm16k(
     var shared_draft_enc_ws: engine.EncodeWorkspace = .{};
     defer shared_draft_enc_ws.deinit(allocator);
 
-    for (spans) |span| {
+    const draft = if (decoder.canSpeculate(opts.temperature, opts.beam_size)) opts.draft_model else null;
+    if (draft) |dm| try decoder.validateDraft(model, dm);
+    for (spans, 0..) |span, chunk_index| {
         const chunk_pcm = pcm_16k[span.start_sample..span.end_sample];
         if (chunk_pcm.len < 400) continue;
         const chunk_dur_ms: u32 = @intCast((chunk_pcm.len * 1000) / 16_000);
         // Skip tiny trailing noise/breath bursts (< 350ms) when multiple VAD spans exist
-        if (spans.len > 1 and chunk_dur_ms < 350) continue;
+        if (opts.use_vad and spans.len > 1 and chunk_dur_ms < 350) continue;
 
         // Dynamic audio_ctx trims trailing silence padding cleanly (keeping >= 1500 when chunk >= 26s)
         const enc_ctx: usize = if (opts.dynamic_audio_ctx and chunk_dur_ms < 26_000)
@@ -212,7 +214,7 @@ pub fn transcribePcm16k(
         t_ckv_ns += monotonicNs() -| tc0;
 
         // Optional draft model cross-KV for speculative decoding (reused across all VAD chunks!)
-        if (opts.draft_model) |dm| {
+        if (draft) |dm| {
             const dh = dm.hparams;
             const d_mel = if (dh.n_mels == h.n_mels) mel else try mel_mod.computeLogMelEx(allocator, chunk_pcm, dh.n_mels, dm.mel_filters, enc_ctx * 2, opts.n_threads);
             defer if (dh.n_mels != h.n_mels) d_mel.deinit(allocator);
@@ -238,9 +240,9 @@ pub fn transcribePcm16k(
             .logprob_threshold = opts.logprob_threshold,
             .no_speech_threshold = opts.no_speech_threshold,
             .without_timestamps = opts.without_timestamps,
-            .prompt_tokens = if (opts.condition_on_previous_text) prev_tokens.items else &.{},
+            .prompt_tokens = if (chunk_index == 0 or opts.condition_on_previous_text) prev_tokens.items else &.{},
             .hotwords = if (hw_trie) |*t| t else null,
-            .draft_model = opts.draft_model,
+            .draft_model = draft,
             .draft_cross_kv = if (shared_draft_cross_kv) |*dckv| dckv else null,
             .n_threads = opts.n_threads,
         };
@@ -286,7 +288,7 @@ pub fn transcribePcm16k(
                 decoded.token_probs,
                 span.startMs(),
                 span.endMs(),
-                detected_lang,
+                decoded.language,
                 opts.n_threads,
             );
             t_align_ns += monotonicNs() -| ta0;
