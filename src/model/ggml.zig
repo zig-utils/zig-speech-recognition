@@ -460,34 +460,34 @@ pub fn assignTensorEx(
     }
 }
 
-fn appendU32(a: std.mem.Allocator, out: *std.ArrayList(u8), v: u32) !void {
+fn appendU32(_: std.mem.Allocator, out: *std.Io.Writer, v: u32) !void {
     var buf: [4]u8 = undefined;
     std.mem.writeInt(u32, &buf, v, .little);
-    try out.appendSlice(a, &buf);
+    try out.writeAll(&buf);
 }
 
-fn writeTensorVec(a: std.mem.Allocator, out: *std.ArrayList(u8), name: []const u8, vec: []const f32) !void {
+fn writeTensorVec(a: std.mem.Allocator, out: *std.Io.Writer, name: []const u8, vec: []const f32) !void {
     if (vec.len == 0) return;
     try appendU32(a, out, 1); // n_dims
     try appendU32(a, out, @intCast(name.len));
     try appendU32(a, out, @backingInt(quant.QuantType.f32));
     try appendU32(a, out, @intCast(vec.len));
-    try out.appendSlice(a, name);
-    try out.appendSlice(a, std.mem.sliceAsBytes(vec));
+    try out.writeAll(name);
+    try out.writeAll(std.mem.sliceAsBytes(vec));
 }
 
-fn writeTensor2DF32(a: std.mem.Allocator, out: *std.ArrayList(u8), name: []const u8, rows: usize, cols: usize, data: []const f32) !void {
+fn writeTensor2DF32(a: std.mem.Allocator, out: *std.Io.Writer, name: []const u8, rows: usize, cols: usize, data: []const f32) !void {
     if (data.len == 0) return;
     try appendU32(a, out, 2);
     try appendU32(a, out, @intCast(name.len));
     try appendU32(a, out, @backingInt(quant.QuantType.f32));
     try appendU32(a, out, @intCast(cols));
     try appendU32(a, out, @intCast(rows));
-    try out.appendSlice(a, name);
-    try out.appendSlice(a, std.mem.sliceAsBytes(data));
+    try out.writeAll(name);
+    try out.writeAll(std.mem.sliceAsBytes(data));
 }
 
-fn writeTensorMatrix(a: std.mem.Allocator, out: *std.ArrayList(u8), name: []const u8, w: *const WeightMatrix, target_q: quant.QuantType) !void {
+fn writeTensorMatrix(a: std.mem.Allocator, out: *std.Io.Writer, name: []const u8, w: *const WeightMatrix, target_q: quant.QuantType) !void {
     if (w.bytes.len == 0) return;
     const use_q: quant.QuantType = if (target_q.blockElements() > 1 and (w.cols % target_q.blockElements() != 0)) .f16 else target_q;
 
@@ -496,19 +496,26 @@ fn writeTensorMatrix(a: std.mem.Allocator, out: *std.ArrayList(u8), name: []cons
     try appendU32(a, out, @backingInt(use_q));
     try appendU32(a, out, @intCast(w.cols));
     try appendU32(a, out, @intCast(w.rows));
-    try out.appendSlice(a, name);
+    try out.writeAll(name);
 
+    try writeMatrix(a, out, w, use_q);
+}
+
+/// Quantize bounded row tiles. Both containers use identical row encoding.
+pub fn writeMatrix(a: std.mem.Allocator, out: *std.Io.Writer, w: *const WeightMatrix, use_q: quant.QuantType) !void {
     if (use_q == w.qtype) {
-        try out.appendSlice(a, w.bytes);
+        try out.writeAll(w.bytes);
         return;
     }
 
     const rb = use_q.rowBytes(w.cols);
     switch (use_q) {
-        .f32, .f16, .q8_0, .q5_1, .q5_0, .q4_1, .q4_0 => {},
+        .f32, .f16, .bf16, .q8_0, .q5_1, .q5_0, .q4_1, .q4_0 => {},
         else => return error.UnsupportedQuantType,
     }
-    const dst_all = try out.addManyAsSlice(a, w.rows * rb);
+    const tile = @min(w.rows, 256);
+    const dst_all = try a.alloc(u8, tile * rb);
+    defer a.free(dst_all);
 
     if (w.cols <= 8192 and w.rows >= 64) {
         const QCtx = struct {
@@ -516,39 +523,48 @@ fn writeTensorMatrix(a: std.mem.Allocator, out: *std.ArrayList(u8), name: []cons
             use_q: quant.QuantType,
             rb: usize,
             dst_all: []u8,
+            first: usize = 0,
         };
         var qctx = QCtx{ .w = w, .use_q = use_q, .rb = rb, .dst_all = dst_all };
         const n_workers = @min(thread_pool.MaxWorkers, 4);
-        thread_pool.parallelFor(w.rows, 32, n_workers, @ptrCast(&qctx), struct {
-            fn run(raw: *anyopaque, r: usize) void {
-                const c: *const QCtx = @ptrCast(@alignCast(raw));
-                var row_buf: [8192]f32 = undefined;
-                const row_f32 = row_buf[0..c.w.cols];
-                const row_dst = c.dst_all[r * c.rb .. (r + 1) * c.rb];
-                quant.dequantizeRow(c.w.qtype, c.w.rowSlice(r), row_f32);
-                switch (c.use_q) {
-                    .f32 => @memcpy(row_dst, std.mem.sliceAsBytes(row_f32)),
-                    .f16 => quant.quantizeRowF16(row_f32, row_dst),
-                    .q8_0 => quant.quantizeRowQ8_0(row_f32, row_dst),
-                    .q5_1 => quant.quantizeRowQ5_1(row_f32, row_dst),
-                    .q5_0 => quant.quantizeRowQ5_0(row_f32, row_dst),
-                    .q4_1 => quant.quantizeRowQ4_1(row_f32, row_dst),
-                    .q4_0 => quant.quantizeRowQ4_0(row_f32, row_dst),
-                    else => unreachable,
+        var first: usize = 0;
+        while (first < w.rows) : (first += tile) {
+            const n = @min(tile, w.rows - first);
+            qctx.first = first;
+            thread_pool.parallelFor(n, 32, n_workers, @ptrCast(&qctx), struct {
+                fn run(raw: *anyopaque, r: usize) void {
+                    const c: *const QCtx = @ptrCast(@alignCast(raw));
+                    var row_buf: [8192]f32 = undefined;
+                    const row_f32 = row_buf[0..c.w.cols];
+                    const row_dst = c.dst_all[r * c.rb .. (r + 1) * c.rb];
+                    quant.dequantizeRow(c.w.qtype, c.w.rowSlice(c.first + r), row_f32);
+                    switch (c.use_q) {
+                        .f32 => @memcpy(row_dst, std.mem.sliceAsBytes(row_f32)),
+                        .f16 => quant.quantizeRowF16(row_f32, row_dst),
+                        .bf16 => quant.quantizeRowBF16(row_f32, row_dst),
+                        .q8_0 => quant.quantizeRowQ8_0(row_f32, row_dst),
+                        .q5_1 => quant.quantizeRowQ5_1(row_f32, row_dst),
+                        .q5_0 => quant.quantizeRowQ5_0(row_f32, row_dst),
+                        .q4_1 => quant.quantizeRowQ4_1(row_f32, row_dst),
+                        .q4_0 => quant.quantizeRowQ4_0(row_f32, row_dst),
+                        else => unreachable,
+                    }
                 }
-            }
-        }.run);
+            }.run);
+            try out.writeAll(dst_all[0 .. n * rb]);
+        }
         return;
     }
 
     const row_f32 = try a.alloc(f32, w.cols);
     defer a.free(row_f32);
     for (0..w.rows) |r| {
-        const row_dst = dst_all[r * rb .. (r + 1) * rb];
+        const row_dst = dst_all[0..rb];
         quant.dequantizeRow(w.qtype, w.rowSlice(r), row_f32);
         switch (use_q) {
             .f32 => @memcpy(row_dst, std.mem.sliceAsBytes(row_f32)),
             .f16 => quant.quantizeRowF16(row_f32, row_dst),
+            .bf16 => quant.quantizeRowBF16(row_f32, row_dst),
             .q8_0 => quant.quantizeRowQ8_0(row_f32, row_dst),
             .q5_1 => quant.quantizeRowQ5_1(row_f32, row_dst),
             .q5_0 => quant.quantizeRowQ5_0(row_f32, row_dst),
@@ -556,108 +572,108 @@ fn writeTensorMatrix(a: std.mem.Allocator, out: *std.ArrayList(u8), name: []cons
             .q4_0 => quant.quantizeRowQ4_0(row_f32, row_dst),
             else => unreachable,
         }
+        try out.writeAll(row_dst);
     }
 }
 
 /// Serialize a `WhisperModel` into standard `whisper.cpp` GGML `.bin` bytes with optional quantization
 /// (`f32`, `f16`, `q8_0`, `q5_1`, `q5_0`, `q4_1`, `q4_0`).
 pub fn saveToBytes(allocator: std.mem.Allocator, m: *const WhisperModel, target_q: quant.QuantType) ![]u8 {
-    var out: std.ArrayList(u8) = .empty;
-    errdefer out.deinit(allocator);
-    // Pre-size output buffer to avoid multi-hundred-MB geometric reallocations on large models!
-    const est_bytes: usize = @intCast(@min(@as(u64, 4 * 1024 * 1024 * 1024), (m.paramCount() * target_q.blockBytes()) / target_q.blockElements() + 4 * 1024 * 1024));
-    out.ensureTotalCapacity(allocator, est_bytes) catch {};
+    var buf = std.Io.Writer.Allocating.init(allocator);
+    defer buf.deinit();
+    try saveToWriter(allocator, m, target_q, &buf.writer);
+    return buf.toOwnedSlice();
+}
 
-    try appendU32(allocator, &out, GGML_MAGIC);
+pub fn saveToWriter(allocator: std.mem.Allocator, m: *const WhisperModel, target_q: quant.QuantType, out: *std.Io.Writer) !void {
+    try appendU32(allocator, out, GGML_MAGIC);
     const h = m.hparams;
-    try appendU32(allocator, &out, h.n_vocab);
-    try appendU32(allocator, &out, h.n_audio_ctx);
-    try appendU32(allocator, &out, h.n_audio_state);
-    try appendU32(allocator, &out, h.n_audio_head);
-    try appendU32(allocator, &out, h.n_audio_layer);
-    try appendU32(allocator, &out, h.n_text_ctx);
-    try appendU32(allocator, &out, h.n_text_state);
-    try appendU32(allocator, &out, h.n_text_head);
-    try appendU32(allocator, &out, h.n_text_layer);
-    try appendU32(allocator, &out, h.n_mels);
-    try appendU32(allocator, &out, @backingInt(target_q));
+    try appendU32(allocator, out, h.n_vocab);
+    try appendU32(allocator, out, h.n_audio_ctx);
+    try appendU32(allocator, out, h.n_audio_state);
+    try appendU32(allocator, out, h.n_audio_head);
+    try appendU32(allocator, out, h.n_audio_layer);
+    try appendU32(allocator, out, h.n_text_ctx);
+    try appendU32(allocator, out, h.n_text_state);
+    try appendU32(allocator, out, h.n_text_head);
+    try appendU32(allocator, out, h.n_text_layer);
+    try appendU32(allocator, out, h.n_mels);
+    try appendU32(allocator, out, @backingInt(target_q));
 
     // Mel filters
     const n_fft_bins: u32 = if (m.mel_filters.len > 0 and h.n_mels > 0) @intCast(m.mel_filters.len / h.n_mels) else 0;
-    try appendU32(allocator, &out, if (n_fft_bins > 0) h.n_mels else 0);
-    try appendU32(allocator, &out, n_fft_bins);
+    try appendU32(allocator, out, if (n_fft_bins > 0) h.n_mels else 0);
+    try appendU32(allocator, out, n_fft_bins);
     if (m.mel_filters.len > 0) {
-        try out.appendSlice(allocator, std.mem.sliceAsBytes(m.mel_filters));
+        try out.writeAll(std.mem.sliceAsBytes(m.mel_filters));
     }
 
     // Tokens
-    try appendU32(allocator, &out, @intCast(m.tokenizer.tokens.len));
+    try appendU32(allocator, out, @intCast(m.tokenizer.tokens.len));
     for (m.tokenizer.tokens) |tok| {
-        try appendU32(allocator, &out, @intCast(tok.len));
-        try out.appendSlice(allocator, tok);
+        try appendU32(allocator, out, @intCast(tok.len));
+        try out.writeAll(tok);
     }
 
     // Tensors
-    try writeTensorMatrix(allocator, &out, "encoder.conv1.weight", &m.e_conv1_w, .f16);
-    try writeTensorVec(allocator, &out, "encoder.conv1.bias", m.e_conv1_b);
-    try writeTensorMatrix(allocator, &out, "encoder.conv2.weight", &m.e_conv2_w, .f16);
-    try writeTensorVec(allocator, &out, "encoder.conv2.bias", m.e_conv2_b);
-    try writeTensor2DF32(allocator, &out, "encoder.positional_embedding", h.n_audio_ctx, h.n_audio_state, m.e_pe);
-    try writeTensorVec(allocator, &out, "encoder.ln_post.weight", m.e_ln_post_w);
-    try writeTensorVec(allocator, &out, "encoder.ln_post.bias", m.e_ln_post_b);
+    try writeTensorMatrix(allocator, out, "encoder.conv1.weight", &m.e_conv1_w, .f16);
+    try writeTensorVec(allocator, out, "encoder.conv1.bias", m.e_conv1_b);
+    try writeTensorMatrix(allocator, out, "encoder.conv2.weight", &m.e_conv2_w, .f16);
+    try writeTensorVec(allocator, out, "encoder.conv2.bias", m.e_conv2_b);
+    try writeTensor2DF32(allocator, out, "encoder.positional_embedding", h.n_audio_ctx, h.n_audio_state, m.e_pe);
+    try writeTensorVec(allocator, out, "encoder.ln_post.weight", m.e_ln_post_w);
+    try writeTensorVec(allocator, out, "encoder.ln_post.bias", m.e_ln_post_b);
 
-    try writeTensor2DF32(allocator, &out, "decoder.positional_embedding", h.n_text_ctx, h.n_text_state, m.d_pe);
-    try writeTensorMatrix(allocator, &out, "decoder.token_embedding.weight", &m.d_te, target_q);
-    try writeTensorVec(allocator, &out, "decoder.ln.weight", m.d_ln_w);
-    try writeTensorVec(allocator, &out, "decoder.ln.bias", m.d_ln_b);
+    try writeTensor2DF32(allocator, out, "decoder.positional_embedding", h.n_text_ctx, h.n_text_state, m.d_pe);
+    try writeTensorMatrix(allocator, out, "decoder.token_embedding.weight", &m.d_te, target_q);
+    try writeTensorVec(allocator, out, "decoder.ln.weight", m.d_ln_w);
+    try writeTensorVec(allocator, out, "decoder.ln.bias", m.d_ln_b);
 
     var nbuf: [96]u8 = undefined;
     for (m.e_layers, 0..) |*l, i| {
-        try writeTensorVec(allocator, &out, std.fmt.bufPrint(&nbuf, "encoder.blocks.{d}.attn_ln.weight", .{i}) catch unreachable, l.attn_ln_w);
-        try writeTensorVec(allocator, &out, std.fmt.bufPrint(&nbuf, "encoder.blocks.{d}.attn_ln.bias", .{i}) catch unreachable, l.attn_ln_b);
-        try writeTensorMatrix(allocator, &out, std.fmt.bufPrint(&nbuf, "encoder.blocks.{d}.attn.query.weight", .{i}) catch unreachable, &l.attn_q_w, target_q);
-        try writeTensorVec(allocator, &out, std.fmt.bufPrint(&nbuf, "encoder.blocks.{d}.attn.query.bias", .{i}) catch unreachable, l.attn_q_b);
-        try writeTensorMatrix(allocator, &out, std.fmt.bufPrint(&nbuf, "encoder.blocks.{d}.attn.key.weight", .{i}) catch unreachable, &l.attn_k_w, target_q);
-        try writeTensorMatrix(allocator, &out, std.fmt.bufPrint(&nbuf, "encoder.blocks.{d}.attn.value.weight", .{i}) catch unreachable, &l.attn_v_w, target_q);
-        try writeTensorVec(allocator, &out, std.fmt.bufPrint(&nbuf, "encoder.blocks.{d}.attn.value.bias", .{i}) catch unreachable, l.attn_v_b);
-        try writeTensorMatrix(allocator, &out, std.fmt.bufPrint(&nbuf, "encoder.blocks.{d}.attn.out.weight", .{i}) catch unreachable, &l.attn_out_w, target_q);
-        try writeTensorVec(allocator, &out, std.fmt.bufPrint(&nbuf, "encoder.blocks.{d}.attn.out.bias", .{i}) catch unreachable, l.attn_out_b);
-        try writeTensorVec(allocator, &out, std.fmt.bufPrint(&nbuf, "encoder.blocks.{d}.mlp_ln.weight", .{i}) catch unreachable, l.mlp_ln_w);
-        try writeTensorVec(allocator, &out, std.fmt.bufPrint(&nbuf, "encoder.blocks.{d}.mlp_ln.bias", .{i}) catch unreachable, l.mlp_ln_b);
-        try writeTensorMatrix(allocator, &out, std.fmt.bufPrint(&nbuf, "encoder.blocks.{d}.mlp.0.weight", .{i}) catch unreachable, &l.mlp_0_w, target_q);
-        try writeTensorVec(allocator, &out, std.fmt.bufPrint(&nbuf, "encoder.blocks.{d}.mlp.0.bias", .{i}) catch unreachable, l.mlp_0_b);
-        try writeTensorMatrix(allocator, &out, std.fmt.bufPrint(&nbuf, "encoder.blocks.{d}.mlp.2.weight", .{i}) catch unreachable, &l.mlp_2_w, target_q);
-        try writeTensorVec(allocator, &out, std.fmt.bufPrint(&nbuf, "encoder.blocks.{d}.mlp.2.bias", .{i}) catch unreachable, l.mlp_2_b);
+        try writeTensorVec(allocator, out, std.fmt.bufPrint(&nbuf, "encoder.blocks.{d}.attn_ln.weight", .{i}) catch unreachable, l.attn_ln_w);
+        try writeTensorVec(allocator, out, std.fmt.bufPrint(&nbuf, "encoder.blocks.{d}.attn_ln.bias", .{i}) catch unreachable, l.attn_ln_b);
+        try writeTensorMatrix(allocator, out, std.fmt.bufPrint(&nbuf, "encoder.blocks.{d}.attn.query.weight", .{i}) catch unreachable, &l.attn_q_w, target_q);
+        try writeTensorVec(allocator, out, std.fmt.bufPrint(&nbuf, "encoder.blocks.{d}.attn.query.bias", .{i}) catch unreachable, l.attn_q_b);
+        try writeTensorMatrix(allocator, out, std.fmt.bufPrint(&nbuf, "encoder.blocks.{d}.attn.key.weight", .{i}) catch unreachable, &l.attn_k_w, target_q);
+        try writeTensorMatrix(allocator, out, std.fmt.bufPrint(&nbuf, "encoder.blocks.{d}.attn.value.weight", .{i}) catch unreachable, &l.attn_v_w, target_q);
+        try writeTensorVec(allocator, out, std.fmt.bufPrint(&nbuf, "encoder.blocks.{d}.attn.value.bias", .{i}) catch unreachable, l.attn_v_b);
+        try writeTensorMatrix(allocator, out, std.fmt.bufPrint(&nbuf, "encoder.blocks.{d}.attn.out.weight", .{i}) catch unreachable, &l.attn_out_w, target_q);
+        try writeTensorVec(allocator, out, std.fmt.bufPrint(&nbuf, "encoder.blocks.{d}.attn.out.bias", .{i}) catch unreachable, l.attn_out_b);
+        try writeTensorVec(allocator, out, std.fmt.bufPrint(&nbuf, "encoder.blocks.{d}.mlp_ln.weight", .{i}) catch unreachable, l.mlp_ln_w);
+        try writeTensorVec(allocator, out, std.fmt.bufPrint(&nbuf, "encoder.blocks.{d}.mlp_ln.bias", .{i}) catch unreachable, l.mlp_ln_b);
+        try writeTensorMatrix(allocator, out, std.fmt.bufPrint(&nbuf, "encoder.blocks.{d}.mlp.0.weight", .{i}) catch unreachable, &l.mlp_0_w, target_q);
+        try writeTensorVec(allocator, out, std.fmt.bufPrint(&nbuf, "encoder.blocks.{d}.mlp.0.bias", .{i}) catch unreachable, l.mlp_0_b);
+        try writeTensorMatrix(allocator, out, std.fmt.bufPrint(&nbuf, "encoder.blocks.{d}.mlp.2.weight", .{i}) catch unreachable, &l.mlp_2_w, target_q);
+        try writeTensorVec(allocator, out, std.fmt.bufPrint(&nbuf, "encoder.blocks.{d}.mlp.2.bias", .{i}) catch unreachable, l.mlp_2_b);
     }
 
     for (m.d_layers, 0..) |*l, i| {
-        try writeTensorVec(allocator, &out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.attn_ln.weight", .{i}) catch unreachable, l.attn_ln_w);
-        try writeTensorVec(allocator, &out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.attn_ln.bias", .{i}) catch unreachable, l.attn_ln_b);
-        try writeTensorMatrix(allocator, &out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.attn.query.weight", .{i}) catch unreachable, &l.attn_q_w, target_q);
-        try writeTensorVec(allocator, &out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.attn.query.bias", .{i}) catch unreachable, l.attn_q_b);
-        try writeTensorMatrix(allocator, &out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.attn.key.weight", .{i}) catch unreachable, &l.attn_k_w, target_q);
-        try writeTensorMatrix(allocator, &out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.attn.value.weight", .{i}) catch unreachable, &l.attn_v_w, target_q);
-        try writeTensorVec(allocator, &out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.attn.value.bias", .{i}) catch unreachable, l.attn_v_b);
-        try writeTensorMatrix(allocator, &out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.attn.out.weight", .{i}) catch unreachable, &l.attn_out_w, target_q);
-        try writeTensorVec(allocator, &out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.attn.out.bias", .{i}) catch unreachable, l.attn_out_b);
-        try writeTensorVec(allocator, &out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.cross_attn_ln.weight", .{i}) catch unreachable, l.cross_ln_w);
-        try writeTensorVec(allocator, &out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.cross_attn_ln.bias", .{i}) catch unreachable, l.cross_ln_b);
-        try writeTensorMatrix(allocator, &out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.cross_attn.query.weight", .{i}) catch unreachable, &l.cross_q_w, target_q);
-        try writeTensorVec(allocator, &out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.cross_attn.query.bias", .{i}) catch unreachable, l.cross_q_b);
-        try writeTensorMatrix(allocator, &out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.cross_attn.key.weight", .{i}) catch unreachable, &l.cross_k_w, target_q);
-        try writeTensorMatrix(allocator, &out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.cross_attn.value.weight", .{i}) catch unreachable, &l.cross_v_w, target_q);
-        try writeTensorVec(allocator, &out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.cross_attn.value.bias", .{i}) catch unreachable, l.cross_v_b);
-        try writeTensorMatrix(allocator, &out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.cross_attn.out.weight", .{i}) catch unreachable, &l.cross_out_w, target_q);
-        try writeTensorVec(allocator, &out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.cross_attn.out.bias", .{i}) catch unreachable, l.cross_out_b);
-        try writeTensorVec(allocator, &out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.mlp_ln.weight", .{i}) catch unreachable, l.mlp_ln_w);
-        try writeTensorVec(allocator, &out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.mlp_ln.bias", .{i}) catch unreachable, l.mlp_ln_b);
-        try writeTensorMatrix(allocator, &out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.mlp.0.weight", .{i}) catch unreachable, &l.mlp_0_w, target_q);
-        try writeTensorVec(allocator, &out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.mlp.0.bias", .{i}) catch unreachable, l.mlp_0_b);
-        try writeTensorMatrix(allocator, &out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.mlp.2.weight", .{i}) catch unreachable, &l.mlp_2_w, target_q);
-        try writeTensorVec(allocator, &out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.mlp.2.bias", .{i}) catch unreachable, l.mlp_2_b);
+        try writeTensorVec(allocator, out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.attn_ln.weight", .{i}) catch unreachable, l.attn_ln_w);
+        try writeTensorVec(allocator, out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.attn_ln.bias", .{i}) catch unreachable, l.attn_ln_b);
+        try writeTensorMatrix(allocator, out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.attn.query.weight", .{i}) catch unreachable, &l.attn_q_w, target_q);
+        try writeTensorVec(allocator, out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.attn.query.bias", .{i}) catch unreachable, l.attn_q_b);
+        try writeTensorMatrix(allocator, out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.attn.key.weight", .{i}) catch unreachable, &l.attn_k_w, target_q);
+        try writeTensorMatrix(allocator, out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.attn.value.weight", .{i}) catch unreachable, &l.attn_v_w, target_q);
+        try writeTensorVec(allocator, out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.attn.value.bias", .{i}) catch unreachable, l.attn_v_b);
+        try writeTensorMatrix(allocator, out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.attn.out.weight", .{i}) catch unreachable, &l.attn_out_w, target_q);
+        try writeTensorVec(allocator, out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.attn.out.bias", .{i}) catch unreachable, l.attn_out_b);
+        try writeTensorVec(allocator, out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.cross_attn_ln.weight", .{i}) catch unreachable, l.cross_ln_w);
+        try writeTensorVec(allocator, out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.cross_attn_ln.bias", .{i}) catch unreachable, l.cross_ln_b);
+        try writeTensorMatrix(allocator, out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.cross_attn.query.weight", .{i}) catch unreachable, &l.cross_q_w, target_q);
+        try writeTensorVec(allocator, out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.cross_attn.query.bias", .{i}) catch unreachable, l.cross_q_b);
+        try writeTensorMatrix(allocator, out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.cross_attn.key.weight", .{i}) catch unreachable, &l.cross_k_w, target_q);
+        try writeTensorMatrix(allocator, out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.cross_attn.value.weight", .{i}) catch unreachable, &l.cross_v_w, target_q);
+        try writeTensorVec(allocator, out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.cross_attn.value.bias", .{i}) catch unreachable, l.cross_v_b);
+        try writeTensorMatrix(allocator, out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.cross_attn.out.weight", .{i}) catch unreachable, &l.cross_out_w, target_q);
+        try writeTensorVec(allocator, out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.cross_attn.out.bias", .{i}) catch unreachable, l.cross_out_b);
+        try writeTensorVec(allocator, out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.mlp_ln.weight", .{i}) catch unreachable, l.mlp_ln_w);
+        try writeTensorVec(allocator, out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.mlp_ln.bias", .{i}) catch unreachable, l.mlp_ln_b);
+        try writeTensorMatrix(allocator, out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.mlp.0.weight", .{i}) catch unreachable, &l.mlp_0_w, target_q);
+        try writeTensorVec(allocator, out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.mlp.0.bias", .{i}) catch unreachable, l.mlp_0_b);
+        try writeTensorMatrix(allocator, out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.mlp.2.weight", .{i}) catch unreachable, &l.mlp_2_w, target_q);
+        try writeTensorVec(allocator, out, std.fmt.bufPrint(&nbuf, "decoder.blocks.{d}.mlp.2.bias", .{i}) catch unreachable, l.mlp_2_b);
     }
-
-    return out.toOwnedSlice(allocator);
 }
 
 test "GGML saveToBytes + loadFromBytes round-trip with Q8_0 quantization" {

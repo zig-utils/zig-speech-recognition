@@ -327,21 +327,25 @@ pub fn saveModelToFile(allocator: std.mem.Allocator, io: std.Io, path: []const u
         if (dir.len > 0) try std.Io.Dir.cwd().createDirPath(io, dir);
     }
     const is_gguf = path.len >= 5 and std.ascii.eqlIgnoreCase(path[path.len - 5 ..], ".gguf");
-    const blob = if (is_gguf)
-        try gguf.saveToBytes(allocator, model, target_q)
-    else
-        try ggml.saveToBytes(allocator, model, target_q);
-    defer allocator.free(blob);
-    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = blob });
+    try saveAtomic(allocator, io, path, model, target_q, is_gguf);
 }
 
 pub fn saveGgmlToFile(allocator: std.mem.Allocator, io: std.Io, path: []const u8, model: *const WhisperModel, target_q: quant.QuantType) !void {
     if (std.fs.path.dirname(path)) |dir| {
         if (dir.len > 0) try std.Io.Dir.cwd().createDirPath(io, dir);
     }
-    const blob = try ggml.saveToBytes(allocator, model, target_q);
-    defer allocator.free(blob);
-    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = blob });
+    try saveAtomic(allocator, io, path, model, target_q, false);
+}
+
+fn saveAtomic(a: std.mem.Allocator, io: std.Io, path: []const u8, m: *const WhisperModel, q: quant.QuantType, is_gguf: bool) !void {
+    var tmp = try std.Io.Dir.cwd().createFileAtomic(io, path, .{ .replace = true });
+    defer tmp.deinit(io);
+    var buf: [64 * 1024]u8 = undefined;
+    var w = tmp.file.writer(io, &buf);
+    if (is_gguf) try gguf.saveToWriter(a, m, q, &w.interface) else try ggml.saveToWriter(a, m, q, &w.interface);
+    try w.interface.flush();
+    try tmp.file.sync(io);
+    try tmp.replace(io);
 }
 
 pub fn resolveModelUrl(allocator: std.mem.Allocator, spec: []const u8) !struct { url: []u8, filename: []u8 } {

@@ -4,7 +4,6 @@
 const std = @import("std");
 const quant = @import("../tensor/quant.zig");
 const tensor_mod = @import("../tensor/Tensor.zig");
-const thread_pool = @import("../tensor/thread_pool.zig");
 const wm_mod = @import("WhisperModel.zig");
 const tok_mod = @import("tokenizer.zig");
 const ggml = @import("ggml.zig");
@@ -352,6 +351,13 @@ fn collectTensor(
 /// Serialize a `WhisperModel` into a 32-byte-aligned GGUF v3 (`.gguf`) container with optional
 /// parallel SIMD quantization (`f32`, `f16`, `q8_0`, `q5_1`, `q5_0`, `q4_1`, `q4_0`).
 pub fn saveToBytes(allocator: std.mem.Allocator, m: *const wm_mod.WhisperModel, target_q: quant.QuantType) ![]u8 {
+    var buf = std.Io.Writer.Allocating.init(allocator);
+    defer buf.deinit();
+    try saveToWriter(allocator, m, target_q, &buf.writer);
+    return buf.toOwnedSlice();
+}
+
+pub fn saveToWriter(allocator: std.mem.Allocator, m: *const wm_mod.WhisperModel, target_q: quant.QuantType, writer: *std.Io.Writer) !void {
     var tensors: std.ArrayList(GgufWriteTensor) = .empty;
     defer {
         for (tensors.items) |t| allocator.free(t.name);
@@ -421,9 +427,7 @@ pub fn saveToBytes(allocator: std.mem.Allocator, m: *const wm_mod.WhisperModel, 
     }
 
     var out: std.ArrayList(u8) = .empty;
-    errdefer out.deinit(allocator);
-    out.ensureTotalCapacity(allocator, @as(usize, @intCast(cur_off)) + 2 * 1024 * 1024) catch {};
-
+    defer out.deinit(allocator);
     // GGUF v3 header
     try out.appendSlice(allocator, &GGUF_MAGIC);
     try appendU32(allocator, &out, 3); // version 3
@@ -462,69 +466,16 @@ pub fn saveToBytes(allocator: std.mem.Allocator, m: *const wm_mod.WhisperModel, 
 
     // Align to 32-byte data section boundary
     try padAlign(allocator, &out, 32);
-    const data_base = out.items.len;
-
-    // Write 32-byte aligned payloads (parallel SIMD quantization for 2D matrices!)
-    const total_data: usize = @intCast(cur_off);
-    const data_slice = try out.addManyAsSlice(allocator, total_data);
-    @memset(data_slice, 0);
-
+    try writer.writeAll(out.items);
+    const zeros: [32]u8 = @splat(0);
     for (tensors.items) |t| {
-        const dst = out.items[data_base + @as(usize, @intCast(t.offset)) ..][0..t.byte_len];
         if (t.vec_src) |v| {
-            @memcpy(dst, std.mem.sliceAsBytes(v));
+            try writer.writeAll(std.mem.sliceAsBytes(v));
         } else if (t.mat_src) |w| {
-            if (t.qtype == w.qtype) {
-                @memcpy(dst, w.bytes);
-            } else {
-                const rb = t.qtype.rowBytes(w.cols);
-                if (w.cols <= 8192 and w.rows >= 64) {
-                    const QCtx = struct { w: *const tensor_mod.WeightMatrix, use_q: quant.QuantType, rb: usize, dst: []u8 };
-                    var qctx = QCtx{ .w = w, .use_q = t.qtype, .rb = rb, .dst = dst };
-                    thread_pool.parallelFor(w.rows, 32, @min(thread_pool.MaxWorkers, 4), @ptrCast(&qctx), struct {
-                        fn run(raw: *anyopaque, r: usize) void {
-                            const c: *const QCtx = @ptrCast(@alignCast(raw));
-                            var row_buf: [8192]f32 = undefined;
-                            const row_f32 = row_buf[0..c.w.cols];
-                            const row_dst = c.dst[r * c.rb .. (r + 1) * c.rb];
-                            quant.dequantizeRow(c.w.qtype, c.w.rowSlice(r), row_f32);
-                            switch (c.use_q) {
-                                .f32 => @memcpy(row_dst, std.mem.sliceAsBytes(row_f32)),
-                                .f16 => quant.quantizeRowF16(row_f32, row_dst),
-                                .bf16 => quant.quantizeRowBF16(row_f32, row_dst),
-                                .q8_0 => quant.quantizeRowQ8_0(row_f32, row_dst),
-                                .q5_1 => quant.quantizeRowQ5_1(row_f32, row_dst),
-                                .q5_0 => quant.quantizeRowQ5_0(row_f32, row_dst),
-                                .q4_1 => quant.quantizeRowQ4_1(row_f32, row_dst),
-                                .q4_0 => quant.quantizeRowQ4_0(row_f32, row_dst),
-                                else => unreachable,
-                            }
-                        }
-                    }.run);
-                } else {
-                    const row_f32 = try allocator.alloc(f32, w.cols);
-                    defer allocator.free(row_f32);
-                    for (0..w.rows) |r| {
-                        const row_dst = dst[r * rb .. (r + 1) * rb];
-                        quant.dequantizeRow(w.qtype, w.rowSlice(r), row_f32);
-                        switch (t.qtype) {
-                            .f32 => @memcpy(row_dst, std.mem.sliceAsBytes(row_f32)),
-                            .f16 => quant.quantizeRowF16(row_f32, row_dst),
-                            .bf16 => quant.quantizeRowBF16(row_f32, row_dst),
-                            .q8_0 => quant.quantizeRowQ8_0(row_f32, row_dst),
-                            .q5_1 => quant.quantizeRowQ5_1(row_f32, row_dst),
-                            .q5_0 => quant.quantizeRowQ5_0(row_f32, row_dst),
-                            .q4_1 => quant.quantizeRowQ4_1(row_f32, row_dst),
-                            .q4_0 => quant.quantizeRowQ4_0(row_f32, row_dst),
-                            else => unreachable,
-                        }
-                    }
-                }
-            }
+            try ggml.writeMatrix(allocator, writer, w, t.qtype);
         }
+        try writer.writeAll(zeros[0 .. (32 - t.byte_len % 32) % 32]);
     }
-
-    return out.toOwnedSlice(allocator);
 }
 
 test "GGUF header magic detection, corrupt rejection, and GGUF v3 Q5_1 round-trip" {
