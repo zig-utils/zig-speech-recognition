@@ -56,7 +56,7 @@ pub const MonoSink = struct {
 /// Input is borrowed throughout the call. No source-rate or target-rate
 /// recording is owned by the streaming path.
 pub const Source = union(enum) {
-    file: struct { io: std.Io, path: []const u8 },
+    file: struct { io: std.Io, path: []const u8, temp_dir: ?[]const u8 = null },
     pipe: FileSource,
     bytes: []const u8,
     f32_pcm: struct { samples: []const f32, rate: u32, channels: u8 },
@@ -67,7 +67,7 @@ pub const Source = union(enum) {
         switch (self) {
             .bytes => |data| _ = try decodeContainer(a, data, .{}, target),
             .pipe => |f| _ = try f.decodePipe(a, .{}, target),
-            .file => |f| _ = try decodeFile(a, f.io, f.path, .{}, target),
+            .file => |f| _ = try decodeFile(a, f.io, f.path, .{}, target, f.temp_dir),
             .mono => |samples| {
                 var rest = samples;
                 while (rest.len > 0) {
@@ -140,6 +140,7 @@ pub const Source = union(enum) {
 pub const FileSource = struct {
     file: std.Io.File,
     io: std.Io,
+    temp_dir: ?[]const u8 = null,
 
     fn decodePipe(self: FileSource, a: std.mem.Allocator, opts: PreprocessOptions, target: ?MonoSink) !MonoAudio16k {
         const regular = if (self.file.stat(self.io)) |st| st.kind == .file else |_| false;
@@ -149,14 +150,14 @@ pub const FileSource = struct {
     fn decodeInput(self: FileSource, a: std.mem.Allocator, opts: PreprocessOptions, target: ?MonoSink, regular: bool) !MonoAudio16k {
         var buffer: [32768]u8 = undefined;
         var reader = if (regular) self.file.reader(self.io, &buffer) else self.file.readerStreaming(self.io, &buffer);
-        return decodeReader(a, &reader, regular, opts, target) catch |err| switch (err) {
+        return self.decodeReader(a, &reader, regular, opts, target) catch |err| switch (err) {
             error.ReadFailed => return reader.err orelse error.ReadFailed,
             error.EndOfStream => return error.InvalidAudio,
             else => return err,
         };
     }
 
-    fn decodeReader(a: std.mem.Allocator, reader: *std.Io.File.Reader, regular: bool, opts: PreprocessOptions, target: ?MonoSink) !MonoAudio16k {
+    fn decodeReader(self: FileSource, a: std.mem.Allocator, reader: *std.Io.File.Reader, regular: bool, opts: PreprocessOptions, target: ?MonoSink) !MonoAudio16k {
         const input = &reader.interface;
         const kind = audio.AudioFormat.fromMagicBytes(try input.peek(12));
         if (kind == .aiff) {
@@ -171,14 +172,22 @@ pub const FileSource = struct {
             var dst = Sink{ .allocator = a, .target = target };
             defer dst.deinit();
             const sink = audio.PcmSink{ .context = &dst, .writeFn = Sink.writeCompressed };
-            const result = if (regular and (kind == .m4a or kind == .alac))
-                audio.codecs.aac.decodeM4aFile(a, reader, sink)
-            else
-                audio.decodeCompressedReader(a, input, sink);
+            const result = switch (kind) {
+                .m4a, .alac => if (regular)
+                    audio.codecs.aac.decodeM4aFile(a, reader, sink)
+                else
+                    audio.codecs.aac.decodeM4aPipe(a, input, .{
+                        .io = self.io,
+                        .temp_dir = self.temp_dir,
+                        .cancelled = if (target) |consumer| consumer.cancelled else null,
+                    }, sink),
+                else => audio.decodeCompressedReader(a, input, sink),
+            };
             _ = result catch |err| {
                 if (dst.consumer_error) |consumer| return consumer;
                 return switch (err) {
-                    error.SeekRequired, error.PacketTooLarge, error.IndexTooLarge, error.OutOfMemory, error.ReadFailed => err,
+                    error.SeekRequired, error.PacketTooLarge, error.IndexTooLarge, error.OutOfMemory, error.ReadFailed, error.Cancelled, error.Canceled, error.NoSpaceLeft, error.DiskQuota, error.InputOutput => err,
+                    error.TemporaryFileUnavailable, error.AccessDenied, error.PermissionDenied, error.ReadOnlyFileSystem, error.FileNotFound, error.NotDir, error.PathAlreadyExists, error.EnvironmentVariableMissing => error.TemporaryFileUnavailable,
                     else => error.InvalidAudio,
                 };
             };
@@ -578,15 +587,15 @@ pub fn loadMono16kFromFile(
     path: []const u8,
     opts: PreprocessOptions,
 ) !MonoAudio16k {
-    return decodeFile(allocator, io, path, opts, null);
+    return decodeFile(allocator, io, path, opts, null, null);
 }
 
-fn decodeFile(allocator: std.mem.Allocator, io: std.Io, path: []const u8, opts: PreprocessOptions, target: ?MonoSink) !MonoAudio16k {
+fn decodeFile(allocator: std.mem.Allocator, io: std.Io, path: []const u8, opts: PreprocessOptions, target: ?MonoSink, temp_dir: ?[]const u8) !MonoAudio16k {
     const file = try std.Io.Dir.cwd().openFile(io, path, .{});
     defer file.close(io);
     const stat = try file.stat(io);
     if (target == null and stat.size > max_audio_bytes) return error.StreamTooLong;
-    return (FileSource{ .file = file, .io = io }).decodeInput(allocator, opts, target, stat.kind == .file);
+    return (FileSource{ .file = file, .io = io, .temp_dir = temp_dir }).decodeInput(allocator, opts, target, stat.kind == .file);
 }
 
 /// Convert raw little-endian 16-bit signed PCM (`s16le`) at `sample_rate` / `channels` to 16 kHz mono f32.

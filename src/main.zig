@@ -1,4 +1,4 @@
-//! `asr` CLI powered by Pantry `zig-cli`, `zig-http`, `zig-mime`, `zig-audio`, and `zig-regex`:
+//! `asr` CLI powered by `zig-cli`, `zig-http`, `zig-mime`, `zig-audio`, and `zig-regex`:
 //! - `asr transcribe <audio> -m <model> [...]`
 //! - `asr translate  <audio> -m <model> [...]`
 //! - `asr detect     <audio> -m <model>`
@@ -48,13 +48,17 @@ fn parseHotwordList(a: std.mem.Allocator, values: []const []const u8) ![][]const
 }
 
 fn audioInput(app: *const AppContext, path: []const u8) speech.audio.ingest.Source {
-    if (std.mem.eql(u8, path, "-")) return .{ .pipe = .{ .file = std.Io.File.stdin(), .io = app.io } };
-    return .{ .file = .{ .io = app.io, .path = path } };
+    const env = app.environ_map;
+    const temp_dir = env.get("TMPDIR") orelse if (@import("builtin").os.tag == .windows) env.get("TEMP") orelse env.get("TMP") else null;
+    if (std.mem.eql(u8, path, "-")) return .{ .pipe = .{ .file = std.Io.File.stdin(), .io = app.io, .temp_dir = temp_dir } };
+    return .{ .file = .{ .io = app.io, .path = path, .temp_dir = temp_dir } };
 }
 
 fn audioDiagnostic(ctx: *cli.BaseCommand.ParseContext, err: anyerror) anyerror {
     switch (err) {
-        error.SeekRequired => ctx.setDiagnostic("The container requires a backward seek. A pipe needs its audio index and configuration before the media."),
+        error.SeekRequired => ctx.setDiagnostic("The container requires a backward seek outside the buffered MP4 media."),
+        error.TemporaryFileUnavailable => ctx.setDiagnostic("Cannot open private temporary storage for MP4 media preceding the index."),
+        error.NoSpaceLeft, error.DiskQuota => ctx.setDiagnostic("Insufficient disk space for temporary MP4 media."),
         error.IndexTooLarge => ctx.setDiagnostic("An MP4 movie or fragment index exceeds 16 MiB."),
         error.PacketTooLarge => ctx.setDiagnostic("An encoded packet exceeds the container's per-packet limit."),
         else => {},
