@@ -61,6 +61,7 @@ fn melToHzSlaney(mel: f64) f64 {
 /// Compute Slaney-normalized Whisper Mel filterbank `[n_mels, 201]` when model omits embedded filters.
 pub fn computeSlaneyMelFilters(allocator: std.mem.Allocator, n_mels: usize) ![]f32 {
     const filters = try allocator.alloc(f32, n_mels * N_FREQ_BINS);
+    errdefer allocator.free(filters);
     @memset(filters, 0.0);
 
     const mel_min = hzToMelSlaney(0.0);
@@ -130,14 +131,7 @@ pub fn computeLogMelEx(
         break :blk owned_filters.?;
     };
 
-    const raw_frames = if (samples.len == 0) 0 else samples.len / HOP_LENGTH;
-    const n_frames: usize = if (min_frames > 0)
-        @max(min_frames, (raw_frames + 1) & ~@as(usize, 1))
-    else
-        @max(2, (raw_frames + 1) & ~@as(usize, 1)); // even frame count for stride-2 Conv2
-
     // Precompute exact sparse non-zero bin range per Mel filter (stack-allocated for <= 256 mels!)
-    const FilterRange = struct { start: u16, end: u16 };
     var stack_ranges: [256]FilterRange = undefined;
     var heap_ranges: ?[]FilterRange = null;
     defer if (heap_ranges) |hr| allocator.free(hr);
@@ -148,6 +142,14 @@ pub fn computeLogMelEx(
         heap_ranges = hr;
         break :blk hr;
     };
+    prepareRanges(filters, filter_ranges);
+    return computePrepared(allocator, samples, filters, filter_ranges, min_frames, n_threads);
+}
+
+pub const FilterRange = struct { start: u16, end: u16 };
+
+pub fn prepareRanges(filters: []const f32, filter_ranges: []FilterRange) void {
+    const n_mels = filter_ranges.len;
     for (0..n_mels) |m| {
         const frow = filters[m * N_FREQ_BINS .. (m + 1) * N_FREQ_BINS];
         var s: u16 = N_FREQ_BINS;
@@ -160,6 +162,15 @@ pub fn computeLogMelEx(
         }
         filter_ranges[m] = if (s < e) .{ .start = s, .end = e } else .{ .start = 0, .end = 0 };
     }
+}
+
+pub fn computePrepared(allocator: std.mem.Allocator, samples: []const f32, filters: []const f32, filter_ranges: []const FilterRange, min_frames: usize, n_threads: usize) !MelSpectrogram {
+    const n_mels = filter_ranges.len;
+    const raw_frames = if (samples.len == 0) 0 else samples.len / HOP_LENGTH;
+    const n_frames: usize = if (min_frames > 0)
+        @max(min_frames, (raw_frames + 1) & ~@as(usize, 1))
+    else
+        @max(2, (raw_frames + 1) & ~@as(usize, 1)); // even frame count for stride-2 Conv2
 
     const fft400 = comptime blk: {
         @setEvalBranchQuota(100_000);
@@ -314,4 +325,21 @@ test "computeLogMel produces exact 80-bin and 128-bin Whisper shapes and normali
     defer mel128.deinit(a);
     try std.testing.expectEqual(@as(usize, 128), mel128.n_mels);
     try std.testing.expectEqual(@as(usize, 3000), mel128.n_frames);
+}
+
+test "prepared filters match generated 80 and 128 bin features" {
+    const a = std.testing.allocator;
+    var pcm: [1600]f32 = undefined;
+    for (&pcm, 0..) |*v, i| v.* = @sin(@as(f32, @floatFromInt(i)));
+    for ([_]usize{ 80, 128 }) |n| {
+        const filters = try computeSlaneyMelFilters(a, n);
+        defer a.free(filters);
+        var ranges: [128]FilterRange = undefined;
+        prepareRanges(filters, ranges[0..n]);
+        const expected = try computeLogMelEx(a, &pcm, n, null, 0, 1);
+        defer expected.deinit(a);
+        const actual = try computePrepared(a, &pcm, filters, ranges[0..n], 0, 1);
+        defer actual.deinit(a);
+        try std.testing.expectEqualSlices(f32, expected.data, actual.data);
+    }
 }

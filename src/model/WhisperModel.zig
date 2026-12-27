@@ -2,6 +2,7 @@
 //! & `distil-whisper`, 80 or 128 Mel bins, F32/F16/BF16/Q8_0/Q5_*/Q4_*/Q2_K..Q6_K) plus
 //! official OpenAI Whisper cross-attention alignment-head presets for exact DTW word timestamps.
 const std = @import("std");
+const mel_mod = @import("../audio/mel.zig");
 const tensor_mod = @import("../tensor/Tensor.zig");
 const tokenizer_mod = @import("tokenizer.zig");
 
@@ -158,6 +159,7 @@ pub const WhisperModel = struct {
     backing: BackingMemory = .none,
     /// Embedded Mel filterbank `[n_mels, 201]` (optional; computed natively if empty).
     mel_filters: []f32 = &.{},
+    mel_ranges: []mel_mod.FilterRange = &.{},
     tokenizer: Tokenizer,
 
     // Encoder stem & layers
@@ -192,7 +194,18 @@ pub const WhisperModel = struct {
         const dec = try a.alloc(DecoderLayer, h.n_text_layer);
         errdefer a.free(dec);
         @memset(dec, .{});
-        return .{ .hparams = h, .tokenizer = tok, .mel_filters = filters, .e_layers = enc, .d_layers = dec, .alignment_heads = try defaultAlignmentHeads(a, h) };
+        if (h.n_mels > 256 or (filters.len != 0 and filters.len != h.n_mels * mel_mod.N_FREQ_BINS)) return error.InvalidMelFilters;
+        const ranges = try a.alloc(mel_mod.FilterRange, h.n_mels);
+        errdefer a.free(ranges);
+        const coeffs = if (filters.len > 0) filters else try mel_mod.computeSlaneyMelFilters(a, h.n_mels);
+        errdefer if (filters.len == 0) a.free(coeffs);
+        mel_mod.prepareRanges(coeffs, ranges);
+        return .{ .hparams = h, .tokenizer = tok, .mel_filters = coeffs, .mel_ranges = ranges, .e_layers = enc, .d_layers = dec, .alignment_heads = try defaultAlignmentHeads(a, h) };
+    }
+
+    pub fn logMel(self: *const WhisperModel, a: std.mem.Allocator, samples: []const f32, frames: usize, threads: usize) !mel_mod.MelSpectrogram {
+        if (self.mel_ranges.len == 0) return mel_mod.computeLogMelEx(a, samples, self.hparams.n_mels, self.mel_filters, frames, threads);
+        return mel_mod.computePrepared(a, samples, self.mel_filters, self.mel_ranges, frames, threads);
     }
 
     fn checkMatrix(w: WeightMatrix, rows: usize, cols: usize) !void {
@@ -228,6 +241,7 @@ pub const WhisperModel = struct {
     }
 
     pub fn deinit(self: *WhisperModel, a: std.mem.Allocator) void {
+        a.free(self.mel_ranges);
         if (self.mel_filters.len > 0) a.free(self.mel_filters);
         self.tokenizer.deinit(a);
         self.e_conv1_w.deinit(a);
@@ -371,7 +385,14 @@ pub fn initSynthetic(allocator: std.mem.Allocator, h: HParams) !WhisperModel {
     const e_ff = ds * 4;
     const d_ff = dt * 4;
 
+    const coeffs = try mel_mod.computeSlaneyMelFilters(allocator, h.n_mels);
+    errdefer allocator.free(coeffs);
+    const ranges = try allocator.alloc(mel_mod.FilterRange, h.n_mels);
+    errdefer allocator.free(ranges);
+    mel_mod.prepareRanges(coeffs, ranges);
     var m = WhisperModel{
+        .mel_filters = coeffs,
+        .mel_ranges = ranges,
         .hparams = h,
         .tokenizer = tok,
         .e_conv1_w = try WeightMatrix.initEmpty(allocator, ds, h.n_mels * 3, .f32),

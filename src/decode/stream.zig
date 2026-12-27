@@ -264,7 +264,7 @@ pub const StreamSession = struct {
         const h = self.model.hparams;
         // Dynamic audio_ctx: compute Mel + encode ONLY active speech length + 1.5s margin!
         const active_enc_frames = @min(@as(usize, h.n_audio_ctx), @max(@as(usize, 100), (self.pcm_buf.items.len / 320) + 75));
-        const mel = try mel_mod.computeLogMelEx(self.allocator, self.pcm_buf.items, h.n_mels, self.model.mel_filters, active_enc_frames * 2, self.opts.decode.n_threads);
+        const mel = try self.model.logMel(self.allocator, self.pcm_buf.items, active_enc_frames * 2, self.opts.decode.n_threads);
         defer mel.deinit(self.allocator);
 
         const enc = try engine.encodeMelWithWorkspace(self.allocator, &self.enc_ws, self.model, mel.data, mel.n_frames, active_enc_frames, self.opts.decode.n_threads);

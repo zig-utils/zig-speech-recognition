@@ -197,7 +197,7 @@ pub fn transcribePcm16k(
 
         // Compute exact 400-pt Log-Mel spectrogram ONLY for needed `enc_ctx * 2` frames (skips wasted 30s FFTs!)
         const tm0 = monotonicNs();
-        const mel = try mel_mod.computeLogMelEx(allocator, chunk_pcm, h.n_mels, model.mel_filters, enc_ctx * 2, opts.n_threads);
+        const mel = try model.logMel(allocator, chunk_pcm, enc_ctx * 2, opts.n_threads);
         t_mel_ns += monotonicNs() -| tm0;
         defer mel.deinit(allocator);
 
@@ -219,7 +219,7 @@ pub fn transcribePcm16k(
         // Optional draft model cross-KV for speculative decoding (reused across all VAD chunks!)
         if (draft) |dm| {
             const dh = dm.hparams;
-            const d_mel = if (dh.n_mels == h.n_mels) mel else try mel_mod.computeLogMelEx(allocator, chunk_pcm, dh.n_mels, dm.mel_filters, enc_ctx * 2, opts.n_threads);
+            const d_mel = if (dh.n_mels == h.n_mels) mel else try dm.logMel(allocator, chunk_pcm, enc_ctx * 2, opts.n_threads);
             defer if (dh.n_mels != h.n_mels) d_mel.deinit(allocator);
             const d_enc = try engine.encodeMelWithWorkspace(allocator, &shared_draft_enc_ws, dm, d_mel.data, d_mel.n_frames, enc_ctx, opts.n_threads);
             defer d_enc.deinit(allocator);

@@ -406,7 +406,7 @@ pub fn trainLora(
                 const mono = try ingest.loadMono16kFromFile(allocator, source.io, source.path, .{});
                 defer mono.deinit(allocator);
                 if (mono.samples.len == 0 or mono.samples.len > samp.n_mel_frames * mel_mod.HOP_LENGTH) return error.InvalidAudioLength;
-                const mel = try mel_mod.computeLogMelEx(allocator, mono.samples, h.n_mels, model.mel_filters, samp.n_mel_frames, opts.n_threads);
+                const mel = try model.logMel(allocator, mono.samples, samp.n_mel_frames, opts.n_threads);
                 break :blk mel.data;
             } else blk: {
                 const dest = mel_copy_buf[0..samp.mel.len];
