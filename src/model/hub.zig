@@ -1,5 +1,5 @@
 //! Unified model loader (auto-detecting GGML `.bin`, GGUF `.gguf`, and HuggingFace `.safetensors`),
-//! inspector, converter/quantizer, and HTTPS HuggingFace model hub downloader with SHA-256 verification.
+//! inspector, converter/quantizer, and HTTPS HuggingFace model hub downloader with SHA-256 reporting.
 const std = @import("std");
 const wm_mod = @import("WhisperModel.zig");
 const ggml = @import("ggml.zig");
@@ -593,4 +593,23 @@ test "resolveModelUrl resolves built-in Whisper presets" {
     defer a.free(r.filename);
     try std.testing.expectEqualStrings("ggml-large-v3-turbo-q8_0.bin", r.filename);
     try std.testing.expect(std.mem.startsWith(u8, r.url, "https://huggingface.co/ggerganov/whisper.cpp/"));
+}
+
+test "structured model loads account for allocations on success and truncation" {
+    const a = std.testing.allocator;
+    var fixture = try wm_mod.initSynthetic(a, .{ .n_vocab = 64, .n_text_ctx = 16, .n_audio_ctx = 8, .n_mels = 80, .n_audio_state = 16, .n_text_state = 16, .n_text_head = 2, .n_audio_head = 2, .n_audio_layer = 1, .n_text_layer = 1 });
+    defer fixture.deinit(a);
+    inline for (.{ ggml, gguf }) |format| {
+        const data = try format.saveToBytes(a, &fixture, .f16);
+        defer a.free(data);
+        for ([_]usize{ data.len, data.len / 2, data.len - 256, 64 }) |n| {
+            if (loadFromBytes(a, data[0..n], "")) |value| {
+                var model = value;
+                defer model.deinit(a);
+                try std.testing.expectEqual(data.len, n);
+            } else |err| {
+                if (n == data.len) return err;
+            }
+        }
+    }
 }
