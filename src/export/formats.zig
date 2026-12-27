@@ -344,7 +344,7 @@ pub fn renderVerboseJson(allocator: std.mem.Allocator, t: Transcript) ![]u8 {
     try appendJsonStr(allocator, &out, if (t.task.len > 0) t.task else "transcribe");
     try out.appendSlice(allocator, ",\"language\":");
     try appendJsonStr(allocator, &out, t.language);
-    try out.print(allocator, ",\"language_probability\":{d:.4},\"duration\":{d:.3},\"processing_ms\":{d},\"rtf\":{d:.4},\"timings\":{{\"vad_ms\":{d:.2},\"mel_ms\":{d:.2},\"encode_ms\":{d:.2},\"cross_kv_ms\":{d:.2},\"decode_ms\":{d:.2},\"align_ms\":{d:.2},\"diarize_ms\":{d:.2}}},\"text\":", .{
+    try out.print(allocator, ",\"language_probability\":{d:.4},\"duration\":{d:.3},\"processing_ms\":{d},\"rtf\":{d:.4},\"timings\":{{\"vad_ms\":{d:.2},\"mel_ms\":{d:.2},\"encode_ms\":{d:.2},\"cross_kv_ms\":{d:.2},\"decode_ms\":{d:.2},\"align_ms\":{d:.2},\"diarize_ms\":{d:.2},\"draft_ms\":{d:.2},\"retry_ms\":{d:.2},\"other_ms\":{d:.2}}},\"text\":", .{
         t.language_prob,
         @as(f64, @floatFromInt(t.duration_ms)) / 1000.0,
         t.processing_ms,
@@ -356,6 +356,9 @@ pub fn renderVerboseJson(allocator: std.mem.Allocator, t: Transcript) ![]u8 {
         t.timings.decode_ms,
         t.timings.align_ms,
         t.timings.diarize_ms,
+        t.timings.draft_ms,
+        t.timings.retry_ms,
+        t.timings.other_ms,
     });
     try appendJsonStr(allocator, &out, t.text);
 

@@ -438,7 +438,7 @@ fn runTranscribeOrTranslate(ctx: *cli.BaseCommand.ParseContext, task: speech.dec
 
         if (ctx.hasOption("stats")) {
             try app.stderr.print(
-                "[asr] {s} lang={s} ({d:.1}%) dur={d}ms proc={d}ms rtf={d:.3} (mel={d:.1}ms enc={d:.1}ms ckv={d:.1}ms dec={d:.1}ms) segments={d}\n",
+                "[asr] {s} lang={s} ({d:.1}%) dur={d}ms proc={d}ms rtf={d:.3} (mel={d:.1}ms enc={d:.1}ms ckv={d:.1}ms dec={d:.1}ms draft={d:.1}ms retry={d:.1}ms other={d:.1}ms) segments={d}\n",
                 .{
                     audio_path,
                     transcript.language,
@@ -450,6 +450,9 @@ fn runTranscribeOrTranslate(ctx: *cli.BaseCommand.ParseContext, task: speech.dec
                     transcript.timings.encode_ms,
                     transcript.timings.cross_kv_ms,
                     transcript.timings.decode_ms,
+                    transcript.timings.draft_ms,
+                    transcript.timings.retry_ms,
+                    transcript.timings.other_ms,
                     transcript.segments.len,
                 },
             );
@@ -1338,7 +1341,7 @@ fn actionBench(ctx: *cli.BaseCommand.ParseContext) !void {
 
     if (ctx.wantsJson()) {
         try app.stdout.print(
-            "{{\"model\":\"{s}\",\"cpu\":\"{s}\",\"threads\":{d},\"load_ms\":{d:.2},\"duration_ms\":{d},\"best_ms\":{d},\"mean_ms\":{d:.2},\"rtf\":{d:.4},\"realtime_x\":{d:.1},\"timings\":{{\"mel_ms\":{d:.2},\"encode_ms\":{d:.2},\"cross_kv_ms\":{d:.2},\"decode_ms\":{d:.2},\"align_ms\":{d:.2}}}}}\n",
+            "{{\"model\":\"{s}\",\"cpu\":\"{s}\",\"threads\":{d},\"load_ms\":{d:.2},\"duration_ms\":{d},\"best_ms\":{d},\"mean_ms\":{d:.2},\"rtf\":{d:.4},\"realtime_x\":{d:.1},\"timings\":{{\"mel_ms\":{d:.2},\"encode_ms\":{d:.2},\"cross_kv_ms\":{d:.2},\"decode_ms\":{d:.2},\"align_ms\":{d:.2},\"vad_ms\":{d:.2},\"diarize_ms\":{d:.2},\"draft_ms\":{d:.2},\"retry_ms\":{d:.2},\"other_ms\":{d:.2}}}}}\n",
             .{
                 model.modelPresetName(),
                 @tagName(speech.cpu.detect()),
@@ -1354,6 +1357,11 @@ fn actionBench(ctx: *cli.BaseCommand.ParseContext) !void {
                 last_timings.cross_kv_ms,
                 last_timings.decode_ms,
                 last_timings.align_ms,
+                last_timings.vad_ms,
+                last_timings.diarize_ms,
+                last_timings.draft_ms,
+                last_timings.retry_ms,
+                last_timings.other_ms,
             },
         );
     } else {

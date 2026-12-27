@@ -43,6 +43,10 @@ pub const StageTimings = struct {
     decode_ms: f32 = 0.0,
     align_ms: f32 = 0.0,
     diarize_ms: f32 = 0.0,
+    /// Disjoint stages. Draft preparation excludes target-model work.
+    draft_ms: f32 = 0,
+    retry_ms: f32 = 0,
+    other_ms: f32 = 0,
 };
 
 pub const Transcript = struct {
@@ -131,6 +135,8 @@ pub fn transcribePcm16k(
     var t_mel_ns: u64 = 0;
     var t_enc_ns: u64 = 0;
     var t_ckv_ns: u64 = 0;
+    var t_draft_ns: u64 = 0;
+    var t_retry_ns: u64 = 0;
     var t_dec_ns: u64 = 0;
     var t_align_ns: u64 = 0;
     var t_diar_ns: u64 = 0;
@@ -237,19 +243,15 @@ pub fn transcribePcm16k(
                 const dm0 = monotonicNs();
                 const d_mel = if (dh.n_mels == h.n_mels) mel else try dm.logMel(allocator, chunk_pcm, enc_ctx * 2, opts.n_threads);
                 defer if (dh.n_mels != h.n_mels) d_mel.deinit(allocator);
-                t_mel_ns += monotonicNs() -| dm0;
-                const de0 = monotonicNs();
                 const d_enc = try engine.encodeMelWithWorkspace(allocator, &shared_draft_enc_ws, dm, d_mel.data, d_mel.n_frames, enc_ctx, opts.n_threads);
                 defer d_enc.deinit(allocator);
-                t_enc_ns += monotonicNs() -| de0;
-                const dc0 = monotonicNs();
                 if (shared_draft_cross_kv == null or shared_draft_cross_kv.?.max_enc_len < d_enc.enc_len) {
                     const replacement = try kv_mod.CrossKVCache.init(allocator, dh.n_text_layer, @max(d_enc.enc_len, @min(@as(usize, dh.n_audio_ctx), 512)), dh.n_text_state);
                     if (shared_draft_cross_kv) |*old_dckv| old_dckv.deinit(allocator);
                     shared_draft_cross_kv = replacement;
                 }
                 engine.precomputeCrossKVWithScratch(dm, &d_enc, &shared_draft_cross_kv.?, shared_draft_enc_ws.q8_scratch, opts.n_threads);
-                t_ckv_ns += monotonicNs() -| dc0;
+                t_draft_ns += monotonicNs() -| dm0;
             }
 
             const dec_opts = decoder.DecodeOptions{
@@ -276,7 +278,8 @@ pub fn transcribePcm16k(
 
             const td0 = monotonicNs();
             const decoded = try decoder.decodeWithScratch(allocator, model, cross_kv, chunk_dur_ms, dec_opts, &dec_scratch);
-            t_dec_ns += monotonicNs() -| td0;
+            t_dec_ns += (monotonicNs() -| td0) -| dec_scratch.retry_ns;
+            t_retry_ns += dec_scratch.retry_ns;
             defer decoded.deinit(allocator);
             var published = decoded.tokens.len;
             if (decoded.lastBoundary(model.tokenizer.special, chunk_dur_ms)) |boundary| {
@@ -429,7 +432,9 @@ pub fn transcribePcm16k(
         full_text.appendSliceAssumeCapacity(s.text);
     }
 
-    const elapsed_ms: u32 = @intCast(@max(1, (monotonicNs() -| t0_ns) / std.time.ns_per_ms));
+    const elapsed_ns = monotonicNs() -| t0_ns;
+    const other = elapsed_ns -| (t_vad_ns + t_mel_ns + t_enc_ns + t_ckv_ns + t_draft_ns + t_dec_ns + t_retry_ns + t_align_ns + t_diar_ns);
+    const elapsed_ms: u32 = @intCast(@max(1, elapsed_ns / std.time.ns_per_ms));
     const rtf: f32 = if (duration_ms > 0)
         @as(f32, @floatFromInt(elapsed_ms)) / @as(f32, @floatFromInt(duration_ms))
     else
@@ -454,6 +459,9 @@ pub fn transcribePcm16k(
             .cross_kv_ms = @as(f32, @floatFromInt(t_ckv_ns)) / 1_000_000.0,
             .decode_ms = @as(f32, @floatFromInt(t_dec_ns)) / 1_000_000.0,
             .align_ms = @as(f32, @floatFromInt(t_align_ns)) / 1_000_000.0,
+            .draft_ms = @as(f32, @floatFromInt(t_draft_ns)) / 1_000_000.0,
+            .retry_ms = @as(f32, @floatFromInt(t_retry_ns)) / 1_000_000.0,
+            .other_ms = @as(f32, @floatFromInt(other)) / 1_000_000.0,
             .diarize_ms = @as(f32, @floatFromInt(t_diar_ns)) / 1_000_000.0,
         },
         .segments = try segments.toOwnedSlice(allocator),
@@ -709,7 +717,7 @@ fn fixedWindowSpans(allocator: std.mem.Allocator, total_samples: usize, window_s
     return out;
 }
 
-fn monotonicNs() u64 {
+pub fn monotonicNs() u64 {
     const instant = std.Io.Clock.awake.now(std.Io.Threaded.global_single_threaded.io());
     return @intCast(@max(0, instant.nanoseconds));
 }

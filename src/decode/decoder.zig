@@ -353,6 +353,7 @@ pub const Scratch = struct {
     ws: engine.DecodeWorkspace = .{},
     scores: []f32 = &.{},
     silence: f32 = 0,
+    retry_ns: u64 = 0,
 
     pub fn deinit(self: *Scratch, a: std.mem.Allocator) void {
         if (self.kv) |*kv| kv.deinit(a);
@@ -410,6 +411,7 @@ pub fn decodeChunk(
 }
 
 pub fn decodeWithScratch(allocator: std.mem.Allocator, model: *const WhisperModel, cross_kv: *const CrossKVCache, audio_duration_ms: u32, opts: DecodeOptions, scratch: *Scratch) !DecodedChunk {
+    scratch.retry_ns = 0;
     const sp = model.tokenizer.special;
 
     try validateLanguage(model, opts.language, opts.task);
@@ -467,6 +469,10 @@ pub fn decodeWithScratch(allocator: std.mem.Allocator, model: *const WhisperMode
 
     for (schedule, 0..) |temp, ti| {
         try opts.checkCancelled();
+        const retry_start = if (ti == 0) 0 else @import("Transcriber.zig").monotonicNs();
+        defer if (ti != 0) {
+            scratch.retry_ns += @import("Transcriber.zig").monotonicNs() -| retry_start;
+        };
         // When temperature > 0 and best_of > 1, sample N candidates and pick highest avg_logprob!
         const n_samples: usize = if (temp > 0.0 and opts.best_of > 1) opts.best_of else 1;
         var attempt: ?DecodedChunk = null;
