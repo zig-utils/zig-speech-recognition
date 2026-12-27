@@ -179,6 +179,8 @@ pub fn transcribePcm16k(
     var shared_draft_enc_ws: engine.EncodeWorkspace = .{};
     defer shared_draft_enc_ws.deinit(allocator);
 
+    var dec_scratch: decoder.Scratch = .{};
+    defer dec_scratch.deinit(allocator);
     const draft = if (decoder.canSpeculate(opts.temperature, opts.beam_size)) opts.draft_model else null;
     if (draft) |dm| try decoder.validateDraft(model, dm);
     for (spans, 0..) |span, chunk_index| {
@@ -252,7 +254,7 @@ pub fn transcribePcm16k(
         };
 
         const td0 = monotonicNs();
-        const decoded = try decoder.decodeChunk(allocator, model, cross_kv, chunk_dur_ms, dec_opts);
+        const decoded = try decoder.decodeWithScratch(allocator, model, cross_kv, chunk_dur_ms, dec_opts, &dec_scratch);
         t_dec_ns += monotonicNs() -| td0;
         defer decoded.deinit(allocator);
 

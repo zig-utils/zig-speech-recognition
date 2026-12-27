@@ -62,6 +62,7 @@ pub const StreamSession = struct {
     extra_count: usize = 0,
     confirmed_prefix_len: usize = 0,
     context_samples: usize = 0,
+    dec_scratch: decoder.Scratch = .{},
     private_tail: std.ArrayList(u8) = .empty,
     /// Reusable CrossKVCache, EncodeWorkspace, & lazy Redactor across streaming steps!
     cross_kv: ?kv_mod.CrossKVCache = null,
@@ -77,6 +78,7 @@ pub const StreamSession = struct {
     }
 
     pub fn deinit(self: *StreamSession) void {
+        self.dec_scratch.deinit(self.allocator);
         self.private_tail.deinit(self.allocator);
         self.pcm_buf.deinit(self.allocator);
         self.prompt_tokens.deinit(self.allocator);
@@ -275,7 +277,7 @@ pub const StreamSession = struct {
         }
 
         const dur_ms: u32 = @intCast((self.pcm_buf.items.len - self.context_samples) / 16);
-        const res = try decoder.decodeChunk(self.allocator, self.model, cross_kv, dur_ms, dec_opts);
+        const res = try decoder.decodeWithScratch(self.allocator, self.model, cross_kv, dur_ms, dec_opts, &self.dec_scratch);
         defer res.deinit(self.allocator);
         const trimmed = std.mem.trim(u8, res.text, " \t\r\n");
         return self.allocator.dupe(u8, trimmed);

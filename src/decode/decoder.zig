@@ -311,6 +311,48 @@ pub fn buildInitialPrompt(
     return list.toOwnedSlice(allocator);
 }
 
+/// Owned by one transcription or stream. Only the prompt prefix is restored
+/// between attempts. No cached rows survive a change of audio or prompt.
+pub const Scratch = struct {
+    kv: ?SelfKVCache = null,
+    ws: engine.DecodeWorkspace = .{},
+    scores: []f32 = &.{},
+    silence: f32 = 0,
+
+    pub fn deinit(self: *Scratch, a: std.mem.Allocator) void {
+        if (self.kv) |*kv| kv.deinit(a);
+        self.ws.deinit(a);
+        a.free(self.scores);
+        self.* = .{};
+    }
+
+    fn project(self: *Scratch, m: *const WhisperModel, row: usize, threads: usize) void {
+        const d = m.hparams.n_text_state;
+        const norm = self.ws.norm[0..d];
+        ops.layerNorm(self.ws.x[row * d ..][0..d], m.d_ln_w, m.d_ln_b, norm, 1, d, 1e-5);
+        @import("../tensor/gemm.zig").linearForwardEx(1, &m.d_te, norm, null, self.scores[0..m.hparams.n_vocab], 0, m.hparams.n_vocab, self.ws.q8_scratch, threads);
+    }
+
+    fn prefill(self: *Scratch, a: std.mem.Allocator, m: *const WhisperModel, cross: *const CrossKVCache, prompt: []const u32, threads: usize) !void {
+        const h = m.hparams;
+        if (self.kv) |kv| {
+            if (kv.n_layers != h.n_text_layer or kv.max_ctx != h.n_text_ctx or kv.d_model != h.n_text_state or self.scores.len != 2 * @as(usize, h.n_vocab)) self.deinit(a);
+        }
+        if (self.kv == null) {
+            var kv = try SelfKVCache.init(a, h.n_text_layer, h.n_text_ctx, h.n_text_state);
+            errdefer kv.deinit(a);
+            self.scores = try a.alloc(f32, 2 * @as(usize, h.n_vocab));
+            self.kv = kv;
+        }
+        self.kv.?.len = 0;
+        try engine.decodeTokensWithWorkspace(a, &self.ws, m, prompt, cross, &self.kv.?, &.{}, false, null, threads);
+        const sot = std.mem.lastIndexOfScalar(u32, prompt, m.tokenizer.special.sot) orelse return error.InvalidPrompt;
+        self.project(m, sot, threads);
+        self.silence = computeNoSpeechProb(self.scores[0..h.n_vocab], m.tokenizer.special.no_speech);
+        if (sot + 1 != prompt.len) self.project(m, prompt.len - 1, threads);
+    }
+};
+
 /// Decode one encoded Whisper chunk with full temperature fallback schedule, speculative decoding
 /// (if `draft_model` supplied), beam search, and anti-hallucination verification.
 pub fn decodeChunk(
@@ -320,6 +362,12 @@ pub fn decodeChunk(
     audio_duration_ms: u32,
     opts: DecodeOptions,
 ) !DecodedChunk {
+    var scratch: Scratch = .{};
+    defer scratch.deinit(allocator);
+    return decodeWithScratch(allocator, model, cross_kv, audio_duration_ms, opts, &scratch);
+}
+
+pub fn decodeWithScratch(allocator: std.mem.Allocator, model: *const WhisperModel, cross_kv: *const CrossKVCache, audio_duration_ms: u32, opts: DecodeOptions, scratch: *Scratch) !DecodedChunk {
     const sp = model.tokenizer.special;
 
     // 1. Resolve or detect language
@@ -365,6 +413,7 @@ pub fn decodeChunk(
     if (canSpeculate(opts.temperature, opts.beam_size)) {
         if (opts.draft_model) |draft| try validateDraft(model, draft);
     }
+    try scratch.prefill(allocator, model, cross_kv, prompt, opts.n_threads);
     const temps_fallback = [_]f32{ 0.0, 0.2, 0.4, 0.6, 0.8, 1.0 };
     const temps_single = [_]f32{opts.temperature};
     const schedule: []const f32 = if (opts.temperature_fallback and opts.temperature == 0.0) &temps_fallback else &temps_single;
@@ -378,7 +427,7 @@ pub fn decodeChunk(
         var attempt: ?DecodedChunk = null;
         errdefer if (attempt) |at| at.deinit(allocator);
         for (0..n_samples) |si| {
-            const cand = try decodeOnce(allocator, model, cross_kv, prompt, lang_code, lang_prob, audio_duration_ms, temp, ti * 31 + si, opts);
+            const cand = try decodeOnce(scratch, allocator, model, cross_kv, prompt, lang_code, lang_prob, audio_duration_ms, temp, ti * 31 + si, opts);
             if (attempt) |prev| {
                 if (cand.avg_logprob > prev.avg_logprob) {
                     prev.deinit(allocator);
@@ -394,8 +443,7 @@ pub fn decodeChunk(
 
         const high_comp = cur.compression_ratio > opts.compression_ratio_threshold;
         const low_lp = cur.avg_logprob < opts.logprob_threshold;
-        const is_silent = (cur.no_speech_prob > opts.no_speech_threshold and low_lp) or
-            (cur.no_speech_prob > 0.45 and isKnownSilenceHallucination(cur.text));
+        const is_silent = cur.no_speech_prob > opts.no_speech_threshold and low_lp;
 
         if (is_silent) {
             cur.deinit(allocator);
@@ -424,52 +472,6 @@ pub fn decodeChunk(
     return best_attempt.?;
 }
 
-fn isKnownSilenceHallucination(raw: []const u8) bool {
-    const t = std.mem.trim(u8, raw, " \t\r\n");
-    if (t.len == 0) return true;
-    const phrases = [_][]const u8{
-        "[BLANK_AUDIO]",
-        "[Silence]",
-        "(music)",
-        "[music]",
-        "(applause)",
-        "[applause]",
-        "Thank you.",
-        "Thank you for watching.",
-        "Thanks for watching.",
-        "Thanks for watching!",
-        "Please subscribe.",
-        "Subtitles by the Amara.org community",
-        "Bye.",
-        "...",
-        "Gracias por ver el video.",
-        "Muchas gracias por ver el video.",
-        "Merci d'avoir regardé cette vidéo.",
-        "Vielen Dank fürs Zuschauen.",
-        "Grazie per la visione.",
-        "Obrigado por assistir.",
-        "谢谢观看",
-        "感谢观看",
-        "ご視聴ありがとうございました",
-        "ありがとうございました。",
-        "MBC 뉴스",
-        "시청해주셔서 감사합니다",
-        "시청해 주셔서 감사합니다.",
-    };
-    for (phrases) |p| {
-        if (std.ascii.eqlIgnoreCase(t, p)) return true;
-    }
-    if (std.mem.startsWith(u8, t, "Subtitles by ") or
-        std.mem.startsWith(u8, t, "Untertitel ") or
-        std.mem.startsWith(u8, t, "Sous-titres ") or
-        std.mem.startsWith(u8, t, "Subtítulos ") or
-        std.mem.startsWith(u8, t, "Sottotitoli "))
-    {
-        return true;
-    }
-    return false;
-}
-
 pub fn canSpeculate(temperature: f32, beam_size: usize) bool {
     return temperature == 0 and beam_size <= 1;
 }
@@ -487,6 +489,7 @@ pub fn validateDraft(target: *const WhisperModel, draft: *const WhisperModel) !v
 }
 
 fn decodeOnce(
+    scratch: *Scratch,
     allocator: std.mem.Allocator,
     model: *const WhisperModel,
     cross_kv: *const CrossKVCache,
@@ -500,45 +503,20 @@ fn decodeOnce(
 ) !DecodedChunk {
     // Use lossless speculative decoding when temp == 0, beam_size == 1, and a draft model is attached!
     if (canSpeculate(temp, opts.beam_size) and opts.draft_model != null and opts.draft_cross_kv != null) {
-        return decodeSpeculative(allocator, model, cross_kv, opts.draft_model.?, opts.draft_cross_kv.?, prompt, lang_code, lang_prob, audio_duration_ms, opts);
+        return decodeSpeculative(scratch, allocator, model, cross_kv, opts.draft_model.?, opts.draft_cross_kv.?, prompt, lang_code, lang_prob, audio_duration_ms, opts);
     }
     if (temp == 0.0 and opts.beam_size > 1) {
-        return decodeBeamSearch(allocator, model, cross_kv, prompt, lang_code, lang_prob, audio_duration_ms, opts);
+        return decodeBeamSearch(scratch, allocator, model, cross_kv, prompt, lang_code, lang_prob, audio_duration_ms, opts);
     }
 
     // Standard greedy / temperature-sampled KV-cached decoding (zero-alloc DecodeWorkspace!)
     const h = model.hparams;
     const sp = model.tokenizer.special;
-    var self_kv = try SelfKVCache.init(allocator, h.n_text_layer, h.n_text_ctx, h.n_text_state);
-    defer self_kv.deinit(allocator);
-    var ws: engine.DecodeWorkspace = .{};
-    defer ws.deinit(allocator);
-
-    const logits = try allocator.alloc(f32, h.n_vocab);
-    defer allocator.free(logits);
-
-    // Prefill prompt tokens in one batched pass
-    try engine.decodeTokensWithWorkspace(allocator, &ws, model, prompt, cross_kv, &self_kv, logits, false, null, opts.n_threads);
-
-    // Extract initial no_speech_prob right after prompt
-    const no_speech_prob = computeNoSpeechProb(logits, sp.no_speech);
-
-    // Fast silence short-circuit: when Whisper is overwhelmingly certain the chunk is pure
-    // silence (`no_speech_prob > 0.92` and above threshold), skip all autoregressive decoding!
-    if (no_speech_prob > @max(opts.no_speech_threshold, 0.92)) {
-        return .{
-            .tokens = try allocator.alloc(u32, 0),
-            .token_probs = try allocator.alloc(f32, 0),
-            .text = try allocator.dupe(u8, ""),
-            .language = lang_code,
-            .language_prob = lang_prob,
-            .avg_logprob = -1.5,
-            .no_speech_prob = no_speech_prob,
-            .compression_ratio = 1.0,
-            .temperature_used = temp,
-            .fallback_triggered = false,
-        };
-    }
+    const self_kv = &scratch.kv.?;
+    self_kv.truncate(prompt.len);
+    const logits = scratch.scores[h.n_vocab..];
+    @memcpy(logits, scratch.scores[0..h.n_vocab]);
+    const no_speech_prob = scratch.silence;
 
     var tokens: std.ArrayList(u32) = .empty;
     errdefer tokens.deinit(allocator);
@@ -561,11 +539,11 @@ fn decodeOnce(
 
         // Real-time repetition guard aborts looping hallucinations early
         if (hasRepetitionLoop(tokens.items)) break;
-        if (self_kv.len + 1 >= h.n_text_ctx) break;
+        if (tokens.items.len == max_steps or self_kv.len + 1 >= h.n_text_ctx) break;
 
         // Prune suppressed rows of the 51,865-row vocab head before computing `d_te`
         const vr = computeVocabRange(model, tokens.items, opts, audio_duration_ms);
-        try engine.decodeTokensRangeWithWorkspace(allocator, &ws, model, &.{picked.id}, cross_kv, &self_kv, logits, false, vr.start, vr.end, null, opts.n_threads);
+        try engine.decodeTokensRangeWithWorkspace(allocator, &scratch.ws, model, &.{picked.id}, cross_kv, self_kv, logits, false, vr.start, vr.end, null, opts.n_threads);
     }
 
     const text = try model.tokenizer.decode(allocator, tokens.items);
@@ -596,6 +574,7 @@ fn decodeOnce(
 /// verifies all `K+1` tokens in ONE batched forward pass of `target` (`large-v3`), guaranteeing
 /// bit-for-bit identical output to target greedy decoding at 2x–3x the speed!
 fn decodeSpeculative(
+    scratch: *Scratch,
     allocator: std.mem.Allocator,
     target: *const WhisperModel,
     target_cross: *const CrossKVCache,
@@ -612,8 +591,8 @@ fn decodeSpeculative(
     const sp = target.tokenizer.special;
     const K: usize = @max(1, @min(opts.draft_k, 8));
 
-    var t_kv = try SelfKVCache.init(allocator, th.n_text_layer, th.n_text_ctx, th.n_text_state);
-    defer t_kv.deinit(allocator);
+    const t_kv = &scratch.kv.?;
+    t_kv.truncate(prompt.len);
     var d_kv = try SelfKVCache.init(allocator, dh.n_text_layer, dh.n_text_ctx, dh.n_text_state);
     defer d_kv.deinit(allocator);
 
@@ -622,31 +601,11 @@ fn decodeSpeculative(
     const d_logits = try allocator.alloc(f32, dh.n_vocab);
     defer allocator.free(d_logits);
 
-    var t_ws: engine.DecodeWorkspace = .{};
-    defer t_ws.deinit(allocator);
     var d_ws: engine.DecodeWorkspace = .{};
     defer d_ws.deinit(allocator);
 
-    // Prefill both target and draft with prompt
-    try engine.decodeTokensWithWorkspace(allocator, &t_ws, target, prompt, target_cross, &t_kv, t_logits[0..th.n_vocab], false, null, opts.n_threads);
-    try engine.decodeTokensWithWorkspace(allocator, &d_ws, draft, prompt, draft_cross, &d_kv, d_logits, false, null, opts.n_threads);
-
-    const no_speech_prob = computeNoSpeechProb(t_logits[0..th.n_vocab], sp.no_speech);
-    if (no_speech_prob > @max(opts.no_speech_threshold, 0.92)) {
-        return .{
-            .tokens = try allocator.alloc(u32, 0),
-            .token_probs = try allocator.alloc(f32, 0),
-            .text = try allocator.dupe(u8, ""),
-            .language = lang_code,
-            .language_prob = lang_prob,
-            .avg_logprob = -1.5,
-            .no_speech_prob = no_speech_prob,
-            .compression_ratio = 1.0,
-            .temperature_used = 0.0,
-            .fallback_triggered = false,
-        };
-    }
-
+    @memcpy(t_logits[0..th.n_vocab], scratch.scores[0..th.n_vocab]);
+    const no_speech_prob = scratch.silence;
     var tokens: std.ArrayList(u32) = .empty;
     errdefer tokens.deinit(allocator);
     var probs: std.ArrayList(f32) = .empty;
@@ -678,6 +637,7 @@ fn decodeSpeculative(
     try probs.append(allocator, @exp(next_tok.logprob));
     sum_logprob += next_tok.logprob;
 
+    try engine.decodeTokensWithWorkspace(allocator, &d_ws, draft, prompt, draft_cross, &d_kv, &.{}, false, null, opts.n_threads);
     var verify_buf: [9]u32 = undefined;
     var draft_hist: std.ArrayList(u32) = .empty;
     defer draft_hist.deinit(allocator);
@@ -720,7 +680,7 @@ fn decodeSpeculative(
             ts_begin
         else
             @min(@as(usize, th.n_vocab), ts_begin + ((audio_duration_ms + 200) / 20) + 1);
-        try engine.decodeTokensRangeWithWorkspace(allocator, &t_ws, target, verify_buf[0..batch_len], target_cross, &t_kv, t_logits[0 .. batch_len * th.n_vocab], true, 0, spec_vocab_end, null, opts.n_threads);
+        try engine.decodeTokensRangeWithWorkspace(allocator, &scratch.ws, target, verify_buf[0..batch_len], target_cross, t_kv, t_logits[0 .. batch_len * th.n_vocab], true, 0, spec_vocab_end, null, opts.n_threads);
 
         // 3. Accept every matching drafted token; on first mismatch, take target's exact correction and rollback KV!
         var accepted: usize = 0;
@@ -773,6 +733,7 @@ fn decodeSpeculative(
 /// Beam Search decoder with exact `patience`, length penalty, vocab-range pruning,
 /// and zero-alloc per-step KV/token scratch reuse.
 fn decodeBeamSearch(
+    scratch: *Scratch,
     allocator: std.mem.Allocator,
     model: *const WhisperModel,
     cross_kv: *const CrossKVCache,
@@ -862,25 +823,9 @@ fn decodeBeamSearch(
         }
     }
 
-    // Prefill beam 0 with prompt
-    try engine.decodeTokensWithWorkspace(allocator, &ws, model, prompt, cross_kv, &beams[0].kv, logits, false, null, opts.n_threads);
-    const no_speech_prob = computeNoSpeechProb(logits, sp.no_speech);
-    if (no_speech_prob > @max(opts.no_speech_threshold, 0.92)) {
-        return .{
-            .tokens = try allocator.alloc(u32, 0),
-            .token_probs = try allocator.alloc(f32, 0),
-            .text = try allocator.dupe(u8, ""),
-            .language = lang_code,
-            .language_prob = lang_prob,
-            .avg_logprob = -1.5,
-            .no_speech_prob = no_speech_prob,
-            .compression_ratio = 1.0,
-            .temperature_used = 0.0,
-            .fallback_triggered = false,
-        };
-    }
-
-    // Step 0 expansion from beam 0 (pruned-exp topKLogProbs skips 51,800+ exp() calls!)
+    beams[0].kv.copyPrefixFrom(&scratch.kv.?);
+    @memcpy(logits, scratch.scores[0..h.n_vocab]);
+    const no_speech_prob = scratch.silence;
     applyLogitRules(model, logits, &.{}, opts, audio_duration_ms);
     var top_ids: [8]u32 = undefined;
     var top_lps: [8]f32 = undefined;
@@ -1287,6 +1232,17 @@ test "draft and greedy agree on budgets, log probabilities and loop rollback" {
     var cross = try CrossKVCache.init(a, 1, 8, 16);
     defer cross.deinit(a);
     engine.precomputeCrossKV(&m, &enc, &cross, 1);
+    const sp = m.tokenizer.special;
+    var cache = try SelfKVCache.init(a, 1, 16, 16);
+    defer cache.deinit(a);
+    var ref: [128]f32 = undefined;
+    try engine.decodeTokens(a, &m, &.{ sp.sot, sp.no_timestamps }, &cross, &cache, &ref, true, null, 1);
+    const silence = computeNoSpeechProb(ref[0..64], sp.no_speech);
+    for ([_]usize{ 1, 3 }) |width| {
+        const decoded = try decodeChunk(a, &m, &cross, 100, .{ .beam_size = width, .without_timestamps = true, .n_threads = 1, .temperature_fallback = false });
+        defer decoded.deinit(a);
+        try std.testing.expectApproxEqAbs(silence, decoded.no_speech_prob, 0.00001);
+    }
     for ([_]usize{ 0, 1, 4, 14 }) |budget| {
         var opts = DecodeOptions{ .max_tokens = budget, .temperature_fallback = false, .without_timestamps = true, .n_threads = 1, .draft_k = 1 };
         const greedy = try decodeChunk(a, &m, &cross, 100, opts);
@@ -1295,6 +1251,7 @@ test "draft and greedy agree on budgets, log probabilities and loop rollback" {
         opts.draft_cross_kv = &cross;
         const spec = try decodeChunk(a, &m, &cross, 100, opts);
         defer spec.deinit(a);
+        if (budget != 0) try std.testing.expectApproxEqAbs(silence, spec.no_speech_prob, 0.00001);
         try std.testing.expect(spec.tokens.len <= budget);
         try std.testing.expectEqualSlices(u32, greedy.tokens, spec.tokens);
         try std.testing.expectApproxEqAbs(greedy.avg_logprob, spec.avg_logprob, 0.0001);
