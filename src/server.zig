@@ -98,7 +98,7 @@ fn monotonicNs() u64 {
 }
 
 pub const ServerHandle = struct {
-    http_server: http.Server,
+    http_server: *http.Server,
     state: *AppState,
 
     pub fn start(
@@ -119,7 +119,10 @@ pub const ServerHandle = struct {
             .started_ns = monotonicNs(),
         };
 
-        var srv = http.Server.init(allocator, .{
+        // zig-http workers keep a pointer to their Server for the whole run.
+        const srv = try allocator.create(http.Server);
+        errdefer allocator.destroy(srv);
+        srv.* = http.Server.init(allocator, .{
             .address = .{ .ip = opts.host, .port = opts.port },
             .threads = opts.http_threads,
             .max_body_bytes = opts.max_body_bytes,
@@ -141,6 +144,7 @@ pub const ServerHandle = struct {
     pub fn stop(self: *ServerHandle) void {
         self.state.queue.stop();
         self.http_server.stop();
+        self.state.allocator.destroy(self.http_server);
         self.state.allocator.destroy(self.state);
     }
 };
