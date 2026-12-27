@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { SpeechModel } from '../ts/index.ts'
@@ -16,6 +16,50 @@ wav.writeUInt32LE(pcm.length, 40)
 function cli(args: string[], stdin: Buffer = Buffer.alloc(0)) {
   const result = Bun.spawnSync([asr, ...args], { stdin, timeout: 15000 })
   return { code: result.exitCode, out: result.stdout.toString(), err: result.stderr.toString() }
+}
+
+async function trailingIndex() {
+  const scratch = mkdtempSync(join(dir, 'mp4-'))
+  const path = join(import.meta.dir, '../src/audio/fixtures/late.m4a')
+  const bytes = Buffer.from(await Bun.file(path).arrayBuffer())
+  const index = bytes.indexOf('moov') - 4
+  assert.ok(index > bytes.indexOf('mdat'))
+  const args = ['transcribe', '-m', model, '-t', '1', '--no-vad', '-f', 'verbose_json']
+  const reference = cli([...args, path])
+  assert.equal(reference.code, 0, reference.err)
+
+  async function pipe(data: Buffer, temp = scratch) {
+    const child = Bun.spawn([asr, ...args, '-'], {
+      stdin: 'pipe', stdout: 'pipe', stderr: 'pipe', env: { ...process.env, TMPDIR: temp },
+    })
+    const timeout = setTimeout(() => child.kill(), 15000)
+    try {
+      child.stdin.write(data)
+      await child.stdin.end()
+      const [code, out, err] = await Promise.all([
+        child.exited, new Response(child.stdout).text(), new Response(child.stderr).text(),
+      ])
+      assert.deepEqual(readdirSync(scratch), [])
+      return { code, out, err }
+    } finally {
+      clearTimeout(timeout)
+      if (child.exitCode === null) child.kill()
+      await child.exited
+    }
+  }
+
+  const result = await pipe(bytes)
+  assert.equal(result.code, 0, result.err)
+  const expected = JSON.parse(reference.out)
+  const actual = JSON.parse(result.out)
+  assert.equal(actual.duration, expected.duration)
+  assert.deepEqual(actual.segments, expected.segments)
+  assert.notEqual((await pipe(bytes.subarray(0, index + 10))).code, 0)
+  const unavailable = await pipe(bytes.subarray(0, 64), join(scratch, 'missing'))
+  assert.notEqual(unavailable.code, 0)
+  assert.match(unavailable.err, /temporary storage/)
+  const noDisk = await pipe(wav, join(scratch, 'missing'))
+  assert.equal(noDisk.code, 0, noDisk.err)
 }
 
 async function compressedBeforeEof() {
@@ -158,6 +202,7 @@ try {
     assert.notEqual(res.code, 0)
     assert.match(res.err + res.out, /stem|ConflictingOutputs/)
   }
+  await trailingIndex()
   await compressedBeforeEof()
   await serve()
   console.log('CLI, PCM uploads, multipart validation and SSE passed')
