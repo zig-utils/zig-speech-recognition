@@ -799,7 +799,9 @@ fn preprocess(samples: []f32, opts: PreprocessOptions, filter: *Highpass) void {
         var prev_y: f32 = filter.y;
         for (samples) |*s| {
             const x = s.*;
-            const y = alpha * (prev_y + x - prev_x);
+            const response = alpha * (prev_y + x - prev_x);
+            // Round a fully decayed filter state to zero instead of recycling subnormals.
+            const y = if (@abs(response) < std.math.floatMin(f32)) 0 else response;
             prev_x = x;
             prev_y = y;
             s.* = y;

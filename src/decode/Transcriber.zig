@@ -171,7 +171,7 @@ pub const Session = struct {
     segments: std.ArrayList(Segment) = .empty,
     segment_count: usize = 0,
     detected_lang: []const u8,
-    detected_lang_prob: f32 = 1,
+    detected_lang_prob: f32 = 0,
     speakers: diarize_mod.Speakers = .{},
     shared_cross_kv: ?kv_mod.CrossKVCache = null,
     shared_enc_ws: engine.EncodeWorkspace = .{},
@@ -213,7 +213,7 @@ pub const Session = struct {
             .model = model,
             .opts = opts,
             .windows = .{ .a = allocator, .context = @as(usize, context_ms) * 16, .options = if (opts.use_vad) vad_opts else null, .neural = opts.silero_vad },
-            .detected_lang = opts.language orelse "en",
+            .detected_lang = "und",
             .t0_ns = monotonicNs(),
             .draft = if (decoder.canSpeculate(opts.temperature, opts.beam_size)) opts.draft_model else null,
         };
@@ -288,7 +288,9 @@ pub const Session = struct {
             cursor = limit;
             limit = bounds.end_sample;
             if (opts.cancelled) |flag| if (flag.load(.acquire)) return error.Cancelled;
-            const chunk_pcm = pcm_16k[span.start_sample - base .. span.end_sample - base];
+            const raw = pcm_16k[span.start_sample - base .. span.end_sample - base];
+            const chunk_pcm = raw[0..speechEnd(raw, span.start_sample > base and segments.items.len != 0)];
+            span.end_sample = span.start_sample + chunk_pcm.len;
             if (chunk_pcm.len < 400 or std.mem.allEqual(f32, chunk_pcm, 0)) continue;
             const chunk_dur_ms: u32 = @intCast((chunk_pcm.len * 1000) / 16_000);
 
@@ -311,7 +313,7 @@ pub const Session = struct {
 
             const tc0 = monotonicNs();
             if (self.shared_cross_kv == null or self.shared_cross_kv.?.max_enc_len < enc.enc_len) {
-                const replacement = try kv_mod.CrossKVCache.init(allocator, h.n_text_layer, @max(enc.enc_len, @min(@as(usize, h.n_audio_ctx), 512)), h.n_text_state);
+                const replacement = try kv_mod.CrossKVCache.init(allocator, h.n_text_layer, @min(h.n_audio_ctx, std.mem.alignForward(usize, enc.enc_len, 256)), h.n_text_state);
                 if (self.shared_cross_kv) |*old_ckv| old_ckv.deinit(allocator);
                 self.shared_cross_kv = replacement;
             }
@@ -328,7 +330,7 @@ pub const Session = struct {
                 const d_enc = try engine.encodeMelWithWorkspace(allocator, &self.shared_draft_enc_ws, dm, d_mel.data, d_mel.n_frames, enc_ctx, opts.n_threads);
                 defer d_enc.deinit(allocator);
                 if (self.shared_draft_cross_kv == null or self.shared_draft_cross_kv.?.max_enc_len < d_enc.enc_len) {
-                    const replacement = try kv_mod.CrossKVCache.init(allocator, dh.n_text_layer, @max(d_enc.enc_len, @min(@as(usize, dh.n_audio_ctx), 512)), dh.n_text_state);
+                    const replacement = try kv_mod.CrossKVCache.init(allocator, dh.n_text_layer, @min(dh.n_audio_ctx, std.mem.alignForward(usize, d_enc.enc_len, 256)), dh.n_text_state);
                     if (self.shared_draft_cross_kv) |*old_dckv| old_dckv.deinit(allocator);
                     self.shared_draft_cross_kv = replacement;
                 }
@@ -338,7 +340,9 @@ pub const Session = struct {
 
             const dec_opts = decoder.DecodeOptions{
                 .task = opts.task,
-                .language = opts.language,
+                // Auto detection belongs to the recording. Lock it only
+                // after the first nonempty accepted result.
+                .language = if (std.mem.eql(u8, self.detected_lang, "und")) opts.language else self.detected_lang,
                 .beam_size = opts.beam_size,
                 .best_of = opts.best_of,
                 .max_tokens = opts.max_tokens,
@@ -385,7 +389,7 @@ pub const Session = struct {
             const accepted = decoded.tokens[0..published];
             self.first_decode = false;
 
-            if (self.segment_count == 0 and segments.items.len == 0) {
+            if (self.segment_count == 0 and segments.items.len == 0 and std.mem.trim(u8, decoded.text, " \t\r\n").len != 0) {
                 self.detected_lang = decoded.language;
                 self.detected_lang_prob = decoded.language_prob;
             }
@@ -974,6 +978,43 @@ test "redaction matches the exact transcript join before masking words" {
 test "a zero token budget fails before touching the model or input" {
     const m: wm_mod.WhisperModel = undefined;
     try std.testing.expectError(error.InvalidArgument, Session.init(std.testing.allocator, &m, .{ .max_tokens = 0 }));
+}
+
+// Look for AC energy to avoid conditioning the decoder on room tone,
+// residual DC, or the decaying end of an already timestamped syllable.
+fn speechEnd(pcm: []const f32, after_boundary: bool) usize {
+    var end = pcm.len;
+    var last: usize = 0;
+    var previous: f32 = 0;
+    var onset = false;
+    var pos: usize = 0;
+    while (pos < pcm.len) : (pos += 160) {
+        const block = pcm[pos..@min(pos + 160, pcm.len)];
+        var lo = block[0];
+        var hi = lo;
+        for (block[1..]) |v| {
+            lo = @min(lo, v);
+            hi = @max(hi, v);
+        }
+        const swing = hi - lo;
+        if (swing >= 0.0006) {
+            last = pos + block.len;
+            if (pos != 0 and swing > previous * 1.5) onset = true;
+        }
+        previous = swing;
+    }
+    if (after_boundary and last <= 1600 and !onset) return 0;
+    if (last != 0) end = @min(end, last + 3840);
+    return end;
+}
+
+test "timestamp tail gate keeps renewed quiet speech and rejects decay" {
+    var pcm: [16000]f32 = @splat(0);
+    pcm[10] = 0.08;
+    pcm[200] = 0.03;
+    try std.testing.expectEqual(0, speechEnd(&pcm, true));
+    pcm[3000] = 0.001;
+    try std.testing.expect(speechEnd(&pcm, true) > 3000);
 }
 
 test "output failure halts delivery at the failed segment" {
