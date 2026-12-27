@@ -9,6 +9,7 @@
 //! - `lrc`: Synced lyrics `[mm:ss.xx]`
 //! - `ass`: Advanced SubStation Alpha with karaoke `\kf` word-level highlight!
 const std = @import("std");
+const unicode = @import("../unicode.zig");
 const transcriber = @import("../decode/Transcriber.zig");
 
 pub const Transcript = transcriber.Transcript;
@@ -435,17 +436,27 @@ fn appendWrappedCaption(a: std.mem.Allocator, out: *std.ArrayList(u8), text: []c
     var col: usize = 0;
     var it = std.mem.tokenizeScalar(u8, text, ' ');
     while (it.next()) |word| {
-        if (col == 0) {
-            try out.appendSlice(a, word);
-            col = word.len;
-        } else if (col + 1 + word.len <= max_cols) {
-            try out.append(a, ' ');
-            try out.appendSlice(a, word);
-            col += 1 + word.len;
-        } else {
-            try out.append(a, '\n');
-            try out.appendSlice(a, word);
-            col = word.len;
+        const width = try std.unicode.utf8CountCodepoints(word);
+        if (col > 0) {
+            if (col + 1 + width > max_cols) {
+                try out.append(a, '\n');
+                col = 0;
+            } else {
+                try out.append(a, ' ');
+                col += 1;
+            }
+        }
+        var rest = word;
+        while (rest.len > 0) {
+            const n = try std.unicode.utf8ByteSequenceLength(rest[0]);
+            const cp = try std.unicode.utf8Decode(rest[0..n]);
+            if (col >= max_cols and !unicode.isPunctuation(cp) and !(cp >= 0x300 and cp <= 0x36f)) {
+                try out.append(a, '\n');
+                col = 0;
+            }
+            try out.appendSlice(a, rest[0..n]);
+            rest = rest[n..];
+            col += 1;
         }
     }
 }
@@ -476,7 +487,7 @@ pub fn renderSrtWithOptions(allocator: std.mem.Allocator, t: Transcript, opts: R
                 const slice = seg.words[wi..w_end];
                 joined.clearRetainingCapacity();
                 for (slice, 0..) |w, k| {
-                    if (k > 0) try joined.append(allocator, ' ');
+                    if (k > 0 and unicode.joinAfter(unicode.lastScalar(joined.items), w.text)) try joined.append(allocator, ' ');
                     try joined.appendSlice(allocator, w.text);
                 }
                 try out.print(allocator, "{d}\n{s} --> {s}\n", .{
@@ -545,7 +556,7 @@ pub fn renderVttWithOptions(allocator: std.mem.Allocator, t: Transcript, opts: R
                 const slice = seg.words[wi..w_end];
                 joined.clearRetainingCapacity();
                 for (slice, 0..) |w, k| {
-                    if (k > 0) try joined.append(allocator, ' ');
+                    if (k > 0 and unicode.joinAfter(unicode.lastScalar(joined.items), w.text)) try joined.append(allocator, ' ');
                     try joined.appendSlice(allocator, w.text);
                 }
                 try out.print(allocator, "{s} --> {s}\n", .{
@@ -804,4 +815,15 @@ test "caption markup is escaped independently of renderer controls" {
     out.clearRetainingCapacity();
     try appendAssText(a, &out, "{tag}\\N\r\nok");
     try std.testing.expectEqualStrings("\\{tag\\}\\\u{200b}N\\Nok", out.items);
+}
+
+test "caption width measures scalars and wraps continuous scripts" {
+    const a = std.testing.allocator;
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(a);
+    try appendWrappedCaption(a, &out, "café 你好世界", 4);
+    try std.testing.expectEqualStrings("café\n你好世界", out.items);
+    out.clearRetainingCapacity();
+    try appendWrappedCaption(a, &out, "こんにちは世界", 4);
+    try std.testing.expectEqualStrings("こんにち\nは世界", out.items);
 }

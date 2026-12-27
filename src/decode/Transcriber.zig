@@ -4,6 +4,7 @@
 //! Exact Cross-Attention DTW Word Timestamps -> Optional Acoustic Speaker Diarization ->
 //! Optional `zig-regex` PII Redaction -> Structured `Transcript` with RTF telemetry!
 const std = @import("std");
+const unicode = @import("../unicode.zig");
 const wm_mod = @import("../model/WhisperModel.zig");
 const engine = @import("../model/Engine.zig");
 const mel_mod = @import("../audio/mel.zig");
@@ -433,7 +434,7 @@ pub fn transcribePcm16k(
     errdefer full_text.deinit(allocator);
     try full_text.ensureTotalCapacity(allocator, total_text_len);
     for (segments.items, 0..) |s, i| {
-        if (i > 0) full_text.appendAssumeCapacity(' ');
+        if (i > 0 and unicode.joinAfter(unicode.lastScalar(full_text.items), s.text)) full_text.appendAssumeCapacity(' ');
         full_text.appendSliceAssumeCapacity(s.text);
     }
 

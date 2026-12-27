@@ -119,3 +119,32 @@ test "unicode classification and normalization" {
     try std.testing.expectEqual(@as(u21, 'l'), stripDiacritic(0x0142).?); // ł -> l
     try std.testing.expectEqual(@as(u21, 's'), stripDiacritic(0x0161).?); // š -> s
 }
+
+pub fn lastScalar(bytes: []const u8) ?u21 {
+    if (bytes.len == 0) return null;
+    var i = bytes.len - 1;
+    while (i > 0 and bytes[i] & 0xc0 == 0x80) i -= 1;
+    if (bytes.len - i > 4) return null;
+    return std.unicode.utf8Decode(bytes[i..]) catch null;
+}
+
+pub fn joinAfter(previous: ?u21, right: []const u8) bool {
+    const left = previous orelse return false;
+    if (right.len == 0) return false;
+    const n = std.unicode.utf8ByteSequenceLength(right[0]) catch return false;
+    if (n > right.len) return false;
+    const cp = std.unicode.utf8Decode(right[0..n]) catch return false;
+    if (isWhitespace(left) or isWhitespace(cp)) return false;
+    switch (cp) {
+        '.', ',', ';', ':', '!', '?', ')', ']', '}', 0x2019, 0x201d, 0x3001, 0x3002, 0xff0c, 0xff01, 0xff1f => return false,
+        else => {},
+    }
+    if (left == '(' or left == '[' or left == '{' or left == 0x201c) return false;
+    return !(isCjkOrNonSpaced(cp) and (isCjkOrNonSpaced(left) or isPunctuation(left)));
+}
+
+test "script-aware joining" {
+    try std.testing.expect(joinAfter(lastScalar("Привет"), "мир"));
+    try std.testing.expect(!joinAfter(lastScalar("你好"), "世界"));
+    try std.testing.expect(!joinAfter(lastScalar("hello"), "!"));
+}

@@ -314,7 +314,7 @@ fn afterUnits(text: []const u8, n: usize) []const u8 {
 fn appendText(a: std.mem.Allocator, out: *std.ArrayList(u8), raw: []const u8) !void {
     const text = std.mem.trim(u8, raw, " ");
     if (text.len == 0) return;
-    if (out.items.len != 0 and !isTrailingPunct(text[0]) and (text[0] < 128 or out.items[out.items.len - 1] < 128)) try out.append(a, ' ');
+    if (unicode.joinAfter(unicode.lastScalar(out.items), text)) try out.append(a, ' ');
     try out.appendSlice(a, text);
 }
 

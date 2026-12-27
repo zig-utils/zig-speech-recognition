@@ -341,44 +341,52 @@ pub fn groupTokensIntoWords(
         const e_ms: u32 = @min(chunk_end_ms, chunk_offset_ms + @as(u32, @intCast(tok_end_frame[i] * 20)));
         const prob = if (i < token_probs.len) token_probs[i] else 1.0;
 
-        const starts_new = blk: {
-            if (cur_text.items.len == 0) break :blk false;
-            if (space_delimited) {
-                break :blk (piece[0] == ' ' or piece[0] == '\n' or piece[0] == '\t');
-            } else {
-                // A BPE boundary may be inside a scalar. Peek through following
-                // pieces so split punctuation still attaches to the preceding word.
-                if (piece[0] & 0xc0 == 0x80) break :blk false;
-                const width = std.unicode.utf8ByteSequenceLength(piece[0]) catch break :blk true;
-                var bytes: [4]u8 = undefined;
+        // A token may contain several complete scalars or only a fragment.
+        // Divide its interval among scalar starts and keep continuation bytes
+        // attached to the preceding scalar across token boundaries.
+        var units: usize = 0;
+        if (!space_delimited) for (piece) |byte| {
+            if (byte & 0xc0 != 0x80) units += 1;
+        };
+        var offset: usize = 0;
+        var unit: usize = 0;
+        while (offset < piece.len) {
+            var end = offset + 1;
+            if (space_delimited) end = piece.len else while (end < piece.len and piece[end] & 0xc0 == 0x80) end += 1;
+            const fragment = piece[offset..end];
+            const continuation = fragment[0] & 0xc0 == 0x80;
+            const boundary = if (space_delimited) std.ascii.isWhitespace(fragment[0]) else blk: {
+                if (continuation) break :blk false;
+                const width = std.unicode.utf8ByteSequenceLength(fragment[0]) catch break :blk true;
+                var buf: [4]u8 = undefined;
                 var used: usize = 0;
-                for (tokens[i..]) |next| {
-                    if (next >= tokenizer.special.eot) continue;
-                    const part = tokenizer.tokenBytes(next);
+                for (tokens[i..], 0..) |next, idx| {
+                    const part = if (idx == 0) fragment else tokenizer.tokenBytes(next);
                     const n = @min(width - used, part.len);
-                    @memcpy(bytes[used..][0..n], part[0..n]);
+                    @memcpy(buf[used..][0..n], part[0..n]);
                     used += n;
                     if (used == width) break;
                 }
                 if (used != width) break :blk true;
-                const cp = std.unicode.utf8Decode(bytes[0..used]) catch break :blk true;
-                break :blk !unicode.isPunctuation(cp);
+                const cp = std.unicode.utf8Decode(buf[0..used]) catch break :blk true;
+                break :blk !unicode.isPunctuation(cp) and !(cp >= 0x300 and cp <= 0x36f);
+            };
+            if (cur_text.items.len > 0 and boundary) {
+                try flushWord(allocator, &words, &cur_text, cur_start_ms, cur_end_ms, cur_prob_sum, cur_prob_n);
+                cur_prob_sum = 0;
+                cur_prob_n = 0;
             }
-        };
-
-        if (starts_new) {
-            try flushWord(allocator, &words, &cur_text, cur_start_ms, cur_end_ms, cur_prob_sum, cur_prob_n);
-            cur_prob_sum = 0.0;
-            cur_prob_n = 0;
+            const duration: usize = e_ms -| s_ms;
+            if (cur_text.items.len == 0) cur_start_ms = s_ms + @as(u32, @intCast(unit * duration / @max(1, units)));
+            if (!continuation) unit += 1;
+            cur_end_ms = if (units < 2) e_ms else s_ms + @as(u32, @intCast(unit * duration / units));
+            if (offset == 0 or cur_prob_n == 0) {
+                cur_prob_sum += prob;
+                cur_prob_n += 1;
+            }
+            try cur_text.appendSlice(allocator, fragment);
+            offset = end;
         }
-
-        if (cur_text.items.len == 0) {
-            cur_start_ms = s_ms;
-        }
-        cur_end_ms = @max(cur_end_ms, e_ms);
-        cur_prob_sum += prob;
-        cur_prob_n += 1;
-        try cur_text.appendSlice(allocator, piece);
     }
 
     try flushWord(allocator, &words, &cur_text, cur_start_ms, cur_end_ms, cur_prob_sum, cur_prob_n);
@@ -481,4 +489,20 @@ test "DTW jump intervals and cropped probabilities are independent of padding ma
 fn sentenceEnd(text: []const u8) bool {
     for ([_][]const u8{ ".", "!", "?", "。", "！", "？" }) |mark| if (std.mem.endsWith(u8, text, mark)) return true;
     return false;
+}
+
+test "multi-scalar tokens yield individual CJK timings" {
+    const a = std.testing.allocator;
+    const pieces = try a.alloc([]u8, 1);
+    pieces[0] = try a.dupe(u8, "你好。");
+    var tok = try tok_mod.Tokenizer.initFromTokens(a, pieces, 64);
+    defer tok.deinit(a);
+    const words = try groupTokensIntoWords(a, &tok, &.{0}, &.{1}, &.{0}, &.{6}, 0, 120, "zh");
+    defer {
+        for (words) |w| w.deinit(a);
+        a.free(words);
+    }
+    try std.testing.expectEqual(2, words.len);
+    try std.testing.expectEqualStrings("好。", words[1].text);
+    try std.testing.expectEqual(words[0].end_ms, words[1].start_ms);
 }

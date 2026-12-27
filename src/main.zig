@@ -631,6 +631,7 @@ fn actionStream(ctx: *cli.BaseCommand.ParseContext) !void {
     defer pcm.deinit(a);
     var previous: std.ArrayList(u8) = .empty;
     defer previous.deinit(a);
+    var previous_scalar: ?u21 = null;
     var chunk: [8192]u8 = undefined;
     while (true) {
         const n = stdin_file.readStreaming(app.io, &.{chunk[0..]}) catch |err| switch (err) {
@@ -643,7 +644,7 @@ fn actionStream(ctx: *cli.BaseCommand.ParseContext) !void {
         const upd = try session.pushPcm(mono);
         defer upd.deinit(a);
         if (upd.confirmed_text.len == 0 and (!ctx.wantsJson() or std.mem.eql(u8, previous.items, upd.tentative_text))) continue;
-        try writeStreamUpdate(app, upd, ctx.wantsJson(), false);
+        try writeStreamUpdate(app, &previous_scalar, upd, ctx.wantsJson(), false);
         previous.clearRetainingCapacity();
         try previous.appendSlice(a, upd.tentative_text);
     }
@@ -651,10 +652,10 @@ fn actionStream(ctx: *cli.BaseCommand.ParseContext) !void {
     defer a.free(tail);
     const last = try session.flushWithPcm(tail);
     defer last.deinit(a);
-    try writeStreamUpdate(app, last, ctx.wantsJson(), true);
+    try writeStreamUpdate(app, &previous_scalar, last, ctx.wantsJson(), true);
 }
 
-fn writeStreamUpdate(app: *const AppContext, upd: speech.StreamUpdate, json: bool, final: bool) !void {
+fn writeStreamUpdate(app: *const AppContext, previous_scalar: *?u21, upd: speech.StreamUpdate, json: bool, final: bool) !void {
     const a = app.allocator;
     if (json) {
         var jb: std.ArrayList(u8) = .empty;
@@ -666,8 +667,10 @@ fn writeStreamUpdate(app: *const AppContext, upd: speech.StreamUpdate, json: boo
         try jb.print(a, ",\"final\":{},\"cursor_ms\":{d}}}\n", .{ final, upd.audio_cursor_ms });
         try app.stdout.writeAll(jb.items);
     } else {
+        if (speech.unicode.joinAfter(previous_scalar.*, upd.confirmed_text)) try app.stdout.writeByte(' ');
         try app.stdout.writeAll(upd.confirmed_text);
-        try app.stdout.writeByte(if (final) '\n' else ' ');
+        if (upd.confirmed_text.len > 0) previous_scalar.* = speech.unicode.lastScalar(upd.confirmed_text);
+        if (final) try app.stdout.writeByte('\n');
     }
     try app.stdout.flush();
 }
