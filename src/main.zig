@@ -656,9 +656,7 @@ fn actionStream(ctx: *cli.BaseCommand.ParseContext) !void {
             else => return err,
         };
         if (n == 0) break;
-        const mono = try pcm.push(a, chunk[0..n], sample_rate, 1);
-        defer a.free(mono);
-        const upd = try session.pushPcm(mono);
+        const upd = try session.pushS16(&pcm, chunk[0..n], sample_rate, 1);
         defer upd.deinit(a);
         if (upd.confirmed_text.len == 0 and (!ctx.wantsJson() or std.mem.eql(u8, previous.items, upd.tentative_text))) continue;
         try writeStreamUpdate(app, &previous_scalar, upd, ctx.wantsJson(), false);

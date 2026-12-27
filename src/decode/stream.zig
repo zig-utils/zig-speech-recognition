@@ -131,6 +131,27 @@ pub const StreamSession = struct {
         return @floatCast(@sqrt(sq / @as(f64, @floatFromInt(samples.len))));
     }
 
+    /// A caller may supply an entire recording in one update. Convert in
+    /// short blocks and collect only the text needed for this update.
+    pub fn pushS16(self: *StreamSession, pcm: *@import("../audio/ingest.zig").PcmStream, bytes: []const u8, rate: u32, channels: u8) !StreamUpdate {
+        if (rate == 0 or channels == 0) return error.InvalidAudioFormat;
+        const a = self.allocator;
+        var committed: std.ArrayList(u8) = .empty;
+        defer committed.deinit(a);
+        const frames = @max(1, @min(8192, rate / 2));
+        const block_size = @as(usize, frames) * channels * 2;
+        var rest = bytes;
+        while (true) {
+            const n = @min(rest.len, block_size);
+            const block = try pcm.push(a, rest[0..n], rate, channels);
+            defer a.free(block);
+            try self.consume(block, &committed);
+            if (n == rest.len) break;
+            rest = rest[n..];
+        }
+        return self.update(&committed, false);
+    }
+
     pub fn pushPcm(self: *StreamSession, samples: []const f32) !StreamUpdate {
         const a = self.allocator;
         var committed: std.ArrayList(u8) = .empty;
@@ -143,6 +164,7 @@ pub const StreamSession = struct {
         const a = self.allocator;
         if (self.opts.agreement_n < 2 or self.opts.agreement_n > 8 or self.opts.step_ms == 0) return error.InvalidArgument;
         if (samples.len == 0) return;
+        if (samples.len > std.math.maxInt(u32) * @as(u64, 16) - self.total_samples_seen) return error.StreamTooLong;
         const window = @min(@as(usize, self.model.hparams.n_audio_ctx) * 320, @max(800, @as(usize, self.opts.max_window_ms) * 16));
         const step = @as(usize, self.opts.step_ms) * 16;
         if (step > window) return error.InvalidArgument;

@@ -145,7 +145,7 @@ fn mapError(err: anyerror) Status {
     if (err != error.InvalidRedactionCategory or last_err_buf[0] == 0) setLastError(@errorName(err));
     return switch (err) {
         error.OutOfMemory => .out_of_memory,
-        error.InvalidAudio, error.AudioTooShort, error.InvalidAudioFormat, error.TruncatedPcmFrame, error.AudioTooLarge => .invalid_audio,
+        error.InvalidAudio, error.StreamTooLong, error.AudioTooShort, error.InvalidAudioFormat, error.TruncatedPcmFrame, error.AudioTooLarge => .invalid_audio,
         error.MissingVocabulary, error.InvalidVocabulary, error.MissingLoraAlpha, error.InvalidLoraAlpha, error.InvalidLoraRank, error.NoMatchingAdapters, error.MissingAdapterPair, error.AdapterShapeMismatch, error.InvalidAdapterName, error.IncompleteAdapterSet, error.DuplicateAdapter, error.InvalidModel, error.InvalidGgml, error.InvalidGguf, error.InvalidSafetensors => .invalid_model,
         error.UnsupportedAdapterTarget, error.UnsupportedAdapterFormat, error.UnsupportedDtype, error.UnsupportedFormat, error.UnsupportedQuantType => .unsupported,
         error.UnsupportedLanguage, error.UnsupportedTask, error.InvalidVadOptions, error.StreamFormatChanged, error.InvalidOptionsSize, error.InvalidUtf8, error.UnmappedByte, error.InvalidRedactionCategory, error.InvalidArgument => .invalid_argument,
@@ -914,9 +914,7 @@ export fn zsr_stream_push_pcm_s16le_v1(
 
     const a = capiAllocator();
     const raw_bytes = std.mem.sliceAsBytes(s[0..sample_count]);
-    const mono = sh.pcm.push(a, raw_bytes, sample_rate, channels) catch |err| return mapError(err);
-    defer a.free(mono);
-    const upd = sh.session.pushPcm(mono) catch |err| return mapError(err);
+    const upd = sh.session.pushS16(&sh.pcm, raw_bytes, sample_rate, channels) catch |err| return mapError(err);
     defer upd.deinit(a);
     const owned = wrapStreamUpdate(a, upd) catch |err| return mapError(err);
     out.* = &owned.c_upd;
