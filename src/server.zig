@@ -467,7 +467,7 @@ const LiveStream = struct {
     deltas: [32][]u8 = undefined,
     head: usize = 0,
     count: usize = 0,
-    sent: usize = 0,
+    last_scalar: ?u21 = null,
     finished: bool = false,
     done: ?[]u8 = null,
     thread: ?std.Thread = null,
@@ -482,7 +482,7 @@ const LiveStream = struct {
         var event: std.ArrayList(u8) = .empty;
         defer event.deinit(self.a);
         try event.appendSlice(self.a, "{\"type\":\"transcript.text.delta\",\"delta\":");
-        const text = try std.mem.concat(self.a, u8, &.{ if (self.sent == 0) "" else " ", seg.text });
+        const text = try std.mem.concat(self.a, u8, &.{ if (speech.unicode.joinAfter(self.last_scalar, seg.text)) " " else "", seg.text });
         defer self.a.free(text);
         try speech.formats.appendJsonStr(self.a, &event, text);
         try event.print(self.a, ",\"start\":{d:.3},\"end\":{d:.3}}}", .{ @as(f64, @floatFromInt(seg.start_ms)) / 1000, @as(f64, @floatFromInt(seg.end_ms)) / 1000 });
@@ -491,7 +491,7 @@ const LiveStream = struct {
         if (self.count == self.deltas.len) return error.SlowConsumer;
         self.deltas[(self.head + self.count) % self.deltas.len] = try event.toOwnedSlice(self.a);
         self.count += 1;
-        self.sent += 1;
+        self.last_scalar = speech.unicode.lastScalar(seg.text);
         self.ready.broadcast();
     }
 
