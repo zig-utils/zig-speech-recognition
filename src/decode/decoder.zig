@@ -67,6 +67,7 @@ pub const DecodedChunk = struct {
     temperature_used: f32,
     /// True if temperature fallback >= 0.5 or hallucination triggered (signals poison rollback!).
     fallback_triggered: bool,
+    reached_limit: bool = false,
 
     pub fn deinit(self: *const DecodedChunk, allocator: std.mem.Allocator) void {
         allocator.free(self.tokens);
@@ -75,21 +76,19 @@ pub const DecodedChunk = struct {
     }
 };
 
-/// Compute exact Whisper gzip/zlib-equivalent compression ratio (`raw_len / compressed_len`)
-/// using pure-Zig `std.compress.flate`! Values > 2.4 reliably identify looping hallucinations.
-/// Short strings (< 24 bytes) mathematically cannot exceed 2.4x under raw deflate and skip setup.
+/// Whisper uses the complete zlib stream, including header and checksum.
 pub fn compressionRatio(allocator: std.mem.Allocator, text: []const u8) f32 {
-    if (text.len < 24) return 1.0;
-    var out = std.Io.Writer.Allocating.initCapacity(allocator, 256) catch return 1.0;
-    defer out.deinit();
+    if (text.len == 0) return 0;
+    _ = allocator;
+    var buf: [4096]u8 = undefined;
+    var out = std.Io.Writer.Discarding.init(&buf);
 
     var hist_buf: [std.compress.flate.max_window_len]u8 = undefined;
-    var comp = std.compress.flate.Compress.init(&out.writer, &hist_buf, .raw, .default) catch return 1.0;
+    var comp = std.compress.flate.Compress.init(&out.writer, &hist_buf, .zlib, .default) catch return 1.0;
     comp.writer.writeAll(text) catch return 1.0;
-    comp.writer.flush() catch return 1.0;
     comp.finish() catch return 1.0;
 
-    const comp_len = out.written().len;
+    const comp_len = out.fullCount();
     if (comp_len == 0) return 1.0;
     return @as(f32, @floatFromInt(text.len)) / @as(f32, @floatFromInt(comp_len));
 }
@@ -132,7 +131,7 @@ pub fn hasRepetitionLoop(tokens: []const u32) bool {
 /// Exact non-suppressed `[start, end)` output-vocabulary slice for the next decoder step:
 /// - `without_timestamps` or double-timestamp -> skip 1,501 timestamp rows
 /// - closing timestamp after text -> skip ALL 50,256 text rows (32x faster segment boundary!)
-/// - caps timestamps strictly at `max_audio_ms + 200ms` (skips ~1,100+ future-timestamp rows on short clips!)
+/// - caps timestamps strictly at `max_audio_ms +| 200ms` (skips ~1,100+ future-timestamp rows on short clips!)
 inline fn computeVocabRange(model: *const WhisperModel, generated: []const u32, opts: DecodeOptions, max_audio_ms: u32) struct { start: usize, end: usize } {
     const n_vocab: usize = model.hparams.n_vocab;
     const sp = model.tokenizer.special;
@@ -140,7 +139,7 @@ inline fn computeVocabRange(model: *const WhisperModel, generated: []const u32, 
     if (opts.without_timestamps) {
         return .{ .start = 0, .end = ts_begin };
     }
-    const max_ts_end: usize = @min(n_vocab, ts_begin + ((max_audio_ms + 200) / 20) + 1);
+    const max_ts_end: usize = @min(n_vocab, ts_begin + ((max_audio_ms +| 200) / 20) + 1);
     if (generated.len >= 1 and sp.isTimestamp(generated[generated.len - 1])) {
         const penult_ts = generated.len < 2 or sp.isTimestamp(generated[generated.len - 2]);
         if (penult_ts) {
@@ -255,7 +254,7 @@ pub fn applyLogitRules(
 
     // Initial timestamp cap
     if (generated.len == 0) {
-        const max_init_idx = ts_begin + (opts.max_initial_timestamp_ms / 20);
+        const max_init_idx = ts_begin + (@min(opts.max_initial_timestamp_ms, max_audio_ms) / 20);
         if (max_init_idx + 1 < logits.len) {
             @memset(logits[max_init_idx + 1 ..], neg_inf);
         }
@@ -265,7 +264,7 @@ pub fn applyLogitRules(
     }
 
     // Cap timestamps beyond audio duration (+200ms margin)
-    const max_ts_idx = ts_begin + ((max_audio_ms + 200) / 20);
+    const max_ts_idx = ts_begin + ((max_audio_ms +| 200) / 20);
     if (max_ts_idx + 1 < logits.len) {
         @memset(logits[max_ts_idx + 1 ..], neg_inf);
     }
@@ -429,7 +428,7 @@ pub fn decodeWithScratch(allocator: std.mem.Allocator, model: *const WhisperMode
         for (0..n_samples) |si| {
             const cand = try decodeOnce(scratch, allocator, model, cross_kv, prompt, lang_code, lang_prob, audio_duration_ms, temp, ti * 31 + si, opts);
             if (attempt) |prev| {
-                if (cand.avg_logprob > prev.avg_logprob) {
+                if (prefer(cand, prev, opts)) {
                     prev.deinit(allocator);
                     attempt = cand;
                 } else {
@@ -443,7 +442,7 @@ pub fn decodeWithScratch(allocator: std.mem.Allocator, model: *const WhisperMode
 
         const high_comp = cur.compression_ratio > opts.compression_ratio_threshold;
         const low_lp = cur.avg_logprob < opts.logprob_threshold;
-        const is_silent = cur.no_speech_prob > opts.no_speech_threshold and low_lp;
+        const is_silent = cur.no_speech_prob > opts.no_speech_threshold and low_lp and best_attempt == null;
 
         if (is_silent) {
             cur.deinit(allocator);
@@ -461,15 +460,33 @@ pub fn decodeWithScratch(allocator: std.mem.Allocator, model: *const WhisperMode
                 .fallback_triggered = false,
             };
         }
-        if (!high_comp and !low_lp) {
+        if (!high_comp and !low_lp and !hasRepetitionLoop(cur.tokens)) {
             if (best_attempt) |ba| ba.deinit(allocator);
             return cur;
         }
-        if (best_attempt) |ba| ba.deinit(allocator);
+        if (best_attempt) |ba| {
+            if (!prefer(cur, ba, opts)) {
+                cur.deinit(allocator);
+                continue;
+            }
+            ba.deinit(allocator);
+        }
         best_attempt = cur;
     }
 
     return best_attempt.?;
+}
+
+fn prefer(c: DecodedChunk, prev: DecodedChunk, opts: DecodeOptions) bool {
+    const loop = hasRepetitionLoop(c.tokens);
+    if (loop != hasRepetitionLoop(prev.tokens)) return !loop;
+    const compressed = c.compression_ratio > opts.compression_ratio_threshold;
+    if (compressed != (prev.compression_ratio > opts.compression_ratio_threshold)) return !compressed;
+    return c.avg_logprob > prev.avg_logprob;
+}
+
+fn averageScore(total: f64, count: usize, eot: bool) f32 {
+    return @floatCast(total / @as(f64, @floatFromInt(@max(1, count + @as(usize, @intFromBool(eot))))));
 }
 
 pub fn canSpeculate(temperature: f32, beam_size: usize) bool {
@@ -526,12 +543,17 @@ fn decodeOnce(
     var prng = std.Random.DefaultPrng.init(0x9e37_79b9_7f4a_7c15 ^ @as(u64, seed_salt) * 1337);
     const rng = prng.random();
     var sum_logprob: f64 = 0.0;
+    var ended = false;
     const max_steps = @min(opts.max_tokens, h.n_text_ctx -| prompt.len);
 
     for (0..max_steps) |_| {
         applyLogitRules(model, logits, tokens.items, opts, audio_duration_ms);
         const picked = pickToken(logits, temp, rng);
-        if (picked.id == sp.eot) break;
+        if (picked.id == sp.eot) {
+            sum_logprob += picked.logprob;
+            ended = true;
+            break;
+        }
 
         try tokens.append(allocator, picked.id);
         try probs.append(allocator, @exp(picked.logprob));
@@ -549,11 +571,7 @@ fn decodeOnce(
     const text = try model.tokenizer.decode(allocator, tokens.items);
     errdefer allocator.free(text);
     const comp_ratio = compressionRatio(allocator, text);
-    const avg_lp: f32 = if (tokens.items.len > 0)
-        @floatCast(sum_logprob / @as(f64, @floatFromInt(tokens.items.len)))
-    else
-        0.0;
-
+    const avg_lp = averageScore(sum_logprob, tokens.items.len, ended);
     const owned_tokens = try tokens.toOwnedSlice(allocator);
     errdefer allocator.free(owned_tokens);
     return .{
@@ -563,6 +581,7 @@ fn decodeOnce(
         .language = lang_code,
         .language_prob = lang_prob,
         .avg_logprob = avg_lp,
+        .reached_limit = !ended and owned_tokens.len == max_steps,
         .no_speech_prob = no_speech_prob,
         .compression_ratio = comp_ratio,
         .temperature_used = temp,
@@ -612,6 +631,7 @@ fn decodeSpeculative(
     errdefer probs.deinit(allocator);
 
     var sum_logprob: f64 = 0.0;
+    var ended = false;
     const max_steps = @min(opts.max_tokens, th.n_text_ctx -| prompt.len);
     var prng = std.Random.DefaultPrng.init(0);
 
@@ -626,7 +646,7 @@ fn decodeSpeculative(
             .text = text,
             .language = lang_code,
             .language_prob = lang_prob,
-            .avg_logprob = 0.0,
+            .avg_logprob = next_tok.logprob,
             .no_speech_prob = no_speech_prob,
             .compression_ratio = 1.0,
             .temperature_used = 0.0,
@@ -642,8 +662,9 @@ fn decodeSpeculative(
     var draft_hist: std.ArrayList(u32) = .empty;
     defer draft_hist.deinit(allocator);
 
+    var width: usize = K;
     while (tokens.items.len < max_steps) {
-        const k_step = @min(K, max_steps - tokens.items.len - 1);
+        const k_step = @min(width, max_steps - tokens.items.len - 1);
         // 1. Draft K tokens cheaply starting from the last accepted token
         const base_t_kv_len = t_kv.len;
         const last_accepted = tokens.items[tokens.items.len - 1];
@@ -679,7 +700,7 @@ fn decodeSpeculative(
         const spec_vocab_end: usize = if (opts.without_timestamps)
             ts_begin
         else
-            @min(@as(usize, th.n_vocab), ts_begin + ((audio_duration_ms + 200) / 20) + 1);
+            @min(@as(usize, th.n_vocab), ts_begin + ((audio_duration_ms +| 200) / 20) + 1);
         try engine.decodeTokensRangeWithWorkspace(allocator, &scratch.ws, target, verify_buf[0..batch_len], target_cross, t_kv, t_logits[0 .. batch_len * th.n_vocab], true, 0, spec_vocab_end, null, opts.n_threads);
 
         // 3. Accept every matching drafted token; on first mismatch, take target's exact correction and rollback KV!
@@ -690,6 +711,8 @@ fn decodeSpeculative(
             applyLogitRules(target, row, tokens.items, opts, audio_duration_ms);
             const tp = pickToken(row, 0.0, prng.random());
             if (tp.id == sp.eot) {
+                sum_logprob += tp.logprob;
+                ended = true;
                 hit_eot = true;
                 break;
             }
@@ -710,6 +733,9 @@ fn decodeSpeculative(
         t_kv.truncate(base_t_kv_len + accepted);
         d_kv.truncate(base_t_kv_len + accepted);
         if (hit_eot) break;
+        if (n_drafted > 0) {
+            if (accepted == 1) width = @max(1, width / 2) else if (accepted > n_drafted) width = @min(K, width + 1);
+        }
     }
 
     const text = try target.tokenizer.decode(allocator, tokens.items);
@@ -722,7 +748,8 @@ fn decodeSpeculative(
         .text = text,
         .language = lang_code,
         .language_prob = lang_prob,
-        .avg_logprob = if (owned_tokens.len > 0) @floatCast(sum_logprob / @as(f64, @floatFromInt(owned_tokens.len))) else 0.0,
+        .avg_logprob = averageScore(sum_logprob, owned_tokens.len, ended),
+        .reached_limit = !ended and owned_tokens.len == max_steps,
         .no_speech_prob = no_speech_prob,
         .compression_ratio = compressionRatio(allocator, text),
         .temperature_used = 0.0,
@@ -836,21 +863,7 @@ fn decodeBeamSearch(
                 beams[bi].kv = try SelfKVCache.init(allocator, h.n_text_layer, capacity, h.n_text_state);
                 beams[bi].kv.?.copyPrefixFrom(&scratch.kv.?);
             }
-            if (beams[bi].kv.?.len + 1 >= h.n_text_ctx or hasRepetitionLoop(beams[bi].tokens.items)) {
-                const len_f: f64 = @floatFromInt(@max(beams[bi].tokens.items.len, 1));
-                const norm = beams[bi].score / math.pow(f64, len_f, @as(f64, opts.length_penalty));
-                try finished.ensureUnusedCapacity(allocator, 1);
-                const toks = try allocator.dupe(u32, beams[bi].tokens.items);
-                errdefer allocator.free(toks);
-                const ps = try allocator.dupe(f32, beams[bi].probs.items);
-                finished.appendAssumeCapacity(.{
-                    .tokens = toks,
-                    .probs = ps,
-                    .score = beams[bi].score,
-                    .norm_score = norm,
-                });
-                continue;
-            }
+            if (hasRepetitionLoop(beams[bi].tokens.items)) continue;
             const last_t = beams[bi].tokens.items[beams[bi].tokens.items.len - 1];
             const bvr = computeVocabRange(model, beams[bi].tokens.items, opts, audio_duration_ms);
             try engine.decodeTokensRangeWithWorkspace(allocator, &ws, model, &.{last_t}, cross_kv, &beams[bi].kv.?, logits, false, bvr.start, bvr.end, null, opts.n_threads);
@@ -888,7 +901,7 @@ fn decodeBeamSearch(
             const p = &beams[cand.parent];
             if (cand.tok == sp.eot) {
                 if (finished.items.len < max_finished) {
-                    const len_f: f64 = @floatFromInt(@max(p.tokens.items.len, 1));
+                    const len_f: f64 = @floatFromInt(p.tokens.items.len + 1);
                     const norm = cand.total_score / math.pow(f64, len_f, @as(f64, opts.length_penalty));
                     try finished.ensureUnusedCapacity(allocator, 1);
                     const toks = try allocator.dupe(u32, p.tokens.items);
@@ -970,11 +983,7 @@ fn decodeBeamSearch(
 
     const text = try model.tokenizer.decode(allocator, best_toks);
     errdefer allocator.free(text);
-    const avg_lp: f32 = if (best_toks.len > 0)
-        @floatCast(best_score / @as(f64, @floatFromInt(best_toks.len)))
-    else
-        0.0;
-
+    const avg_lp = averageScore(best_score, best_toks.len, finished.items.len != 0);
     const owned = try allocator.dupe(u32, best_toks);
     errdefer allocator.free(owned);
     return .{
@@ -988,6 +997,7 @@ fn decodeBeamSearch(
         .compression_ratio = compressionRatio(allocator, text),
         .temperature_used = 0.0,
         .fallback_triggered = hasRepetitionLoop(best_toks),
+        .reached_limit = finished.items.len == 0 and best_toks.len == max_steps,
     };
 }
 
@@ -1181,6 +1191,8 @@ test "compressionRatio detects repetitive hallucinations and hasRepetitionLoop c
     const a = std.testing.allocator;
     const normal = "The quick brown fox jumps over the lazy dog near the riverbank.";
     const spam = "Thank you for watching! Thank you for watching! Thank you for watching! Thank you for watching! Thank you for watching!";
+    try std.testing.expect(compressionRatio(a, "aaaaaaaaaaaaaaaaaaaaaaaa") <= 2.4);
+    try std.testing.expectEqual(@as(f32, -1), averageScore(-3, 2, true));
     const r_norm = compressionRatio(a, normal);
     const r_spam = compressionRatio(a, spam);
     try std.testing.expect(r_spam > r_norm);
