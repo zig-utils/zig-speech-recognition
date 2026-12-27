@@ -7,10 +7,13 @@ const tok_mod = @import("../model/tokenizer.zig");
 
 pub const HotwordTrie = struct {
     const Set = std.AutoHashMapUnmanaged(u32, void);
+    const Node = struct {
+        edges: std.AutoHashMapUnmanaged(u32, usize) = .empty,
+        next: Set = .empty,
+        fail: usize = 0,
+    };
     sequences: [][]u32,
-    // Keys borrow bytes from sequences. Every set includes the continuations
-    // of its proper suffixes, so decoding only needs the longest match.
-    prefixes: std.StringHashMap(Set),
+    nodes: []Node,
     max_prefix: usize,
     boost: f32 = 2.5,
 
@@ -26,11 +29,13 @@ pub const HotwordTrie = struct {
             seqs.deinit(allocator);
         }
 
+        var seen = std.StringHashMap(void).init(allocator);
+        defer seen.deinit();
         const addUnique = struct {
-            fn push(a: std.mem.Allocator, list: *std.ArrayList([]u32), tok: *const tok_mod.Tokenizer, s: []const u8) !void {
+            fn push(a: std.mem.Allocator, unique: *std.StringHashMap(void), list: *std.ArrayList([]u32), tok: *const tok_mod.Tokenizer, s: []const u8) !void {
                 const enc = try tok.encode(a, s);
                 errdefer a.free(enc);
-                if (enc.len == 0) {
+                if (enc.len == 0 or (try unique.getOrPut(std.mem.sliceAsBytes(enc))).found_existing) {
                     a.free(enc);
                     return;
                 }
@@ -43,20 +48,20 @@ pub const HotwordTrie = struct {
             if (phrase.len == 0) continue;
 
             // Variant 1 & 2: exact bare + leading-space phrase
-            try addUnique(allocator, &seqs, tokenizer, phrase);
+            try addUnique(allocator, &seen, &seqs, tokenizer, phrase);
             const spaced_str = try std.fmt.allocPrint(allocator, " {s}", .{phrase});
             defer allocator.free(spaced_str);
-            try addUnique(allocator, &seqs, tokenizer, spaced_str);
+            try addUnique(allocator, &seen, &seqs, tokenizer, spaced_str);
 
             // Variant 3 & 4: lowercase bare + leading-space phrase (improves mid-sentence recall!)
             const lower_str = try allocator.alloc(u8, phrase.len);
             defer allocator.free(lower_str);
             for (phrase, 0..) |c, i| lower_str[i] = std.ascii.toLower(c);
             if (!std.mem.eql(u8, lower_str, phrase)) {
-                try addUnique(allocator, &seqs, tokenizer, lower_str);
+                try addUnique(allocator, &seen, &seqs, tokenizer, lower_str);
                 const lower_spaced = try std.fmt.allocPrint(allocator, " {s}", .{lower_str});
                 defer allocator.free(lower_spaced);
-                try addUnique(allocator, &seqs, tokenizer, lower_spaced);
+                try addUnique(allocator, &seen, &seqs, tokenizer, lower_spaced);
             }
 
             // Variant 5 & 6: Title-Case bare + leading-space phrase (improves sentence-start recall!)
@@ -64,45 +69,80 @@ pub const HotwordTrie = struct {
                 const title_str = try allocator.dupe(u8, phrase);
                 defer allocator.free(title_str);
                 title_str[0] = std.ascii.toUpper(title_str[0]);
-                try addUnique(allocator, &seqs, tokenizer, title_str);
+                try addUnique(allocator, &seen, &seqs, tokenizer, title_str);
                 const title_spaced = try std.fmt.allocPrint(allocator, " {s}", .{title_str});
                 defer allocator.free(title_spaced);
-                try addUnique(allocator, &seqs, tokenizer, title_spaced);
+                try addUnique(allocator, &seen, &seqs, tokenizer, title_spaced);
             }
         }
 
-        var index = std.StringHashMap(Set).init(allocator);
-        errdefer freeIndex(allocator, &index);
+        var nodes: std.ArrayList(Node) = .empty;
+        errdefer {
+            freeNodes(allocator, nodes.items);
+            nodes.deinit(allocator);
+        }
+        try nodes.append(allocator, .{});
         var longest: usize = 0;
         for (seqs.items) |seq| {
             longest = @max(longest, seq.len - 1);
+            var at: usize = 0;
             for (seq, 0..) |id, i| {
-                const slot = try index.getOrPut(std.mem.sliceAsBytes(seq[0..i]));
-                if (!slot.found_existing) slot.value_ptr.* = .empty;
-                try slot.value_ptr.put(allocator, id, {});
+                try nodes.items[at].next.put(allocator, id, {});
+                if (i + 1 == seq.len) break;
+                const entry = try nodes.items[at].edges.getOrPut(allocator, id);
+                if (!entry.found_existing) {
+                    entry.value_ptr.* = nodes.items.len;
+                    at = nodes.items.len;
+                    try nodes.append(allocator, .{});
+                } else at = entry.value_ptr.*;
             }
         }
-        var it = index.iterator();
-        while (it.next()) |entry| {
-            const key = entry.key_ptr.*;
-            var skip: usize = @sizeOf(u32);
-            while (skip < key.len) : (skip += @sizeOf(u32)) {
-                const suffix = index.get(key[skip..]) orelse continue;
-                var tokens = suffix.keyIterator();
-                while (tokens.next()) |tok| try entry.value_ptr.put(allocator, tok.*, {});
+        // Breadth-first failure links avoid rehashing every suffix of every prefix.
+        var queue: std.ArrayList(usize) = .empty;
+        defer queue.deinit(allocator);
+        try queue.append(allocator, 0);
+        var qi: usize = 0;
+        while (qi < queue.items.len) : (qi += 1) {
+            const parent = queue.items[qi];
+            var it = nodes.items[parent].edges.iterator();
+            while (it.next()) |edge| {
+                const child = edge.value_ptr.*;
+                try queue.append(allocator, child);
+                if (parent == 0) continue;
+                const f = advance(nodes.items, nodes.items[parent].fail, edge.key_ptr.*);
+                nodes.items[child].fail = f;
+                if (f != 0) {
+                    var inherited = nodes.items[f].next.keyIterator();
+                    while (inherited.next()) |id| try nodes.items[child].next.put(allocator, id.*, {});
+                }
             }
         }
-        return .{ .sequences = try seqs.toOwnedSlice(allocator), .prefixes = index, .max_prefix = longest, .boost = boost };
+        const owned = try seqs.toOwnedSlice(allocator);
+        errdefer {
+            for (owned) |seq| allocator.free(seq);
+            allocator.free(owned);
+        }
+        return .{ .sequences = owned, .nodes = try nodes.toOwnedSlice(allocator), .max_prefix = longest, .boost = boost };
     }
 
-    fn freeIndex(a: std.mem.Allocator, index: *std.StringHashMap(Set)) void {
-        var it = index.valueIterator();
-        while (it.next()) |set| set.deinit(a);
-        index.deinit();
+    fn advance(nodes: []const Node, start: usize, id: u32) usize {
+        var at = start;
+        while (true) {
+            if (nodes[at].edges.get(id)) |next| return next;
+            if (at == 0) return 0;
+            at = nodes[at].fail;
+        }
+    }
+    fn freeNodes(a: std.mem.Allocator, nodes: []Node) void {
+        for (nodes) |*node| {
+            node.edges.deinit(a);
+            node.next.deinit(a);
+        }
     }
 
     pub fn deinit(self: *HotwordTrie, allocator: std.mem.Allocator) void {
-        freeIndex(allocator, &self.prefixes);
+        freeNodes(allocator, self.nodes);
+        allocator.free(self.nodes);
         for (self.sequences) |s| allocator.free(s);
         allocator.free(self.sequences);
         self.* = undefined;
@@ -110,13 +150,10 @@ pub const HotwordTrie = struct {
 
     pub fn applyBias(self: *const HotwordTrie, history: []const u32, logits: []f32) void {
         if (self.boost == 0) return;
-        const initial = self.prefixes.get("") orelse return;
-        var continuations: Set = .empty;
-        var i = history.len -| self.max_prefix;
-        while (i < history.len) : (i += 1) {
-            continuations = self.prefixes.get(std.mem.sliceAsBytes(history[i..])) orelse continue;
-            break;
-        }
+        const initial = self.nodes[0].next;
+        var at: usize = 0;
+        for (history[history.len -| self.max_prefix..]) |id| at = advance(self.nodes, at, id);
+        const continuations: Set = if (at == 0) .empty else self.nodes[at].next;
         var it = continuations.keyIterator();
         while (it.next()) |id| {
             if (id.* < logits.len) logits[id.*] += self.boost;
@@ -165,6 +202,7 @@ test "more than 128 hotword continuations receive exactly one boost" {
     defer tok.deinit(a);
     var trie = try HotwordTrie.init(a, &tok, &phrases, 3);
     defer trie.deinit(a);
+    try std.testing.expectEqual(258, trie.sequences.len);
     var logits: [256]f32 = @splat(0);
     trie.applyBias(&.{129}, &logits);
     for (logits[0..129]) |v| try std.testing.expectEqual(@as(f32, 3), v);
