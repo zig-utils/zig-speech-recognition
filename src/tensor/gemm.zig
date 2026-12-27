@@ -10,6 +10,15 @@ const tensor_mod = @import("Tensor.zig");
 const metal = @import("metal.zig");
 const thread_pool = @import("thread_pool.zig");
 
+// Bounded conversion lanes for transient weights and cache misses. Scratch
+// never aliases another request and is released before adapter application.
+const ConversionLane = struct {
+    var pool: [4]ConversionLane = @splat(.{});
+    var next: std.atomic.Value(usize) = .init(0);
+    lock: std.Io.Mutex = .init,
+    data: [256 * 1024]f32 = undefined,
+};
+
 const WeightMatrix = tensor_mod.WeightMatrix;
 
 const CblasRowMajor: c_int = 101;
@@ -416,48 +425,60 @@ pub fn linearForwardEx(
     // Parallel-dequantizes 256 weight rows at a time into L2 scratch and fires Apple AMX (~2 TFLOPS).
     if (comptime build_options.use_accelerate and builtin.os.tag == .macos) {
         if (full_range and m >= 32 and m * n * k >= 262_144) {
-            const tile_n: usize = @min(n, 256);
-            if (std.heap.smp_allocator.alloc(f32, tile_n * k)) |w_tile| {
-                defer std.heap.smp_allocator.free(w_tile);
-                const DeqCtx = struct { w: *const WeightMatrix, j0: usize, k: usize, dst: []f32 };
-                const amx_workers = @min(@max(n_threads, 1), thread_pool.MaxWorkers);
-                var j0: usize = 0;
-                while (j0 < n) : (j0 += tile_n) {
-                    const rows = @min(tile_n, n - j0);
-                    if (amx_workers > 1 and rows >= 32) {
-                        var dctx = DeqCtx{ .w = w, .j0 = j0, .k = k, .dst = w_tile };
-                        thread_pool.parallelFor(rows, 16, amx_workers, @ptrCast(&dctx), struct {
-                            fn run(raw: *anyopaque, r: usize) void {
-                                const c: *const DeqCtx = @ptrCast(@alignCast(raw));
-                                quant.dequantizeRow(c.w.qtype, c.w.rowSlice(c.j0 + r), c.dst[r * c.k .. (r + 1) * c.k]);
+            if (w.pack) |p| if (p.get(w)) |wf| {
+                sgemm(false, true, m, n, k, 1, x, k, wf, k, 0, y, n);
+                addBiasSimd(m, n, bias, y);
+                applyLoraResidual(m, w, x, y);
+                return;
+            };
+            const lane = &ConversionLane.pool[ConversionLane.next.fetchAdd(1, .monotonic) % ConversionLane.pool.len];
+            const tile_n = @min(n, 256, lane.data.len / k);
+            if (tile_n > 0) {
+                {
+                    const io = std.Io.Threaded.global_single_threaded.io();
+                    lane.lock.lockUncancelable(io);
+                    defer lane.lock.unlock(io);
+                    const w_tile = lane.data[0 .. tile_n * k];
+                    const DeqCtx = struct { w: *const WeightMatrix, j0: usize, k: usize, dst: []f32 };
+                    const amx_workers = @min(@max(n_threads, 1), thread_pool.MaxWorkers);
+                    var j0: usize = 0;
+                    while (j0 < n) : (j0 += tile_n) {
+                        const rows = @min(tile_n, n - j0);
+                        if (amx_workers > 1 and rows >= 32) {
+                            var dctx = DeqCtx{ .w = w, .j0 = j0, .k = k, .dst = w_tile };
+                            thread_pool.parallelFor(rows, 16, amx_workers, @ptrCast(&dctx), struct {
+                                fn run(raw: *anyopaque, r: usize) void {
+                                    const c: *const DeqCtx = @ptrCast(@alignCast(raw));
+                                    quant.dequantizeRow(c.w.qtype, c.w.rowSlice(c.j0 + r), c.dst[r * c.k .. (r + 1) * c.k]);
+                                }
+                            }.run);
+                        } else {
+                            for (0..rows) |r| {
+                                quant.dequantizeRow(w.qtype, w.rowSlice(j0 + r), w_tile[r * k .. (r + 1) * k]);
                             }
-                        }.run);
-                    } else {
-                        for (0..rows) |r| {
-                            quant.dequantizeRow(w.qtype, w.rowSlice(j0 + r), w_tile[r * k .. (r + 1) * k]);
                         }
+                        cblas_sgemm(
+                            CblasRowMajor,
+                            CblasNoTrans,
+                            CblasTrans,
+                            @intCast(m),
+                            @intCast(rows),
+                            @intCast(k),
+                            1.0,
+                            x.ptr,
+                            @intCast(k),
+                            w_tile.ptr,
+                            @intCast(k),
+                            0.0,
+                            y.ptr + j0,
+                            @intCast(n),
+                        );
                     }
-                    cblas_sgemm(
-                        CblasRowMajor,
-                        CblasNoTrans,
-                        CblasTrans,
-                        @intCast(m),
-                        @intCast(rows),
-                        @intCast(k),
-                        1.0,
-                        x.ptr,
-                        @intCast(k),
-                        w_tile.ptr,
-                        @intCast(k),
-                        0.0,
-                        y.ptr + j0,
-                        @intCast(n),
-                    );
                 }
                 addBiasSimd(m, n, bias, y);
                 applyLoraResidual(m, w, x, y);
                 return;
-            } else |_| {}
+            }
         }
     }
 
@@ -996,4 +1017,16 @@ test "worker scheduling preserves full-width arithmetic for parallel projections
     @memset(y, 42);
     linearForwardMulti(m, x, &.{ .{ .w = &w, .bias = null, .y = y[0 .. m * n] }, .{ .w = &w, .bias = null, .y = y[m * n ..] } }, 8);
     for (y) |v| try std.testing.expectEqual(0, v);
+}
+
+test "Accelerate packing reuses an immutable matrix and invalidates on edit" {
+    if (!build_options.use_accelerate or builtin.os.tag != .macos) return error.SkipZigTest;
+    const a = std.testing.allocator;
+    var w = try WeightMatrix.initEmpty(a, 128, 64, .f16);
+    defer w.deinit(a);
+    w.pack = try tensor_mod.Packed.create(a, .f16, w.rows, w.cols);
+    const first = w.pack.?.get(&w).?;
+    try std.testing.expect(first.ptr == w.pack.?.get(&w).?.ptr);
+    std.mem.writeInt(u16, w.mutableBytes()[0..2], 0x3c00, .little);
+    try std.testing.expectEqual(@as(f32, 1), w.pack.?.get(&w).?[0]);
 }

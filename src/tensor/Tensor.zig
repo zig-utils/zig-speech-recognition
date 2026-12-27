@@ -82,6 +82,52 @@ pub const LoraAdapter = struct {
     }
 };
 
+/// Only immutable checkpoint weights may retain a converted copy. Limit
+/// total resident expansion and exclude outsized heads from the cache.
+pub const Packed = struct {
+    const budget = 128 * 1024 * 1024;
+    var reserved: std.atomic.Value(usize) = .init(0);
+    lock: std.Io.Mutex = .init,
+    data: []f32 = &.{},
+
+    pub fn create(a: std.mem.Allocator, q: QuantType, rows: usize, cols: usize) !?*Packed {
+        if (!@import("build_options").use_accelerate or @import("builtin").os.tag != .macos or q == .f32 or rows * cols > budget / 32) return null;
+        const p = try a.create(Packed);
+        p.* = .{};
+        return p;
+    }
+
+    pub fn get(self: *Packed, w: *const WeightMatrix) ?[]const f32 {
+        const io = std.Io.Threaded.global_single_threaded.io();
+        self.lock.lockUncancelable(io);
+        defer self.lock.unlock(io);
+        if (self.data.len != 0) return self.data;
+        const size = w.rows * w.cols * @sizeOf(f32);
+        if (reserved.fetchAdd(size, .monotonic) > budget - size) {
+            _ = reserved.fetchSub(size, .monotonic);
+            return null;
+        }
+        self.data = w.toF32Alloc(std.heap.smp_allocator) catch {
+            _ = reserved.fetchSub(size, .monotonic);
+            return null;
+        };
+        return self.data;
+    }
+
+    fn clear(self: *Packed) void {
+        if (self.data.len != 0) {
+            std.heap.smp_allocator.free(self.data);
+            _ = reserved.fetchSub(self.data.len * @sizeOf(f32), .monotonic);
+            self.data = &.{};
+        }
+    }
+
+    pub fn destroy(self: *Packed, a: std.mem.Allocator) void {
+        self.clear();
+        a.destroy(self);
+    }
+};
+
 /// Resident linear weight matrix `[rows (out_features), cols (in_features)]` stored directly
 /// in its native quantization format (`F32`, `F16`, `BF16`, `Q8_0`, `Q4_0`, `Q5_0`, `Q2_K..Q6_K`)
 /// so quantized models consume 4x–8x less RAM without upcasting to FP32.
@@ -92,6 +138,7 @@ pub const WeightMatrix = struct {
     bytes: []const u8 = &.{},
     owned: bool = true,
     lora: ?LoraAdapter = null,
+    pack: ?*Packed = null,
     gpu: ?*@import("metal.zig").Storage = null,
 
     pub fn initEmpty(allocator: std.mem.Allocator, rows: usize, cols: usize, qtype: QuantType) !WeightMatrix {
@@ -108,6 +155,7 @@ pub const WeightMatrix = struct {
     }
 
     pub fn deinit(self: *WeightMatrix, allocator: std.mem.Allocator) void {
+        if (self.pack) |p| p.destroy(allocator);
         if (self.gpu) |gpu| gpu.destroy(allocator);
         if (self.owned and self.bytes.len > 0) allocator.free(@constCast(self.bytes));
         if (self.lora) |*l| l.deinit(allocator);
@@ -125,6 +173,7 @@ pub const WeightMatrix = struct {
 
     pub fn mutableBytes(self: *WeightMatrix) []u8 {
         std.debug.assert(self.owned);
+        if (self.pack) |p| p.clear();
         return @constCast(self.bytes);
     }
 
