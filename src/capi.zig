@@ -887,8 +887,10 @@ export fn zsr_stream_push_pcm_f32_v1(
     const s = samples_16k orelse return mapError(error.InvalidArgument);
     const out = out_update orelse return mapError(error.InvalidArgument);
     const a = capiAllocator();
-    if (sh.pcm.rate != 0) return mapError(error.StreamFormatChanged);
+    if (sh.pcm.rate != 0 and (sh.pcm.rate != 16000 or sh.pcm.channels != 1 or sh.pcm.pending.items.len != 0)) return mapError(error.StreamFormatChanged);
     const upd = sh.session.pushPcm(s[0..sample_count]) catch |err| return mapError(err);
+    sh.pcm.rate = 16000;
+    sh.pcm.channels = 1;
     defer upd.deinit(a);
     const owned = wrapStreamUpdate(a, upd) catch |err| return mapError(err);
     out.* = &owned.c_upd;
@@ -1009,6 +1011,10 @@ test "C ABI version, synthetic model, transcribe PCM, and stream lifecycle" {
     defer zsr_stream_update_free_v1(upd);
     try std.testing.expect(upd != null);
 
+    var rejected: ?*StreamUpdateC = null;
+    try std.testing.expectEqual(Status.invalid_argument, zsr_stream_push_pcm_s16le_v1(stream, &pcm_s16, pcm_s16.len, 48000, 2, &rejected));
+    const bad = [_]f32{std.math.nan(f32)};
+    try std.testing.expectEqual(Status.invalid_audio, zsr_stream_push_pcm_f32_v1(stream, &bad, 1, &rejected));
     var upd_s16: ?*StreamUpdateC = null;
     try std.testing.expectEqual(Status.ok, zsr_stream_push_pcm_s16le_v1(stream, &pcm_s16, pcm_s16.len, 16000, 1, &upd_s16));
     defer zsr_stream_update_free_v1(upd_s16);

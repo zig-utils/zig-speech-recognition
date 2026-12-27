@@ -131,6 +131,7 @@ pub const StreamSession = struct {
         const a = self.allocator;
         const window = @min(@as(usize, self.model.hparams.n_audio_ctx) * 320, @max(800, @as(usize, self.opts.max_window_ms) * 16));
         const step = @min(window, @max(3200, @as(usize, self.opts.step_ms) * 16));
+        try @import("../audio/ingest.zig").validateSamples(samples);
         var remaining = samples;
         while (remaining.len != 0) {
             const take = @min(remaining.len, step - self.samples_since_decode, window - self.pcm_buf.items.len);

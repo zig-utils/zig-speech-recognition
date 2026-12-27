@@ -135,6 +135,7 @@ zsr_status_t zsr_stream_new_ex_v1(
     const char *language,
     zsr_stream_t **out_stream
 );
+/* Rate and channel count are fixed until flush. F32 and S16 may alternate at 16 kHz mono on complete frames. */
 zsr_status_t zsr_stream_push_pcm_f32_v1(zsr_stream_t *stream, const float *samples_16k, size_t sample_count, zsr_stream_update_v1 **out_update);
 zsr_status_t zsr_stream_push_pcm_s16le_v1(zsr_stream_t *stream, const int16_t *samples, size_t sample_count, uint32_t sample_rate, uint8_t channels, zsr_stream_update_v1 **out_update);
 zsr_status_t zsr_stream_flush_v1(zsr_stream_t *stream, zsr_stream_update_v1 **out_update);

@@ -70,6 +70,7 @@ pub fn loadMono16kFromBytes(
     }
     errdefer allocator.free(out_samples);
 
+    try validateSamples(out_samples);
     applyPreprocess(out_samples, opts);
     return .{
         .samples = out_samples,
@@ -269,6 +270,7 @@ pub fn fromRawS16Le(
 ) !MonoAudio16k {
     if (channels == 0 or sample_rate == 0) return error.InvalidAudio;
     const frame_bytes = @as(usize, channels) * 2;
+    if (bytes.len % frame_bytes != 0) return error.TruncatedPcmFrame;
     const n_frames = bytes.len / frame_bytes;
     if (n_frames == 0) return error.InvalidAudio;
 
@@ -342,6 +344,8 @@ pub fn fromPcmF32(
     opts: PreprocessOptions,
 ) !MonoAudio16k {
     if (channels == 0 or sample_rate == 0 or pcm.len < channels) return error.InvalidAudio;
+    if (pcm.len % channels != 0) return error.TruncatedPcmFrame;
+    try validateSamples(pcm);
     const n_frames = pcm.len / channels;
     const mono = try allocator.alloc(f32, n_frames);
     if (channels == 1) {
@@ -378,6 +382,10 @@ pub fn fromPcmF32(
     }
     applyPreprocess(out, opts);
     return .{ .samples = out, .original_sample_rate = sample_rate, .original_channels = channels };
+}
+
+pub fn validateSamples(samples: []const f32) !void {
+    for (samples) |v| if (!std.math.isFinite(v)) return error.InvalidAudio;
 }
 
 pub fn applyPreprocess(samples: []f32, opts: PreprocessOptions) void {
@@ -542,6 +550,11 @@ pub const PcmStream = struct {
             self.rate = rate;
             self.channels = channels;
         } else if (self.rate != rate or self.channels != channels) return error.StreamFormatChanged;
+        // Whole mono frames need no interleaving queue or resampler.
+        if (rate == TARGET_SAMPLE_RATE and channels == 1 and self.pending.items.len == 0 and bytes.len != 0 and bytes.len % 2 == 0) {
+            const mono = try fromRawS16Le(a, bytes, rate, channels, .{ .remove_dc = false });
+            return mono.samples;
+        }
         try self.pending.appendSlice(a, bytes);
         const stride = @as(usize, channels) * 2;
         const count = self.pending.items.len / stride;
@@ -622,5 +635,15 @@ test "streaming stereo resampling matches uninterrupted sinc across odd splits" 
         defer a.free(tail);
         try std.testing.expectEqual(ref.samples.len, seen + tail.len);
         for (tail, 0..) |v, i| try std.testing.expectApproxEqAbs(ref.samples[seen + i], v, 1e-5);
+    }
+}
+
+test "offline PCM rejects incomplete frames and nonfinite channel samples" {
+    const a = std.testing.allocator;
+    try std.testing.expectError(error.TruncatedPcmFrame, fromRawS16Le(a, &.{ 0, 1, 2 }, 16000, 1, .{}));
+    try std.testing.expectError(error.TruncatedPcmFrame, fromPcmF32(a, &.{ 0, 1, 2 }, 16000, 2, .{}));
+    for ([_]f32{ std.math.nan(f32), std.math.inf(f32), -std.math.inf(f32) }) |v| {
+        try std.testing.expectError(error.InvalidAudio, fromPcmF32(a, &.{ v, 0 }, 16000, 2, .{}));
+        try std.testing.expectError(error.InvalidAudio, fromPcmF32(a, &.{ 0, v }, 16000, 2, .{}));
     }
 }

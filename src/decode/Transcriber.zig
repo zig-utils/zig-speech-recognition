@@ -148,6 +148,7 @@ pub fn transcribePcm16k(
             spans = try vad_mod.detectSpeechSpans(allocator, pcm_16k, vad_opts);
         }
     } else {
+        try @import("../audio/ingest.zig").validateSamples(pcm_16k);
         spans = try fixedWindowSpans(allocator, pcm_16k.len, @as(usize, context_ms) * 16);
     }
     t_vad_ns += monotonicNs() -| tv0;
