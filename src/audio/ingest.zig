@@ -66,18 +66,16 @@ fn decodeContainer(allocator: std.mem.Allocator, bytes: []const u8, opts: Prepro
     var loaded = audio.Audio.loadFromMemory(allocator, bytes) catch return error.InvalidAudio;
     defer loaded.deinit();
     var dst = try Sink.init(allocator, loaded.totalSamples(), loaded.sample_rate, loaded.channels);
-    errdefer allocator.free(dst.output);
-    defer dst.stream.deinit(allocator);
-    for (loaded.frames.items) |*frame| try dst.write(allocator, frame);
-    return dst.finish(allocator, opts);
+    defer dst.deinit();
+    for (loaded.frames.items) |*frame| try dst.write(frame);
+    return dst.finish(opts);
 }
 
 fn readFrames(a: std.mem.Allocator, reader: anytype, count: u64, rate: u32, size: usize, opts: PreprocessOptions, source: ?FileSource) !MonoAudio16k {
     const ch = reader.header.channels;
     if (ch <= 0 or ch > 255 or count > size / @as(usize, @intCast(ch))) return error.InvalidAudio;
     var dst = try Sink.init(a, count, rate, @intCast(ch));
-    errdefer a.free(dst.output);
-    defer dst.stream.deinit(a);
+    defer dst.deinit();
     if (source) |src| {
         const format = reader.header.getSampleFormat() orelse return error.InvalidAudio;
         const stride = @as(usize, @intCast(ch)) * format.bytesPerSample();
@@ -91,40 +89,50 @@ fn readFrames(a: std.mem.Allocator, reader: anytype, count: u64, rate: u32, size
             const block = buf[0 .. n * stride];
             if (try src.file.readPositionalAll(src.io, block, offset + pos * stride) != block.len) return error.InvalidAudio;
             const frame = audio.AudioFrame.initFromData(a, block, n, format, @intCast(ch), rate);
-            try dst.write(a, &frame);
+            try dst.write(&frame);
             pos += n;
         }
-        return dst.finish(a, opts);
+        return dst.finish(opts);
     }
     while (reader.readFrames(8192) catch return error.InvalidAudio) |f| {
         var frame = f;
         defer frame.deinit();
-        try dst.write(a, &frame);
+        try dst.write(&frame);
     }
-    return dst.finish(a, opts);
+    return dst.finish(opts);
 }
 
 const Sink = struct {
-    stream: PcmStream,
-    output: []f32,
-    used: usize = 0,
+    allocator: std.mem.Allocator,
+    stream: PcmStream = .{},
+    output: std.ArrayList(f32) = .empty,
+    expected: ?usize = null,
 
     fn init(a: std.mem.Allocator, count: u64, rate: u32, channels: u8) !Sink {
         if (count == 0 or rate == 0 or channels == 0) return error.InvalidAudio;
         const len = (@as(u128, count) * TARGET_SAMPLE_RATE + rate - 1) / rate;
-        if (len > std.math.maxInt(usize) / 4 or len > max_audio_bytes) return error.InvalidAudio;
-        const output = try a.alloc(f32, @intCast(len));
-        errdefer a.free(output);
-        return .{ .output = output, .stream = .{ .rate = rate, .channels = channels, .filter = if (rate != TARGET_SAMPLE_RATE) try audio.processing.Resampler.init(a, rate, TARGET_SAMPLE_RATE, 1, .best) else null } };
+        if (len > max_audio_bytes) return error.InvalidAudio;
+        var self = Sink{ .allocator = a, .expected = @intCast(len) };
+        errdefer self.deinit();
+        try self.stream.configure(a, rate, channels);
+        try self.output.ensureTotalCapacityPrecise(a, @intCast(len));
+        return self;
     }
 
-    fn append(self: *Sink, data: []const f32) !void {
-        if (data.len > self.output.len - self.used) return error.InvalidAudio;
-        @memcpy(self.output[self.used..][0..data.len], data);
-        self.used += data.len;
+    fn deinit(self: *Sink) void {
+        self.stream.deinit(self.allocator);
+        self.output.deinit(self.allocator);
     }
 
-    fn write(self: *Sink, a: std.mem.Allocator, frame: *const audio.AudioFrame) !void {
+    fn drain(self: *Sink, final: bool) !void {
+        const n = self.stream.available(final);
+        if (n > (self.expected orelse max_audio_bytes) - self.output.items.len) return error.InvalidAudio;
+        const out = try self.output.addManyAsSlice(self.allocator, n);
+        self.stream.render(out);
+    }
+
+    fn write(self: *Sink, frame: *const audio.AudioFrame) !void {
+        const a = self.allocator;
         var start: usize = 0;
         while (start < frame.num_samples) {
             const n: usize = @intCast(@min(8192, frame.num_samples - start));
@@ -142,26 +150,17 @@ const Sink = struct {
                 extractFrameToMono(&slice, mono);
             }
             try validateSamples(mono);
-            if (self.stream.filter == null) {
-                try self.append(mono);
-                self.stream.frames.clearRetainingCapacity();
-            } else {
-                const out = try self.stream.emit(a, false);
-                defer a.free(out);
-                try self.append(out);
-            }
+            try self.drain(false);
             start += n;
         }
     }
 
-    fn finish(self: *Sink, a: std.mem.Allocator, opts: PreprocessOptions) !MonoAudio16k {
-        const tail = try self.stream.emit(a, true);
-        defer a.free(tail);
-        try self.append(tail);
-        if (self.used != self.output.len) return error.InvalidAudio;
-        try validateSamples(self.output);
-        applyPreprocess(self.output, opts);
-        return .{ .samples = self.output, .original_sample_rate = self.stream.rate, .original_channels = self.stream.channels };
+    fn finish(self: *Sink, opts: PreprocessOptions) !MonoAudio16k {
+        try self.drain(true);
+        if (self.output.items.len == 0 or (self.expected != null and self.output.items.len != self.expected.?)) return error.InvalidAudio;
+        try validateSamples(self.output.items);
+        applyPreprocess(self.output.items, opts);
+        return .{ .samples = try self.output.toOwnedSlice(self.allocator), .original_sample_rate = self.stream.rate, .original_channels = self.stream.channels };
     }
 };
 
@@ -445,6 +444,21 @@ pub fn fromPcmF32(
     try validateSamples(pcm);
     const n_frames = pcm.len / channels;
     const mono = try allocator.alloc(f32, n_frames);
+    downmixF32(mono, pcm, channels);
+
+    var out: []f32 = undefined;
+    if (sample_rate == TARGET_SAMPLE_RATE) {
+        out = mono;
+    } else {
+        defer allocator.free(mono);
+        out = try audio.processing.resample(allocator, mono, sample_rate, TARGET_SAMPLE_RATE, 1, .best);
+    }
+    applyPreprocess(out, opts);
+    return .{ .samples = out, .original_sample_rate = sample_rate, .original_channels = channels };
+}
+
+fn downmixF32(mono: []f32, pcm: []const f32, channels: u8) void {
+    const n_frames = mono.len;
     if (channels == 1) {
         @memcpy(mono, pcm[0..n_frames]);
     } else if (channels == 2) {
@@ -469,16 +483,6 @@ pub fn fromPcmF32(
             mono[i] = acc * inv;
         }
     }
-
-    var out: []f32 = undefined;
-    if (sample_rate == TARGET_SAMPLE_RATE) {
-        out = mono;
-    } else {
-        defer allocator.free(mono);
-        out = try audio.processing.resample(allocator, mono, sample_rate, TARGET_SAMPLE_RATE, 1, .best);
-    }
-    applyPreprocess(out, opts);
-    return .{ .samples = out, .original_sample_rate = sample_rate, .original_channels = channels };
 }
 
 pub fn validateSamples(samples: []const f32) !void {
@@ -640,13 +644,17 @@ pub const PcmStream = struct {
         self.* = .{};
     }
 
-    pub fn push(self: *PcmStream, a: std.mem.Allocator, bytes: []const u8, rate: u32, channels: u8) ![]f32 {
+    fn configure(self: *PcmStream, a: std.mem.Allocator, rate: u32, channels: u8) !void {
         if (rate == 0 or channels == 0) return error.InvalidAudioFormat;
         if (self.rate == 0) {
             if (rate != TARGET_SAMPLE_RATE) self.filter = try audio.processing.Resampler.init(a, rate, TARGET_SAMPLE_RATE, 1, .best);
             self.rate = rate;
             self.channels = channels;
         } else if (self.rate != rate or self.channels != channels) return error.StreamFormatChanged;
+    }
+
+    pub fn push(self: *PcmStream, a: std.mem.Allocator, bytes: []const u8, rate: u32, channels: u8) ![]f32 {
+        try self.configure(a, rate, channels);
         // Whole mono frames need no interleaving queue or resampler.
         if (rate == TARGET_SAMPLE_RATE and channels == 1 and self.pending.items.len == 0 and bytes.len != 0 and bytes.len % 2 == 0) {
             const mono = try fromRawS16Le(a, bytes, rate, channels, .{ .remove_dc = false });
@@ -678,13 +686,28 @@ pub const PcmStream = struct {
     }
 
     fn emit(self: *PcmStream, a: std.mem.Allocator, final: bool) ![]f32 {
-        const f = self.filter orelse return self.frames.toOwnedSlice(a);
+        if (self.filter == null) return self.frames.toOwnedSlice(a);
+        const out = try a.alloc(f32, self.available(final));
+        self.render(out);
+        return out;
+    }
+
+    fn available(self: *const PcmStream, final: bool) usize {
+        const f = self.filter orelse return self.frames.items.len;
+        const end = if (final) self.frames.items.len else self.frames.items.len -| f.effective_half_taps;
+        const distance = (end * TARGET_SAMPLE_RATE) -| self.phase;
+        return (distance + self.rate - 1) / self.rate;
+    }
+
+    fn render(self: *PcmStream, out: []f32) void {
+        const f = self.filter orelse {
+            @memcpy(out, self.frames.items);
+            self.frames.clearRetainingCapacity();
+            return;
+        };
         const half = f.effective_half_taps;
         const table = f.sinc_table.?;
         const scale: usize = TARGET_SAMPLE_RATE;
-        const end = if (final) self.frames.items.len else self.frames.items.len -| half;
-        const distance = (end * scale) -| self.phase;
-        const out = try a.alloc(f32, (distance + self.rate - 1) / self.rate);
         for (out) |*v| {
             const center = self.phase / scale;
             const frac = @as(f64, @floatFromInt(self.phase % scale)) / TARGET_SAMPLE_RATE;
@@ -704,7 +727,6 @@ pub const PcmStream = struct {
         const drop = @min(self.frames.items.len, (self.phase / scale) -| half);
         discard(f32, &self.frames, drop);
         self.phase -= drop * scale;
-        return out;
     }
 };
 
@@ -755,11 +777,11 @@ test "bounded stereo frame ingestion preserves sinc phase across blocks" {
     const ref = try fromRawS16Le(a, bytes, 48000, 2, .{ .remove_dc = false });
     defer ref.deinit(a);
     var dst = try Sink.init(a, n, 48000, 2);
-    defer dst.stream.deinit(a);
-    defer a.free(dst.output);
+    defer dst.deinit();
     const frame = audio.AudioFrame.initFromData(a, bytes, n, .s16le, 2, 48000);
-    try dst.write(a, &frame);
-    const actual = try dst.finish(a, .{ .remove_dc = false });
+    try dst.write(&frame);
+    const actual = try dst.finish(.{ .remove_dc = false });
+    defer actual.deinit(a);
     for (ref.samples, actual.samples) |x, y| try std.testing.expectApproxEqAbs(x, y, 1e-5);
     try std.testing.expect(dst.stream.frames.capacity < n);
 }
