@@ -1,6 +1,6 @@
 //! Exact Cross-Attention Alignment + Dynamic Time Warping (DTW) Word-Level Timestamps!
 //! Matches OpenAI Whisper's `find_alignment` algorithm:
-//! 1. Z-score normalize each alignment head's cross-attention row across time frames
+//! 1. Z-score normalize each head at each frame across all token queries
 //! 2. Apply 1D median filter (`width = 7`) across time frames to remove attention spikes
 //! 3. Average across alignment heads and run exact O(N * M) DTW to align every BPE token to 20ms frames
 //! 4. Group BPE tokens into words (space-delimited OR CJK character-delimited) with punctuation merging
@@ -19,6 +19,7 @@ pub const WordTiming = struct {
     start_ms: u32,
     end_ms: u32,
     probability: f32,
+    segment_index: usize = 0,
 
     pub fn deinit(self: *const WordTiming, allocator: std.mem.Allocator) void {
         allocator.free(self.text);
@@ -65,7 +66,10 @@ pub fn dtwAlignStrided(
         return;
     }
 
-    // 1. SIMD Z-score normalize per (head, token) row + branchless median-of-7 + SIMD head average
+    // Crop and renormalize each probability row before computing per-frame
+    // statistics. Include control queries in the statistics, then select only
+    // the prediction rows that participate in the DTW path.
+    if (tok_offset + n_tokens > head_stride_toks or n_frames > row_stride) return error.InvalidAlignment;
     const avg_mat = try allocator.alloc(f32, n_tokens * n_frames);
     defer allocator.free(avg_mat);
     @memset(avg_mat, 0.0);
@@ -77,43 +81,40 @@ pub fn dtwAlignStrided(
 
     const inv_h: f32 = 1.0 / @as(f32, @floatFromInt(n_heads));
     const inv_h_v: Vec = @splat(inv_h);
-    const inv_f: f64 = 1.0 / @as(f64, @floatFromInt(n_frames));
+    const stats = try allocator.alloc(f64, 2 * n_frames + head_stride_toks);
+    defer allocator.free(stats);
+    const means = stats[0..n_frames];
+    const inv_std = stats[n_frames .. 2 * n_frames];
+    const scale = stats[2 * n_frames ..];
+    const count: f64 = @floatFromInt(head_stride_toks);
     for (0..n_heads) |h| {
+        const base = h * head_stride_toks * row_stride;
+        @memset(means, 0);
+        @memset(inv_std, 0);
+        for (0..head_stride_toks) |t| {
+            const src = weights[base + t * row_stride ..][0..n_frames];
+            var mass: f64 = 0;
+            for (src) |v| mass += v;
+            scale[t] = if (mass > 0) 1 / mass else 0;
+            for (src, means, inv_std) |v, *sum, *sq| {
+                const p = v * scale[t];
+                sum.* += p;
+                sq.* += p * p;
+            }
+        }
+        for (means, inv_std) |*mean, *inv| {
+            mean.* /= count;
+            const variance = inv.* / count - mean.* * mean.*;
+            inv.* = if (variance > 1e-20) 1 / @sqrt(variance) else 0;
+        }
         for (0..n_tokens) |t| {
-            const src = weights[(h * head_stride_toks + tok_offset + t) * row_stride ..][0..n_frames];
-            var sum_v: Vec = @splat(0.0);
-            var sq_v: Vec = @splat(0.0);
-            var f: usize = 0;
-            while (f + VecLen <= n_frames) : (f += VecLen) {
-                const sv: Vec = src[f..][0..VecLen].*;
-                sum_v += sv;
-                sq_v = @mulAdd(Vec, sv, sv, sq_v);
-            }
-            var sum: f64 = @reduce(.Add, sum_v);
-            var sq: f64 = @reduce(.Add, sq_v);
-            while (f < n_frames) : (f += 1) {
-                const v: f64 = src[f];
-                sum += v;
-                sq += v * v;
-            }
-            const mean_f64 = sum * inv_f;
-            const var_f64 = @max(0.0, sq * inv_f - mean_f64 * mean_f64);
-            const mean: f32 = @floatCast(mean_f64);
-            const inv_std: f32 = @floatCast(1.0 / @sqrt(var_f64 + 1e-6));
-            const mean_v: Vec = @splat(mean);
-            const istd_v: Vec = @splat(inv_std);
-            f = 0;
-            while (f + VecLen <= n_frames) : (f += VecLen) {
-                const sv: Vec = src[f..][0..VecLen].*;
-                tmp_row[f..][0..VecLen].* = (sv - mean_v) * istd_v;
-            }
-            while (f < n_frames) : (f += 1) {
-                tmp_row[f] = (src[f] - mean) * inv_std;
-            }
+            const index = tok_offset + t;
+            const src = weights[base + index * row_stride ..][0..n_frames];
+            for (tmp_row, src, means, inv_std) |*out, v, mean, inv| out.* = @floatCast((v * scale[index] - mean) * inv);
             // Branchless 13-comparator 1D median filter width 7
             medianFilter7(tmp_row, med_row);
             const dst_row = avg_mat[t * n_frames .. (t + 1) * n_frames];
-            f = 0;
+            var f: usize = 0;
             while (f + VecLen <= n_frames) : (f += VecLen) {
                 const dv: Vec = dst_row[f..][0..VecLen].*;
                 const mv: Vec = med_row[f..][0..VecLen].*;
@@ -187,13 +188,13 @@ pub fn dtwAlignStrided(
             else => fj -= 1,
         }
     }
-    // Guarantee monotonic valid frames
-    var prev_end: usize = 0;
-    for (0..n_tokens) |i| {
-        if (tok_start_frame[i] > n_frames) tok_start_frame[i] = prev_end;
-        if (tok_end_frame[i] < tok_start_frame[i]) tok_end_frame[i] = tok_start_frame[i];
-        prev_end = tok_end_frame[i];
+    // Consecutive jump times define half-open intervals. Vertical steps
+    // produce a zero-duration token instead of claiming a frame twice.
+    if (n_frames >= n_tokens) {
+        // Constrain each jump to leave a frame for every remaining token.
+        for (1..n_tokens) |i| tok_start_frame[i] = std.math.clamp(tok_start_frame[i], tok_start_frame[i - 1] + 1, n_frames - (n_tokens - i));
     }
+    for (0..n_tokens) |i| tok_end_frame[i] = if (i + 1 < n_tokens) tok_start_frame[i + 1] else n_frames;
 }
 
 inline fn sortPair(comptime T: type, a: *T, b: *T) void {
@@ -230,12 +231,16 @@ inline fn medianOf7(v_in: [7]f32) f32 {
 fn medianFilter7(src: []const f32, dst: []f32) void {
     const n = src.len;
     if (n == 0) return;
+    if (n <= 3) {
+        @memcpy(dst, src);
+        return;
+    }
     if (n < 7) {
         for (0..n) |i| {
             var win: [7]f32 = undefined;
             for (0..7) |k| {
-                const idx_i: isize = @as(isize, @intCast(i)) + @as(isize, @intCast(k)) - 3;
-                win[k] = src[@intCast(std.math.clamp(idx_i, 0, @as(isize, @intCast(n - 1))))];
+                const idx = @abs(@as(isize, @intCast(i + k)) - 3);
+                win[k] = src[if (idx < n) idx else 2 * (n - 1) - idx];
             }
             dst[i] = medianOf7(win);
         }
@@ -246,7 +251,7 @@ fn medianFilter7(src: []const f32, dst: []f32) void {
         var win: [7]f32 = undefined;
         for (0..7) |k| {
             const idx_i: isize = @as(isize, @intCast(i)) + @as(isize, @intCast(k)) - 3;
-            win[k] = src[@intCast(@max(idx_i, 0))];
+            win[k] = src[@abs(idx_i)];
         }
         dst[i] = medianOf7(win);
     }
@@ -267,8 +272,8 @@ fn medianFilter7(src: []const f32, dst: []f32) void {
     for (n - 3..n) |bi| {
         var win: [7]f32 = undefined;
         for (0..7) |k| {
-            const idx = @min(bi + k - 3, n - 1);
-            win[k] = src[idx];
+            const idx = bi + k - 3;
+            win[k] = src[if (idx < n) idx else 2 * (n - 1) - idx];
         }
         dst[bi] = medianOf7(win);
     }
@@ -384,13 +389,16 @@ pub fn groupTokensIntoWords(
         defer allocator.free(durs);
         for (words.items, 0..) |w, i| durs[i] = w.end_ms -| w.start_ms;
         std.mem.sort(u32, durs, {}, std.sort.asc(u32));
-        const median_dur = @max(@as(u32, 160), durs[durs.len / 2]);
-        const max_dur = @max(@as(u32, 700), median_dur * 3);
-        for (words.items) |*w| {
-            if (w.end_ms -| w.start_ms > max_dur) {
+        const median_dur = @min(@as(u32, 700), durs[durs.len / 2]);
+        const max_dur = 2 * median_dur;
+        if (max_dur > 0) for (words.items, 0..) |*w, i| {
+            if (w.end_ms -| w.start_ms <= max_dur) continue;
+            if (sentenceEnd(w.text)) {
+                w.end_ms = w.start_ms + max_dur;
+            } else if (i == 0 or w.end_ms -| words.items[i - 1].end_ms > max_dur * 2 or sentenceEnd(words.items[i - 1].text)) {
                 w.start_ms = w.end_ms -| max_dur;
             }
-        }
+        };
     }
 
     return words.toOwnedSlice(allocator);
@@ -447,4 +455,30 @@ test "split UTF-8 pieces retain one timed CJK scalar" {
     try std.testing.expectEqual(@as(usize, 1), words.len);
     try std.testing.expectEqualStrings("中", words[0].text);
     try std.testing.expectEqual(@as(u32, 40), words[0].end_ms);
+}
+
+test "DTW jump intervals and cropped probabilities are independent of padding mass" {
+    const a = std.testing.allocator;
+    var starts: [3]usize = undefined;
+    var ends: [3]usize = undefined;
+    try dtwAlign(a, &.{ 1, 1, 1 }, 1, 3, 1, &starts, &ends);
+    try std.testing.expectEqualSlices(usize, &.{ 0, 0, 1 }, &ends);
+    var x: [3 * 9]f32 = undefined;
+    for (0..3) |i| for (0..9) |j| {
+        x[i * 9 + j] = if (j / 3 == i) 0.25 else 0.03125;
+    };
+    try dtwAlignStrided(a, &x, 1, 3, 8, 3, 0, 9, &starts, &ends);
+    const expected = starts;
+    for (x[0..8]) |*v| v.* *= 0.125;
+    x[8] = 0.9;
+    try dtwAlignStrided(a, &x, 1, 3, 8, 3, 0, 9, &starts, &ends);
+    try std.testing.expectEqualSlices(usize, &expected, &starts);
+    var filtered: [7]f32 = undefined;
+    medianFilter7(&.{ 1, 2, 3, 4, 5, 6, 7 }, &filtered);
+    try std.testing.expectEqual(3, filtered[0]);
+    try std.testing.expectEqual(5, filtered[6]);
+}
+fn sentenceEnd(text: []const u8) bool {
+    for ([_][]const u8{ ".", "!", "?", "。", "！", "？" }) |mark| if (std.mem.endsWith(u8, text, mark)) return true;
+    return false;
 }

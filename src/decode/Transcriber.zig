@@ -294,6 +294,10 @@ pub fn transcribePcm16k(
         const trimmed = std.mem.trim(u8, decoded.text, " \t\r\n");
         if (trimmed.len == 0) continue;
 
+        // Split Whisper's emitted `<|ts_start|> ... <|ts_end|>` pairs into crisp sentence-level sub-segments!
+        const sub_ranges = try splitTimestampSubSegments(allocator, model, decoded.tokens, span.startMs(), span.endMs());
+        defer allocator.free(sub_ranges);
+
         // Optional exact Cross-Attention DTW word-level timestamps across the chunk!
         var chunk_words: []align_mod.WordTiming = &.{};
         if (opts.word_timestamps and decoded.tokens.len > 0) {
@@ -304,6 +308,7 @@ pub fn transcribePcm16k(
                 cross_kv,
                 decoded.tokens,
                 decoded.token_probs,
+                sub_ranges,
                 span.startMs(),
                 span.endMs(),
                 decoded.language,
@@ -320,10 +325,6 @@ pub fn transcribePcm16k(
             if (chunk_words.len > 0) allocator.free(chunk_words);
         }
 
-        // Split Whisper's emitted `<|ts_start|> ... <|ts_end|>` pairs into crisp sentence-level sub-segments!
-        const sub_ranges = try splitTimestampSubSegments(allocator, model, decoded.tokens, span.startMs(), span.endMs());
-        defer allocator.free(sub_ranges);
-
         // Partition DTW words monotonically across sub-segments (every word assigned exactly once!)
         var word_cursor: usize = 0;
         for (sub_ranges, 0..) |sr, sr_idx| {
@@ -338,17 +339,8 @@ pub fn transcribePcm16k(
             // Partition aligned words strictly once into this sub-segment (zero duplicates, zero drops!)
             var seg_words: []align_mod.WordTiming = &.{};
             if (chunk_words.len > 0 and word_cursor < chunk_words.len) {
-                const is_last = (sr_idx + 1 == sub_ranges.len);
                 const w_start = word_cursor;
-                if (is_last) {
-                    word_cursor = chunk_words.len;
-                } else {
-                    while (word_cursor < chunk_words.len) : (word_cursor += 1) {
-                        const w = chunk_words[word_cursor];
-                        const mid = (w.start_ms + w.end_ms) / 2;
-                        if (mid >= sr.end_ms) break;
-                    }
-                }
+                while (word_cursor < chunk_words.len and chunk_words[word_cursor].segment_index == sr_idx) word_cursor += 1;
                 const count = word_cursor - w_start;
                 if (count > 0) {
                     const wlist = try allocator.alloc(align_mod.WordTiming, count);
@@ -370,9 +362,9 @@ pub fn transcribePcm16k(
                 .start_ms = sr.start_ms,
                 .end_ms = sr.end_ms,
                 .text = seg_text,
-                .avg_logprob = decoded.avg_logprob,
+                .avg_logprob = segmentScore(decoded.token_probs[sr.tok_start..sr.tok_end]),
                 .no_speech_prob = decoded.no_speech_prob,
-                .compression_ratio = decoded.compression_ratio,
+                .compression_ratio = decoder.compressionRatio(allocator, sub_trim),
                 .words = seg_words,
             });
             if (redactor == null) if (opts.segment_cb) |cb| {
@@ -448,6 +440,7 @@ fn computeChunkWordTimings(
     cross_kv: *const kv_mod.CrossKVCache,
     tokens: []const u32,
     token_probs: []const f32,
+    ranges: []const SubSegmentRange,
     start_ms: u32,
     end_ms: u32,
     language: []const u8,
@@ -476,18 +469,19 @@ fn computeChunkWordTimings(
     const n_toks = text_toks.items.len;
     const enc_frames = @min(cross_kv.enc_len, @max(1, ((end_ms -| start_ms) + 19) / 20));
 
-    const tok_starts = try allocator.alloc(usize, n_toks);
+    const tok_starts = try allocator.alloc(usize, n_toks + 1);
     defer allocator.free(tok_starts);
-    const tok_ends = try allocator.alloc(usize, n_toks);
+    const tok_ends = try allocator.alloc(usize, n_toks + 1);
     defer allocator.free(tok_ends);
 
     const prefix = try decoder.buildInitialPrompt(allocator, model, sp.languageToken(language), .{ .task = task, .without_timestamps = true });
     defer allocator.free(prefix);
-    if (n_align_heads > 0 and n_toks + prefix.len <= h.n_text_ctx) {
-        const seq = try allocator.alloc(u32, n_toks + prefix.len);
+    if (n_align_heads > 0 and n_toks + prefix.len + 1 <= h.n_text_ctx) {
+        const seq = try allocator.alloc(u32, n_toks + prefix.len + 1);
         defer allocator.free(seq);
         @memcpy(seq[0..prefix.len], prefix);
-        @memcpy(seq[prefix.len..], text_toks.items);
+        @memcpy(seq[prefix.len..][0..n_toks], text_toks.items);
+        seq[seq.len - 1] = sp.eot;
 
         var align_kv = try kv_mod.SelfKVCache.init(allocator, h.n_text_layer, h.n_text_ctx, h.n_text_state);
         defer align_kv.deinit(allocator);
@@ -500,24 +494,36 @@ fn computeChunkWordTimings(
             .n_tokens = seq.len,
         };
         // Pass empty logits slice to skip the wasted 51,865-row vocab projection during DTW alignment,
-        // and run zero-copy strided DTW directly on `probs_buf` skipping the full prompt.
+        // and run zero-copy strided DTW directly on `probs_buf` starting at the no-timestamp query.
         try engine.decodeTokens(allocator, model, seq, cross_kv, &align_kv, &.{}, false, &align_out, n_threads);
-        try align_mod.dtwAlignStrided(allocator, probs_buf, n_align_heads, n_toks, enc_frames, seq.len, prefix.len, cross_kv.enc_len, tok_starts, tok_ends);
+        try align_mod.dtwAlignStrided(allocator, probs_buf, n_align_heads, n_toks + 1, enc_frames, seq.len, prefix.len - 1, cross_kv.enc_len, tok_starts, tok_ends);
     } else {
         try align_mod.dtwAlign(allocator, &.{}, 0, n_toks, enc_frames, tok_starts, tok_ends);
     }
 
-    return align_mod.groupTokensIntoWords(
-        allocator,
-        &model.tokenizer,
-        text_toks.items,
-        text_probs.items,
-        tok_starts,
-        tok_ends,
-        start_ms,
-        end_ms,
-        language,
-    );
+    var result: std.ArrayList(align_mod.WordTiming) = .empty;
+    errdefer {
+        for (result.items) |w| w.deinit(allocator);
+        result.deinit(allocator);
+    }
+    var index: usize = 0;
+    for (ranges, 0..) |sr, ri| {
+        const start = index;
+        for (tokens[sr.tok_start..sr.tok_end]) |tid| {
+            if (tid < sp.eot) index += 1;
+        }
+        if (index == start) continue;
+        const words = try align_mod.groupTokensIntoWords(allocator, &model.tokenizer, text_toks.items[start..index], text_probs.items[start..index], tok_starts[start..index], tok_ends[start..index], start_ms, end_ms, if (task == .translate) "en" else language);
+        defer allocator.free(words);
+        errdefer for (words) |w| w.deinit(allocator);
+        for (words) |*w| {
+            w.segment_index = ri;
+            w.start_ms = std.math.clamp(w.start_ms, sr.start_ms, sr.end_ms);
+            w.end_ms = std.math.clamp(w.end_ms, w.start_ms, sr.end_ms);
+        }
+        try result.appendSlice(allocator, words);
+    }
+    return result.toOwnedSlice(allocator);
 }
 
 const SubSegmentRange = struct {
@@ -623,4 +629,10 @@ test "redaction covers phone numbers crossing segment and timing boundaries" {
         try std.testing.expectEqualStrings("[REDACTED:PHONE]", seg.text);
         try std.testing.expectEqualStrings(seg.text, seg.words[0].text);
     }
+}
+
+fn segmentScore(probs: []const f32) f32 {
+    var total: f64 = 0;
+    for (probs) |v| total += @log(@max(v, std.math.floatMin(f32)));
+    return @floatCast(total / @as(f64, @floatFromInt(@max(1, probs.len))));
 }
