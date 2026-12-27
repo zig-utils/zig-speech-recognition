@@ -1,6 +1,6 @@
 # zig-speech-recognition
 
-High-performance, pure-Zig automatic speech recognition (ASR) engine, real-time streaming decoder, OpenAI-compatible HTTP/SSE server, LoRA fine-tuner, C99 ABI (`libzig-speech-recognition`), Bun FFI binding, and standalone `asr` CLI — built to compete with and outperform OpenAI Whisper, `whisper.cpp`, and `faster-whisper`.
+A pure Zig speech recognition engine with streaming decoding, an OpenAI-compatible HTTP/SSE server, LoRA training, a C99 ABI, Bun bindings and a standalone `asr` CLI.
 
 Built with Zig `0.17.1` and zero Python, PyTorch, ONNX, or `ffmpeg` runtime dependencies.
 
@@ -8,21 +8,21 @@ Built with Zig `0.17.1` and zero Python, PyTorch, ONNX, or `ffmpeg` runtime depe
 
 - **Universal Native Audio Ingestion (via `zig-audio`)**: Decodes WAV/RF64, FLAC, MP3, OGG/Vorbis, OGG/Opus, MP4/M4A (AAC-LC & ALAC), WebM/Matroska, AIFF, and raw PCM directly in pure Zig with anti-aliased windowed-sinc resampling to 16 kHz and an exact 400-point mixed-radix SIMD FFT (`RealFft400`) matching OpenAI Whisper's STFT.
 - **Full Model & Quantization Support**: Directly loads official `whisper.cpp` GGML `.bin`, GGUF v2/v3 `.gguf`, and HuggingFace `.safetensors` weights (`tiny.en` through `large-v3` and `large-v3-turbo`, 80 or 128 Mel bins) in `F32`, `F16`, `BF16`, `Q8_0`, `Q4_0/1`, `Q5_0/1`, and K-quants (`Q2_K`–`Q6_K`), plus experimental Moonshine variable-length waveform models.
-- **Faster Than Standard Whisper**:
-  - **Dynamic `audio_ctx`**: Trims wasted 30-second silence padding on short clips for up to 5–9x faster encoding.
+- **Inference options**
+  - **Dynamic `audio_ctx`**: Trims wasted 30-second silence padding on short clips to reduce encoder work.
   - **Fused SIMD & Integer Quantized GEMM/GEMV**: AVX2/FMA, NEON/DotProd, plus opt-in Apple Accelerate AMX (`-Daccelerate=true`) and native Apple Metal GPU compute shaders (`-Dmetal=true`).
-  - **Flash-Style Online-Softmax Tiled Attention** with O(1) KV-cached decoding.
-  - **Lossless Speculative Decoding**: Pair any target Whisper model with a tiny draft model (`--draft-model`) for exact distribution-preserving 2–3x decoding speedups.
-- **Higher Quality & Enterprise Features**:
+  - **Flash-Style Online-Softmax Tiled Attention** with KV-cached decoding.
+  - **Speculative decoding** uses `--draft-model` with a compatible token vocabulary for greedy decoding. Measure latency with your chosen model pair, audio lengths, CPU and thread count.
+- **Recognition features**
   - **Dual VAD**: Zero-weight adaptive spectral VAD + native pure-Zig **Silero VAD v5** (`.safetensors`).
   - **Exact Cross-Attention DTW Word Timestamps** (`--word-timestamps`).
-  - **BPE Prefix-Trie Hotword Boosting** (`--hotword`) without retraining.
+  - **BPE Prefix Index Hotword Boosting** (`--hotword`) without retraining.
   - **Acoustic Speaker Diarization** (`--diarize`) with speaker-tagged JSON/SRT/VTT output.
-  - **Enterprise PII Redaction** (`--redact email,phone,ssn,card,ip`) powered by `zig-regex`.
+  - **Pattern-based PII redaction** (`--redact email,phone,ssn,card,ip`) powered by `zig-regex`.
   - **Real-Time LocalAgreement-2 Streaming** (`asr stream` and `zsr_stream_*_v1`).
   - **Native LoRA Fine-Tuning** (`asr train`) exporting native `zsr-lora-v1` `.safetensors` adapters loadable via `--lora`.
   - **OpenAI-Compatible HTTP/1.1 + Live SSE Server** (`asr serve`) powered by `zig-http` and `zig-mime`.
-  - **8 Output Formats**: `txt`, `json`, `verbose_json`, `srt`, `vtt`, `tsv`, `lrc`, and `ass` karaoke.
+  - **Output formats** <!-- formats --> `txt`, `json`, `verbose_json`, `jsonl`, `md`, `html`, `srt`, `vtt`, `tsv`, `csv`, `lrc`, `ass` <!-- /formats -->
 
 ## Quick Start
 
@@ -64,19 +64,35 @@ Link against `libzig-speech-recognition` and include [`include/zig_speech_recogn
 ## Development & Verification
 
 ```bash
+zig build
 zig build test --summary all
 zig build fuzz -Dfuzz-iterations=20000
 zig build lib -Doptimize=fast
 bun test ts
+bun tests/integration.ts
+bun scripts/formats.ts --check
 zig build bench -- zig-out/bench.json
 bun scripts/check-pin.ts
 ```
 
-## License
+## Models and streaming
 
-MIT
+Whisper Safetensors files need a sibling `vocab.json`. For in-memory loads, pass the vocabulary bytes to `SpeechModel.loadBytes(bytes, hint, vocabJson)` or `zsr_model_load_bytes_with_vocab_v1`. The hub checks model structure and preset identity before publishing downloads. It reports the SHA-256 digest for independent comparison.
 
+`asr stream --json` emits tentative revisions and confirmed additions, followed by one final event at clean EOF. Use a consistent rate and channel count until you flush a PCM stream. An incomplete final PCM frame is an error.
+
+Redaction covers the selected patterns. Offline segment callbacks wait for cross-segment masking. Redacted live sessions suppress tentative text and hold back four whitespace-delimited fields before publishing confirmations. Review transcripts before sharing sensitive recordings.
+
+For multipart `stream=true`, concatenate each `transcript.text.delta` exactly as received. The terminal `transcript.text.done` includes segments and any requested speaker labels. An interrupted inference emits `transcript.text.error` if the connection remains writable. A full inference queue returns HTTP 503.
+
+## Training and evaluation
+
+Training manifests have tab-separated audio path, transcript and optional language columns. The third column overrides `--language`, which defaults to English. Each recording and reference must fit the model contexts. In evaluation manifests a trailing tab with no reference marks a silence example.
 
 ### Adapter format
 
 Training targets the final decoder cross-attention output projection. Native Safetensors checkpoints store the format name zsr-lora-v1 and a positive lora_alpha in metadata. Each target has paired F32 matrices named decoder.blocks.N.cross_attn.out.lora_a (rank × input) and decoder.blocks.N.cross_attn.out.lora_b (output × rank). Ranks 1 through 64 are supported. Loading rejects unmatched or incompatible pairs before replacing any adapter. PEFT naming and configuration files are outside this schema.
+
+## License
+
+MIT
