@@ -313,7 +313,8 @@ pub const SileroVad = struct {
         threshold: f32,
         opts: vad.VadOptions,
     ) ![]vad.SpeechSpan {
-        const n_chunks = pcm_16k.len / 512;
+        try vad.validate(pcm_16k, opts);
+        const n_chunks = (pcm_16k.len + 511) / 512;
         if (n_chunks == 0) return allocator.alloc(vad.SpeechSpan, 0);
 
         var fft256 = try audio.FFT.init(allocator, 256);
@@ -327,15 +328,20 @@ pub const SileroVad = struct {
         defer raw_spans.deinit(allocator);
 
         const pad_samples: usize = (@as(usize, opts.speech_pad_ms) * 16_000) / 1000;
-        const min_silence_chunks: usize = @max(1, (@as(usize, opts.min_silence_ms) * 16) / 512);
-        const min_speech_chunks: usize = @max(1, (@as(usize, opts.min_speech_ms) * 16) / 512);
-
+        const min_silence_samples = @as(usize, opts.min_silence_ms) * 16;
+        const min_speech_samples = @as(usize, opts.min_speech_ms) * 16;
         var in_speech = false;
         var start_c: usize = 0;
         var silence_c: usize = 0;
 
         for (0..n_chunks) |ci| {
-            const prob = self.step512WithFft(pcm_16k[ci * 512 ..][0..512], &state, &fft256);
+            const samples = pcm_16k[ci * 512 .. @min(pcm_16k.len, (ci + 1) * 512)];
+            var tail: [512]f32 = undefined;
+            if (samples.len < 512) {
+                @memcpy(tail[0..samples.len], samples);
+                @memset(tail[samples.len..], 0);
+            }
+            const prob = self.step512WithFft(if (samples.len == 512) samples[0..512] else &tail, &state, &fft256);
             probs[ci] = prob;
             if (prob >= threshold) {
                 if (!in_speech) {
@@ -345,9 +351,9 @@ pub const SileroVad = struct {
                 silence_c = 0;
             } else if (in_speech) {
                 silence_c += 1;
-                if (silence_c >= min_silence_chunks) {
+                if ((silence_c - 1) * 512 + samples.len >= min_silence_samples) {
                     const end_c = ci - silence_c + 1;
-                    if (end_c - start_c >= min_speech_chunks) {
+                    if (@min(end_c * 512, pcm_16k.len) - start_c * 512 >= min_speech_samples) {
                         const s = if (start_c * 512 > pad_samples) start_c * 512 - pad_samples else 0;
                         const e = @min(pcm_16k.len, end_c * 512 + pad_samples);
                         try raw_spans.append(allocator, .{ .start_sample = s, .end_sample = e });
@@ -359,52 +365,14 @@ pub const SileroVad = struct {
         }
         if (in_speech) {
             const end_c = n_chunks - silence_c;
-            if (end_c > start_c and end_c - start_c >= min_speech_chunks) {
+            if (end_c > start_c and @min(end_c * 512, pcm_16k.len) - start_c * 512 >= min_speech_samples) {
                 const s = if (start_c * 512 > pad_samples) start_c * 512 - pad_samples else 0;
                 const e = @min(pcm_16k.len, end_c * 512 + pad_samples);
                 try raw_spans.append(allocator, .{ .start_sample = s, .end_sample = e });
             }
         }
 
-        // Merge nearby spans and split any span > max_chunk_ms at its lowest speech probability!
-        var final_spans: std.ArrayList(vad.SpeechSpan) = .empty;
-        errdefer final_spans.deinit(allocator);
-        const merge_gap_samples: usize = (@as(usize, opts.merge_gap_ms) * 16_000) / 1000;
-        const max_chunk_samples: usize = (@as(usize, opts.max_chunk_ms) * 16_000) / 1000;
-
-        for (raw_spans.items) |span| {
-            if (final_spans.items.len > 0) {
-                const prev = &final_spans.items[final_spans.items.len - 1];
-                const gap = if (span.start_sample > prev.end_sample) span.start_sample - prev.end_sample else 0;
-                if (gap <= merge_gap_samples and (span.end_sample - prev.start_sample) <= max_chunk_samples) {
-                    prev.end_sample = @max(prev.end_sample, span.end_sample);
-                    continue;
-                }
-            }
-            var cur_start = span.start_sample;
-            while (span.end_sample - cur_start > max_chunk_samples) {
-                const search_lo = cur_start + (max_chunk_samples * 60) / 100;
-                const search_hi = cur_start + (max_chunk_samples * 95) / 100;
-                const c_lo = @min(n_chunks - 1, search_lo / 512);
-                const c_hi = @min(n_chunks - 1, search_hi / 512);
-                var best_c = c_hi;
-                var best_p: f32 = math.inf(f32);
-                for (c_lo..c_hi + 1) |ci| {
-                    if (probs[ci] < best_p) {
-                        best_p = probs[ci];
-                        best_c = ci;
-                    }
-                }
-                const split_at = @min(span.end_sample, best_c * 512);
-                if (split_at <= cur_start) break;
-                try final_spans.append(allocator, .{ .start_sample = cur_start, .end_sample = split_at });
-                cur_start = split_at;
-            }
-            if (span.end_sample > cur_start) {
-                try final_spans.append(allocator, .{ .start_sample = cur_start, .end_sample = span.end_sample });
-            }
-        }
-        return final_spans.toOwnedSlice(allocator);
+        return vad.mergeAndSplit(allocator, raw_spans.items, probs, 512, opts);
     }
 };
 

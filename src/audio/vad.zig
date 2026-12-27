@@ -8,7 +8,7 @@ pub const VadOptions = struct {
     /// Frame energy threshold above adaptive noise floor (dB).
     snr_threshold_db: f32 = 8.0,
     /// Minimum absolute RMS energy to count as speech (avoids triggering on digital silence).
-    min_rms: f32 = 0.008,
+    min_rms: f32 = 0.0001,
     /// Minimum duration of a speech region to keep (ms).
     min_speech_ms: u32 = 250,
     /// Silence duration required to close a speech turn (ms).
@@ -40,6 +40,7 @@ pub fn detectSpeechSpans(
     pcm_16k: []const f32,
     opts: VadOptions,
 ) ![]SpeechSpan {
+    try validate(pcm_16k, opts);
     if (pcm_16k.len == 0) return allocator.alloc(SpeechSpan, 0);
 
     const frame_len: usize = 480; // 30 ms at 16 kHz
@@ -109,7 +110,7 @@ pub fn detectSpeechSpans(
         frame_db[fi] = 20.0 * @log10(@max(rms, 1e-6));
         const zcr = @as(f32, @floatFromInt(zc)) * inv_frame_f32;
         // Human speech typically has ZCR in [0.005, 0.45]; pure ultra-high hiss > 0.55 is non-speech
-        speech_flags[fi] = (rms >= opts.min_rms) and (zcr <= 0.55);
+        speech_flags[fi] = rms > 0 and rms >= opts.min_rms and zcr <= 0.55;
 
         h0 = h1;
         h1 = h2;
@@ -146,7 +147,12 @@ pub fn detectSpeechSpans(
     }
 
     // Adaptive threshold: stays well above noise floor without discarding quiet speech
-    const dynamic_thresh_db = @min(p15_db + opts.snr_threshold_db, p95_db - 12.0);
+    // Low-gain stationary backgrounds lack speech dynamics. Do not lower
+    // the noise threshold below their measured floor.
+    const dynamic_thresh_db = if (p95_db - p15_db < 4 and p95_db < -42)
+        p15_db + opts.snr_threshold_db
+    else
+        @min(p15_db + opts.snr_threshold_db, p95_db - 12.0);
     for (0..n_frames) |fi| {
         if (speech_flags[fi]) {
             speech_flags[fi] = frame_db[fi] >= dynamic_thresh_db;
@@ -154,10 +160,9 @@ pub fn detectSpeechSpans(
     }
 
     // 3. Hysteresis state machine with hangover & minimum duration filtering
-    const min_speech_frames = opts.min_speech_ms / 10;
-    const min_silence_frames = opts.min_silence_ms / 10;
+    const min_speech_frames = std.math.divCeil(u32, opts.min_speech_ms, 10) catch unreachable;
+    const min_silence_frames = std.math.divCeil(u32, opts.min_silence_ms, 10) catch unreachable;
     const pad_samples: usize = (@as(usize, opts.speech_pad_ms) * 16_000) / 1000;
-    const max_chunk_samples: usize = (@as(usize, opts.max_chunk_ms) * 16_000) / 1000;
 
     var raw_spans: std.ArrayList(SpeechSpan) = .empty;
     defer raw_spans.deinit(allocator);
@@ -196,13 +201,24 @@ pub fn detectSpeechSpans(
         }
     }
 
-    // 4. Merge adjacent spans if combined duration fits in `max_chunk_samples` and gap is small (< 1.5s),
-    //    and split any span exceeding `max_chunk_samples` at its lowest-energy local pause!
+    return mergeAndSplit(allocator, raw_spans.items, frame_rms, hop, opts);
+}
+
+pub fn validate(pcm: []const f32, opts: VadOptions) !void {
+    if (opts.max_chunk_ms < 32 or !math.isFinite(opts.min_rms) or opts.min_rms < 0 or !math.isFinite(opts.snr_threshold_db)) return error.InvalidVadOptions;
+    for (pcm) |sample| if (!math.isFinite(sample)) return error.InvalidAudio;
+}
+
+/// Both VAD engines use the same non-overlapping, capacity-bounded partitions.
+pub fn mergeAndSplit(allocator: std.mem.Allocator, raw: []const SpeechSpan, frame_rms: []const f32, hop: usize, opts: VadOptions) ![]SpeechSpan {
+    const max_chunk_samples = @as(usize, opts.max_chunk_ms) * 16;
+    const n_frames = frame_rms.len;
     var final_spans: std.ArrayList(SpeechSpan) = .empty;
     errdefer final_spans.deinit(allocator);
 
     const merge_gap_samples: usize = (@as(usize, opts.merge_gap_ms) * 16_000) / 1000;
-    for (raw_spans.items) |span| {
+    for (raw) |span| {
+        var cur_start = span.start_sample;
         if (final_spans.items.len > 0) {
             const prev = &final_spans.items[final_spans.items.len - 1];
             const gap = if (span.start_sample > prev.end_sample) span.start_sample - prev.end_sample else 0;
@@ -210,9 +226,13 @@ pub fn detectSpeechSpans(
                 prev.end_sample = @max(prev.end_sample, span.end_sample);
                 continue;
             }
+            if (cur_start < prev.end_sample) {
+                const mid = cur_start + (prev.end_sample - cur_start) / 2;
+                prev.end_sample = @max(prev.start_sample, mid);
+                cur_start = prev.end_sample;
+            }
         }
         // Split oversized span at lowest-energy pause in [60%..95%] of max_chunk_samples
-        var cur_start = span.start_sample;
         while (span.end_sample - cur_start > max_chunk_samples) {
             const search_lo = cur_start + (max_chunk_samples * 60) / 100;
             const search_hi = cur_start + (max_chunk_samples * 95) / 100;
@@ -226,8 +246,7 @@ pub fn detectSpeechSpans(
                     best_f = fi;
                 }
             }
-            const split_at = @min(span.end_sample, best_f * hop);
-            if (split_at <= cur_start) break;
+            const split_at = std.math.clamp(best_f * hop, search_lo, cur_start + max_chunk_samples);
             try final_spans.append(allocator, .{ .start_sample = cur_start, .end_sample = split_at });
             cur_start = split_at;
         }
@@ -261,4 +280,27 @@ test "VAD detects speech burst surrounded by silence and skips pure silence" {
     try std.testing.expectEqual(@as(usize, 1), s1.len);
     try std.testing.expect(s1[0].startMs() <= 1050 and s1[0].startMs() >= 700);
     try std.testing.expect(s1[0].endMs() >= 1950 and s1[0].endMs() <= 2350);
+}
+
+test "adaptive VAD tracks gain, rejects stationary low noise and bounds padded spans" {
+    const a = std.testing.allocator;
+    var pcm: [48000]f32 = undefined;
+    for ([_]f32{ 1, 0.125, 0.03125 }) |gain| {
+        for (&pcm, 0..) |*v, i| v.* = if (i < 8000 or i > 40000) 0 else gain * 0.12 * @sin(@as(f32, @floatFromInt(i)) * 0.12);
+        const spans = try detectSpeechSpans(a, &pcm, .{ .max_chunk_ms = 500 });
+        defer a.free(spans);
+        try std.testing.expect(spans.len >= 4);
+        var end: usize = 0;
+        for (spans) |sp| {
+            try std.testing.expect(sp.start_sample >= end and sp.end_sample - sp.start_sample <= 8000);
+            end = sp.end_sample;
+        }
+        try std.testing.expect(end >= 40000);
+    }
+    var rand = std.Random.DefaultPrng.init(42);
+    for (&pcm) |*v| v.* = (rand.random().float(f32) - 0.5) * 0.002;
+    const quiet = try detectSpeechSpans(a, &pcm, .{});
+    defer a.free(quiet);
+    try std.testing.expectEqual(0, quiet.len);
+    try std.testing.expectError(error.InvalidVadOptions, detectSpeechSpans(a, &pcm, .{ .max_chunk_ms = 0 }));
 }

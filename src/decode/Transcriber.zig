@@ -133,6 +133,9 @@ pub fn transcribePcm16k(
 
     const tv0 = monotonicNs();
     var vad_opts = opts.vad;
+    const context_ms = @min(@as(u32, 30000), @as(u32, model.hparams.n_audio_ctx) * 20);
+    if (context_ms < 25) return error.InvalidModel;
+    vad_opts.max_chunk_ms = @min(vad_opts.max_chunk_ms, context_ms);
     if (opts.diarize) {
         vad_opts.merge_gap_ms = @min(vad_opts.merge_gap_ms, 250);
         vad_opts.speech_pad_ms = @min(vad_opts.speech_pad_ms, 120);
@@ -145,7 +148,7 @@ pub fn transcribePcm16k(
             spans = try vad_mod.detectSpeechSpans(allocator, pcm_16k, vad_opts);
         }
     } else {
-        spans = try fixedWindowSpans(allocator, pcm_16k.len, 30 * 16_000);
+        spans = try fixedWindowSpans(allocator, pcm_16k.len, @as(usize, context_ms) * 16);
     }
     t_vad_ns += monotonicNs() -| tv0;
     defer allocator.free(spans);
@@ -580,9 +583,12 @@ fn fixedWindowSpans(allocator: std.mem.Allocator, total_samples: usize, window_s
     const n = (total_samples + window_samples - 1) / window_samples;
     const out = try allocator.alloc(vad_mod.SpeechSpan, n);
     for (0..n) |i| {
+        // Balance the last pair if a hard cut would strand a sub-frame tail.
+        const tail = total_samples % window_samples;
+        const shift = if (n > 1 and tail > 0 and tail < 400) (window_samples - tail) / 2 else 0;
         out[i] = .{
-            .start_sample = i * window_samples,
-            .end_sample = @min(total_samples, (i + 1) * window_samples),
+            .start_sample = i * window_samples - (if (i + 1 == n) shift else 0),
+            .end_sample = @min(total_samples, (i + 1) * window_samples - (if (i + 2 == n) shift else 0)),
         };
     }
     return out;
