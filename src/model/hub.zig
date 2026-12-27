@@ -613,3 +613,32 @@ test "structured model loads account for allocations on success and truncation" 
         }
     }
 }
+
+test "failed model replacement preserves the prior file and never publishes truncated data" {
+    const a = std.testing.allocator;
+    const io = std.testing.io;
+    var dir = std.testing.tmpDir(.{});
+    defer dir.cleanup();
+    const base = try dir.dir.realPathFileAlloc(io, ".", a);
+    defer a.free(base);
+    var fixture = try wm_mod.initSynthetic(a, .{ .n_vocab = 64, .n_text_ctx = 16, .n_audio_ctx = 8, .n_mels = 80, .n_audio_state = 16, .n_text_state = 16, .n_text_head = 2, .n_audio_head = 2, .n_audio_layer = 1, .n_text_layer = 1 });
+    defer fixture.deinit(a);
+    for ([_][]const u8{ "original.bin", "original.gguf" }) |name| {
+        const path = try std.fs.path.join(a, &.{ base, name });
+        defer a.free(path);
+        try saveModelToFile(a, io, path, &fixture, .f32);
+        try validateDownload(a, io, path, name, null);
+        const before = try dir.dir.readFileAlloc(io, name, a, .limited(1024 * 1024));
+        defer a.free(before);
+        var small: [16]u8 = undefined;
+        var fail = std.heap.FixedBufferAllocator.init(&small);
+        try std.testing.expectError(error.OutOfMemory, saveModelToFile(fail.allocator(), io, path, &fixture, .f16));
+        const after = try dir.dir.readFileAlloc(io, name, a, .limited(1024 * 1024));
+        defer a.free(after);
+        try std.testing.expectEqualSlices(u8, before, after);
+        try dir.dir.writeFile(io, .{ .sub_path = "truncated.part", .data = before[0..64] });
+        const part = try std.fs.path.join(a, &.{ base, "truncated.part" });
+        defer a.free(part);
+        if (validateDownload(a, io, part, name, null)) |_| return error.UnexpectedSuccess else |_| {}
+    }
+}
