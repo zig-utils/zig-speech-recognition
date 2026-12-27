@@ -839,8 +839,8 @@ fn actionTrain(ctx: *cli.BaseCommand.ParseContext) !void {
     try std.Io.Dir.cwd().writeFile(app.io, .{ .sub_path = out_path, .data = blob });
 
     try app.stdout.print(
-        "Trained LoRA adapter (rank={d}, alpha={d:.1}, epochs={d}, samples={d}, final_loss={d:.4}) -> {s} ({d} bytes)\n",
-        .{ rank, alpha, metrics.epoch, samples.items.len, metrics.avg_loss, out_path, blob.len },
+        "Trained LoRA adapter (rank={d}, alpha={d:.1}, epochs={d}, samples={d}, example_loss={d:.4}, token_loss={d:.4}, supervised_tokens={d}) -> {s} ({d} bytes)\n",
+        .{ rank, alpha, metrics.epoch, samples.items.len, metrics.avg_loss, metrics.token_loss, metrics.supervised_tokens, out_path, blob.len },
     );
 }
 

@@ -46,7 +46,10 @@ pub const TrainSample = struct {
 
 pub const TrainMetrics = struct {
     epoch: usize,
+    /// Example mean and token mean for the final epoch.
     avg_loss: f32,
+    token_loss: f32,
+    supervised_tokens: usize,
     samples_seen: usize,
 };
 
@@ -308,6 +311,14 @@ fn backwardTail(model: *const wm_mod.WhisperModel, ws: *engine.DecodeWorkspace, 
     ops.addInplace(grad, branch);
 }
 
+fn learningRate(base: f32, step: usize, total: usize) f32 {
+    const warmup = total / 10;
+    if (step <= warmup) return base * @as(f32, @floatFromInt(step)) / @as(f32, @floatFromInt(warmup));
+    const peak = @max(1, warmup);
+    const progress = @as(f32, @floatFromInt(step - peak)) / @as(f32, @floatFromInt(@max(1, total - peak)));
+    return base * (0.1 + 0.45 * (1 + @cos(math.pi * progress)));
+}
+
 /// Train the final decoder cross-attention output adapter.
 pub fn trainLora(
     allocator: std.mem.Allocator,
@@ -318,9 +329,14 @@ pub fn trainLora(
     try tensor_mod.LoraAdapter.validate(opts.rank, opts.alpha);
     if (samples.len == 0 or model.d_layers.len == 0 or opts.epochs == 0) return error.NoTrainingSteps;
     if (!math.isFinite(opts.learning_rate) or opts.learning_rate < 0) return error.InvalidLearningRate;
+    for ([_]f32{ opts.beta1, opts.beta2, opts.eps, opts.weight_decay, opts.grad_clip }) |v| if (!math.isFinite(v) or v < 0) return error.InvalidOptimizer;
+    if (opts.beta1 >= 1 or opts.beta2 >= 1 or opts.eps == 0 or !math.isFinite(opts.learning_rate * opts.weight_decay)) return error.InvalidOptimizer;
+    const total_steps = try math.mul(usize, opts.epochs, samples.len);
+    var supervised: usize = 0;
     const h = model.hparams;
     for (samples) |samp| {
         if (samp.tokens.len < 2 or samp.loss_start_idx >= samp.tokens.len - 1) return error.NoTrainingTargets;
+        supervised = try math.add(usize, supervised, samp.tokens.len - 1 - samp.loss_start_idx);
         if (samp.tokens.len - 1 > h.n_text_ctx) return error.TextTooLong;
         for (samp.tokens) |id| if (id >= h.n_vocab) return error.InvalidToken;
         if (samp.n_mel_frames < 2 or samp.n_mel_frames > 2 * @as(usize, h.n_audio_ctx)) return error.InvalidAudioLength;
@@ -354,7 +370,7 @@ pub fn trainLora(
 
     var prng = std.Random.DefaultPrng.init(0x7472_6169_6e31);
     var global_step: usize = 0;
-    const total_steps = try math.mul(usize, opts.epochs, samples.len);
+    var token_loss: f32 = 0;
     var last_avg_loss: f32 = 0.0;
 
     // Pre-allocate & reuse decoder/gradient scratch buffers across all samples & epochs!
@@ -391,9 +407,8 @@ pub fn trainLora(
     try dec_ws.ensureCapacity(allocator, max_seq_len, d_model, last.mlp_0_w.rows);
     dec_ws.training = .{ .residual = residual, .pre_gelu = pre_gelu };
 
-    const warmup_steps: usize = if (total_steps >= 10) total_steps / 10 else 0;
-
     for (0..opts.epochs) |epoch| {
+        var weighted: f64 = 0;
         var epoch_loss: f64 = 0.0;
 
         for (samples) |samp| {
@@ -432,6 +447,7 @@ pub fn trainLora(
             const d_logits = d_logits_buf[0 .. seq_len * n_vocab];
             const loss = crossEntropyLossAndGrad(logits, tgt_toks, samp.loss_start_idx, n_vocab, d_logits);
             epoch_loss += loss;
+            weighted += @as(f64, loss) * @as(f64, @floatFromInt(seq_len - samp.loss_start_idx));
 
             // Backprop through tied LM head: d_hidden[seq, D] = d_logits[seq, V] @ d_te[V, D]
             const d_hidden = d_hidden_buf[0 .. seq_len * d_model];
@@ -460,17 +476,12 @@ pub fn trainLora(
             clipGradNorm(adam_a.grad, adam_b.grad, opts.grad_clip);
 
             global_step += 1;
-            const lr: f32 = if (warmup_steps > 0 and global_step <= warmup_steps)
-                opts.learning_rate * (@as(f32, @floatFromInt(global_step)) / @as(f32, @floatFromInt(warmup_steps)))
-            else blk: {
-                const decay_den = @max(@as(usize, 1), total_steps -| warmup_steps);
-                const progress = @as(f32, @floatFromInt(global_step -| warmup_steps)) / @as(f32, @floatFromInt(decay_den));
-                break :blk opts.learning_rate * (0.1 + 0.9 * 0.5 * (1.0 + @cos(math.pi * @min(progress, 1.0))));
-            };
+            const lr = learningRate(opts.learning_rate, global_step, total_steps);
             adam_a.step(lora.a, lr, opts, global_step, false);
             adam_b.step(lora.b, lr, opts, global_step, false);
         }
 
+        token_loss = @floatCast(weighted / @as(f64, @floatFromInt(supervised)));
         last_avg_loss = @floatCast(epoch_loss / @as(f64, @floatFromInt(samples.len)));
         _ = epoch;
     }
@@ -478,6 +489,8 @@ pub fn trainLora(
     return .{
         .epoch = opts.epochs,
         .avg_loss = last_avg_loss,
+        .token_loss = token_loss,
+        .supervised_tokens = supervised,
         .samples_seen = global_step,
     };
 }
@@ -619,6 +632,7 @@ test "LoRA full decoder loss matches finite differences for both factors" {
     defer model.deinit(a);
     try std.testing.expectError(error.NoTrainingTargets, trainLora(a, &model, &.{.{ .tokens = &.{1}, .loss_start_idx = 0, .n_mel_frames = 16 }}, .{}));
     try std.testing.expectError(error.InvalidAudioLength, trainLora(a, &model, &.{.{ .tokens = &.{ 1, 2 }, .loss_start_idx = 0, .n_mel_frames = 17 }}, .{}));
+    for ([_]TrainOptions{ .{ .beta1 = 1 }, .{ .beta2 = -0.1 }, .{ .eps = 0 }, .{ .weight_decay = math.nan(f32) }, .{ .grad_clip = math.inf(f32) } }) |bad| try std.testing.expectError(error.InvalidOptimizer, trainLora(a, &model, &.{.{ .tokens = &.{ 1, 2 }, .loss_start_idx = 0, .n_mel_frames = 16 }}, bad));
     try std.testing.expect(model.d_layers[0].cross_out_w.lora == null);
     const w = &model.d_layers[0].cross_out_w;
     w.lora = try tensor_mod.LoraAdapter.init(a, 16, 16, 2, 8);
@@ -654,11 +668,31 @@ test "LoRA full decoder loss matches finite differences for both factors" {
         }
         try std.testing.expect(@abs(numeric[f]) > 0.0001);
     }
-    // With one optimizer step the cosine schedule ends at 10% of LR.
-    opts.learning_rate = 10;
+    var short = samples[0];
+    short.loss_start_idx = 2;
+    const long_loss = (try trainLora(a, &model, &samples, opts)).avg_loss;
+    const short_loss = (try trainLora(a, &model, &.{short}, opts)).avg_loss;
+    const pair = try trainLora(a, &model, &.{ samples[0], short }, opts);
+    try std.testing.expectEqual(3, pair.supervised_tokens);
+    try std.testing.expectApproxEqAbs((long_loss * 2 + short_loss) / 3, pair.token_loss, 1e-6);
+    // The first step uses the configured learning rate.
+    opts.learning_rate = 1;
     _ = try trainLora(a, &model, &samples, opts);
     for (factors, 0..) |params, f| {
         const expected = numeric[f] / (1 + @abs(numeric[f]));
         try std.testing.expectApproxEqAbs(expected, initial[f] - params[indices[f]], 0.00015);
+    }
+}
+
+test "Adam first update reaches base rate on short schedules" {
+    const a = std.testing.allocator;
+    for ([_]usize{ 1, 2, 9, 10 }) |n| {
+        var adam = try AdamState.init(a, 1);
+        defer adam.deinit(a);
+        adam.grad[0] = 1;
+        var param = [_]f32{0};
+        adam.step(&param, learningRate(0.2, 1, n), .{ .weight_decay = 0 }, 1, false);
+        try std.testing.expectApproxEqAbs(@as(f32, -0.2), param[0], 1e-6);
+        if (n > 1) try std.testing.expectApproxEqAbs(@as(f32, 0.02), learningRate(0.2, n, n), 1e-6);
     }
 }
