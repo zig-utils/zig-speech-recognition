@@ -13,6 +13,8 @@ const tensor_mod = @import("../tensor/Tensor.zig");
 const gemm = @import("../tensor/gemm.zig");
 const ops = @import("../tensor/ops.zig");
 const kv_mod = @import("../tensor/kv_cache.zig");
+const mel_mod = @import("../audio/mel.zig");
+const ingest = @import("../audio/ingest.zig");
 const st = @import("../model/safetensors.zig");
 
 const VecLen: usize = if (builtin.cpu.arch == .x86_64) 8 else 4;
@@ -33,7 +35,8 @@ pub const TrainOptions = struct {
 };
 
 pub const TrainSample = struct {
-    mel: []const f32,
+    source: ?struct { io: std.Io, path: []const u8 } = null,
+    mel: []const f32 = &.{},
     n_mel_frames: usize,
     /// Full decoder token sequence `[prompt..., text_tokens..., EOT]`
     tokens: []const u32,
@@ -313,7 +316,16 @@ pub fn trainLora(
     opts: TrainOptions,
 ) !TrainMetrics {
     try tensor_mod.LoraAdapter.validate(opts.rank, opts.alpha);
-    if (samples.len == 0 or model.d_layers.len == 0) return .{ .epoch = 0, .avg_loss = 0.0, .samples_seen = 0 };
+    if (samples.len == 0 or model.d_layers.len == 0 or opts.epochs == 0) return error.NoTrainingSteps;
+    if (!math.isFinite(opts.learning_rate) or opts.learning_rate < 0) return error.InvalidLearningRate;
+    const h = model.hparams;
+    for (samples) |samp| {
+        if (samp.tokens.len < 2 or samp.loss_start_idx >= samp.tokens.len - 1) return error.NoTrainingTargets;
+        if (samp.tokens.len - 1 > h.n_text_ctx) return error.TextTooLong;
+        for (samp.tokens) |id| if (id >= h.n_vocab) return error.InvalidToken;
+        if (samp.n_mel_frames < 2 or samp.n_mel_frames > 2 * @as(usize, h.n_audio_ctx)) return error.InvalidAudioLength;
+        if (samp.source == null and samp.mel.len != samp.n_mel_frames * h.n_mels) return error.InvalidMelShape;
+    }
 
     const last = &model.d_layers[model.d_layers.len - 1];
     const target_w = &last.cross_out_w;
@@ -333,7 +345,6 @@ pub fn trainLora(
     var adam_b = try AdamState.init(allocator, lora.b.len);
     defer adam_b.deinit(allocator);
 
-    const h = model.hparams;
     const d_model: usize = h.n_text_state;
     const n_vocab: usize = h.n_vocab;
 
@@ -343,14 +354,14 @@ pub fn trainLora(
 
     var prng = std.Random.DefaultPrng.init(0x7472_6169_6e31);
     var global_step: usize = 0;
-    const total_steps = opts.epochs * samples.len;
+    const total_steps = try math.mul(usize, opts.epochs, samples.len);
     var last_avg_loss: f32 = 0.0;
 
     // Pre-allocate & reuse decoder/gradient scratch buffers across all samples & epochs!
     var max_seq_len: usize = 1;
     var max_mel_len: usize = 1;
     for (samples) |samp| {
-        if (samp.tokens.len >= 2) max_seq_len = @max(max_seq_len, samp.tokens.len - 1);
+        max_seq_len = @max(max_seq_len, samp.tokens.len - 1);
         max_mel_len = @max(max_mel_len, samp.mel.len);
     }
     const mel_copy_buf = try allocator.alloc(f32, max_mel_len);
@@ -386,14 +397,23 @@ pub fn trainLora(
         var epoch_loss: f64 = 0.0;
 
         for (samples) |samp| {
-            if (samp.tokens.len < 2 or samp.loss_start_idx + 1 >= samp.tokens.len) continue;
             const in_toks = samp.tokens[0 .. samp.tokens.len - 1];
             const tgt_toks = samp.tokens[1..samp.tokens.len];
             const seq_len = in_toks.len;
 
             // Optional SpecAugment on reusable mel buffer
-            const mel_copy = mel_copy_buf[0..samp.mel.len];
-            @memcpy(mel_copy, samp.mel);
+            const mel_copy = if (samp.source) |source| blk: {
+                const mono = try ingest.loadMono16kFromFile(allocator, source.io, source.path, .{});
+                defer mono.deinit(allocator);
+                if (mono.samples.len == 0 or mono.samples.len > samp.n_mel_frames * mel_mod.HOP_LENGTH) return error.InvalidAudioLength;
+                const mel = try mel_mod.computeLogMelEx(allocator, mono.samples, h.n_mels, model.mel_filters, samp.n_mel_frames, opts.n_threads);
+                break :blk mel.data;
+            } else blk: {
+                const dest = mel_copy_buf[0..samp.mel.len];
+                @memcpy(dest, samp.mel);
+                break :blk dest;
+            };
+            defer if (samp.source != null) allocator.free(mel_copy);
             if (opts.spec_augment) {
                 applySpecAugment(mel_copy, h.n_mels, samp.n_mel_frames, prng.random());
             }
@@ -458,7 +478,7 @@ pub fn trainLora(
     return .{
         .epoch = opts.epochs,
         .avg_loss = last_avg_loss,
-        .samples_seen = opts.epochs * samples.len,
+        .samples_seen = global_step,
     };
 }
 
@@ -597,6 +617,9 @@ test "LoRA full decoder loss matches finite differences for both factors" {
     const a = std.testing.allocator;
     var model = try wm_mod.initSynthetic(a, .{ .n_vocab = 64, .n_audio_ctx = 8, .n_audio_state = 16, .n_audio_head = 2, .n_audio_layer = 1, .n_text_ctx = 16, .n_text_state = 16, .n_text_head = 2, .n_text_layer = 1, .n_mels = 80 });
     defer model.deinit(a);
+    try std.testing.expectError(error.NoTrainingTargets, trainLora(a, &model, &.{.{ .tokens = &.{1}, .loss_start_idx = 0, .n_mel_frames = 16 }}, .{}));
+    try std.testing.expectError(error.InvalidAudioLength, trainLora(a, &model, &.{.{ .tokens = &.{ 1, 2 }, .loss_start_idx = 0, .n_mel_frames = 17 }}, .{}));
+    try std.testing.expect(model.d_layers[0].cross_out_w.lora == null);
     const w = &model.d_layers[0].cross_out_w;
     w.lora = try tensor_mod.LoraAdapter.init(a, 16, 16, 2, 8);
     const l = &w.lora.?;

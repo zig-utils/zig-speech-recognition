@@ -727,12 +727,13 @@ fn actionTrain(ctx: *cli.BaseCommand.ParseContext) !void {
         return error.MissingOption;
     };
 
-    const epochs: usize = if (ctx.getOption("epochs")) |e| std.fmt.parseInt(usize, e, 10) catch 5 else 5;
+    const epochs: usize = if (ctx.getOption("epochs")) |e| try std.fmt.parseInt(usize, e, 10) else 5;
     const rank: usize = if (ctx.getOption("rank")) |r| try std.fmt.parseInt(usize, r, 10) else 8;
     const alpha: f32 = if (ctx.getOption("alpha")) |al| try std.fmt.parseFloat(f32, al) else 16.0;
-    const lr: f32 = if (ctx.getOption("lr")) |l| std.fmt.parseFloat(f32, l) catch 1e-3 else 1e-3;
-    const threads: usize = if (ctx.getOption("threads")) |t| std.fmt.parseInt(usize, t, 10) catch 2 else 2;
+    const lr: f32 = if (ctx.getOption("lr")) |l| try std.fmt.parseFloat(f32, l) else 1e-3;
+    const threads: usize = if (ctx.getOption("threads")) |t| try std.fmt.parseInt(usize, t, 10) else 2;
 
+    try speech.tensor.Tensor.LoraAdapter.validate(rank, alpha);
     var model = try speech.model.hub.loadModelSpec(a, app.io, model_path, app.environ_map, app.stderr);
     defer model.deinit(a);
 
@@ -740,54 +741,46 @@ fn actionTrain(ctx: *cli.BaseCommand.ParseContext) !void {
     defer a.free(manifest_bytes);
 
     var samples: std.ArrayList(speech.train.Trainer.TrainSample) = .empty;
-    var owned_mels: std.ArrayList([]f32) = .empty;
-    var owned_toks: std.ArrayList([]u32) = .empty;
     defer {
-        for (owned_mels.items) |m| a.free(m);
-        owned_mels.deinit(a);
-        for (owned_toks.items) |t| a.free(t);
-        owned_toks.deinit(a);
+        for (samples.items) |sample| a.free(sample.tokens);
         samples.deinit(a);
     }
-
     const sp = model.tokenizer.special;
+    const frames = @as(usize, model.hparams.n_audio_ctx) * 2;
     var lines = std.mem.splitScalar(u8, manifest_bytes, '\n');
-    while (lines.next()) |raw_line| {
-        const line = std.mem.trim(u8, raw_line, " \t\r");
+    var line_no: usize = 0;
+    while (lines.next()) |raw| {
+        line_no += 1;
+        const line = std.mem.trim(u8, raw, " \r");
         if (line.len == 0 or line[0] == '#') continue;
-        const tab = std.mem.indexOfScalar(u8, line, '\t') orelse continue;
-        const apath = std.mem.trim(u8, line[0..tab], " \t");
-        const ref_txt = std.mem.trim(u8, line[tab + 1 ..], " \t");
-        if (apath.len == 0 or ref_txt.len == 0) continue;
-
-        const mono = try speech.audio.ingest.loadMono16kFromFile(a, app.io, apath, .{});
-        defer mono.deinit(a);
-        const mel = try speech.audio.mel.computeLogMel(a, mono.samples, model.hparams.n_mels, model.mel_filters, true);
-        try owned_mels.append(a, mel.data);
+        errdefer app.stderr.print("Invalid training row at {s}:{d}\n", .{ manifest_path, line_no }) catch {};
+        var fields = std.mem.splitScalar(u8, line, '\t');
+        const apath = std.mem.trim(u8, fields.next().?, " ");
+        const ref_txt = std.mem.trim(u8, fields.next() orelse return error.MissingTranscript, " ");
+        const language = std.mem.trim(u8, fields.next() orelse ctx.getOption("language") orelse "en", " ");
+        if (fields.next() != null or apath.len == 0 or ref_txt.len == 0) return error.InvalidTrainingRow;
 
         const encoded = try model.tokenizer.encode(a, ref_txt);
         defer a.free(encoded);
-
         var toks: std.ArrayList(u32) = .empty;
-        errdefer toks.deinit(a);
+        defer toks.deinit(a);
         try toks.append(a, sp.sot);
         if (sp.is_multilingual) {
-            try toks.append(a, sp.lang_start);
+            try toks.append(a, sp.languageToken(language) orelse return error.UnsupportedLanguage);
             try toks.append(a, sp.transcribe);
-        }
+        } else if (!std.ascii.eqlIgnoreCase(language, "en") and !std.ascii.eqlIgnoreCase(language, "english")) return error.UnsupportedLanguage;
         try toks.append(a, sp.no_timestamps);
         const loss_start = toks.items.len - 1;
         try toks.appendSlice(a, encoded);
+        if (toks.items.len > model.hparams.n_text_ctx) return error.TextTooLong;
         try toks.append(a, sp.eot);
-        const owned_t = try toks.toOwnedSlice(a);
-        try owned_toks.append(a, owned_t);
 
-        try samples.append(a, .{
-            .mel = mel.data,
-            .n_mel_frames = mel.n_frames,
-            .tokens = owned_t,
-            .loss_start_idx = loss_start,
-        });
+        // Validate all rows before any optimizer step. Reload one clip per step.
+        const mono = try speech.audio.ingest.loadMono16kFromFile(a, app.io, apath, .{});
+        defer mono.deinit(a);
+        if (mono.samples.len == 0 or mono.samples.len > frames * speech.audio.mel.HOP_LENGTH) return error.InvalidAudioLength;
+        try samples.ensureUnusedCapacity(a, 1);
+        samples.appendAssumeCapacity(.{ .source = .{ .io = app.io, .path = apath }, .n_mel_frames = frames, .tokens = try toks.toOwnedSlice(a), .loss_start_idx = loss_start });
     }
 
     if (samples.items.len == 0) {
@@ -1396,6 +1389,7 @@ fn buildRootCommand(allocator: std.mem.Allocator) !*cli.BaseCommand {
 
     const train_cmd = try cli.BaseCommand.init(allocator, "train", "Fine-tune a native LoRA adapter (.safetensors) on custom audio+transcripts");
     _ = try train_cmd.addOption(cli.Option.init("model", "model", "Base Whisper model path", .string).withShort('m'));
+    _ = try train_cmd.addOption(cli.Option.init("language", "language", "Default training language (en), overridden by the optional third TSV column", .string).withShort('l'));
     _ = try train_cmd.addOption(cli.Option.init("manifest", "manifest", "TSV manifest (<audio_path>\\t<transcript>)", .string));
     _ = try train_cmd.addOption(cli.Option.init("output", "output", "Output LoRA .safetensors path", .string).withShort('o'));
     _ = try train_cmd.addOption(cli.Option.init("epochs", "epochs", "Training epochs (default 5)", .int));
