@@ -485,21 +485,19 @@ fn maybeRunMoonshineTranscribe(
         defer mono.deinit(a);
 
         const t0 = std.Io.Clock.awake.now(app.io).nanoseconds;
-        const raw = try ms.transcribeGreedy(a, mono.samples, 1, 2, 256, threads);
-        defer a.free(raw);
-        const text = try redactor.redact(a, raw);
+        const segments = try ms.transcribeSegments(a, mono.samples, ms.cfg.bos, ms.cfg.eos, ms.cfg.max_positions, threads);
+        defer {
+            for (segments) |seg| seg.deinit(a);
+            a.free(segments);
+        }
+        try redactor.redactSegments(a, segments);
+        const text = try @TypeOf(ms).joinSegments(a, segments);
         defer a.free(text);
         const proc_ms: u32 = @intCast(@min(@as(i64, std.math.maxInt(u32)), @max(0, @divTrunc(std.Io.Clock.awake.now(app.io).nanoseconds - t0, 1_000_000))));
         const dur_ms = mono.durationMs();
         const rtf: f32 = if (dur_ms > 0) @as(f32, @floatFromInt(proc_ms)) / @as(f32, @floatFromInt(dur_ms)) else 0.0;
 
         var lang_buf = [_]u8{ 'e', 'n' };
-        var seg_arr = [_]speech.Segment{.{
-            .id = 0,
-            .start_ms = 0,
-            .end_ms = dur_ms,
-            .text = text,
-        }};
         const transcript = speech.Transcript{
             .text = text,
             .language = &lang_buf,
@@ -507,7 +505,7 @@ fn maybeRunMoonshineTranscribe(
             .duration_ms = dur_ms,
             .processing_ms = proc_ms,
             .rtf = rtf,
-            .segments = if (text.len > 0) seg_arr[0..1] else seg_arr[0..0],
+            .segments = segments,
         };
 
         const rendered = try speech.formats.renderWithOptions(a, transcript, out_fmt, render_opts);
