@@ -28,13 +28,14 @@ const hann_window_400: [N_FFT]f32 = blk: {
 };
 
 pub const MelSpectrogram = struct {
+    borrowed: bool = false,
     /// Row-major `[n_mels, n_frames]`
     data: []f32,
     n_mels: usize,
     n_frames: usize,
 
     pub fn deinit(self: *const MelSpectrogram, allocator: std.mem.Allocator) void {
-        allocator.free(self.data);
+        if (!self.borrowed) allocator.free(self.data);
     }
 };
 
@@ -167,11 +168,15 @@ pub fn prepareRanges(filters: []const f32, filter_ranges: []FilterRange) void {
 /// One append-only PCM stream and filter bank. Entries contain unclamped
 /// log energies followed by the frame peak. Both boundary regions are dynamic.
 pub const FrameCache = struct {
+    /// When enabled, spectra borrow output until the next cache operation.
+    reuse_output: bool = false,
+    output: std.ArrayList(f32) = .empty,
     rows: std.ArrayList(f32) = .empty,
     stride: usize = 0,
 
     pub fn deinit(self: *FrameCache, a: std.mem.Allocator) void {
         self.rows.deinit(a);
+        self.output.deinit(a);
     }
     pub fn advance(self: *FrameCache, samples: usize) void {
         const drop = samples / HOP_LENGTH * self.stride;
@@ -200,8 +205,12 @@ pub fn computeCached(allocator: std.mem.Allocator, samples: []const f32, filters
         @setEvalBranchQuota(100_000);
         break :blk audio.RealFft400.init();
     };
-    const mel_data = try allocator.alloc(f32, n_mels * n_frames);
-    errdefer allocator.free(mel_data);
+    const borrowed = cache != null and cache.?.reuse_output;
+    const mel_data = if (borrowed) blk: {
+        try cache.?.output.resize(allocator, n_mels * n_frames);
+        break :blk cache.?.output.items;
+    } else try allocator.alloc(f32, n_mels * n_frames);
+    errdefer if (!borrowed) allocator.free(mel_data);
 
     var stack_maxes: [4096]f32 = undefined;
     var heap_maxes: ?[]f32 = null;
@@ -354,6 +363,7 @@ pub fn computeCached(allocator: std.mem.Allocator, samples: []const f32, filters
 
     return .{
         .data = mel_data,
+        .borrowed = borrowed,
         .n_mels = n_mels,
         .n_frames = n_frames,
     };

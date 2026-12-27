@@ -81,7 +81,7 @@ pub const StreamSession = struct {
     private_tail: std.ArrayList(u8) = .empty,
     /// Reusable CrossKVCache, EncodeWorkspace, & lazy Redactor across streaming steps!
     cross_kv: ?kv_mod.CrossKVCache = null,
-    spectra: mel_mod.FrameCache = .{},
+    spectra: mel_mod.FrameCache = .{ .reuse_output = true },
     enc_ws: engine.EncodeWorkspace = .{},
     redactor: ?redact_mod.Redactor = null,
 
@@ -399,6 +399,9 @@ pub const StreamSession = struct {
         const mel = if (self.model.mel_ranges.len != 0) try mel_mod.computeCached(self.allocator, self.pcm_buf.items, self.model.mel_filters, self.model.mel_ranges, active_enc_frames * 2, self.opts.decode.n_threads, &self.spectra) else try self.model.logMel(self.allocator, self.pcm_buf.items, active_enc_frames * 2, self.opts.decode.n_threads);
         defer mel.deinit(self.allocator);
 
+        self.enc_ws.reuse_output = true;
+        self.enc_ws.cancelled = self.opts.decode.cancelled;
+        self.alignment.ws.cancelled = self.opts.decode.cancelled;
         const enc = try engine.encodeMelWithWorkspace(self.allocator, &self.enc_ws, self.model, mel.data, mel.n_frames, active_enc_frames, self.opts.decode.n_threads);
         defer enc.deinit(self.allocator);
 

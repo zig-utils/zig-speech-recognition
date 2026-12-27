@@ -529,6 +529,9 @@ pub fn decodeWithScratch(allocator: std.mem.Allocator, model: *const WhisperMode
     if (canSpeculate(opts.temperature, opts.beam_size)) {
         if (opts.draft_model) |draft| try scratch.checkDraft(model, draft);
     }
+    scratch.ws.cancelled = opts.cancelled;
+    scratch.draft_ws.cancelled = opts.cancelled;
+    scratch.beam.ws.cancelled = opts.cancelled;
     try scratch.prefill(allocator, model, cross_kv, prompt, opts.n_threads);
     const temps_fallback = [_]f32{ 0.0, 0.2, 0.4, 0.6, 0.8, 1.0 };
     const temps_single = [_]f32{opts.temperature};

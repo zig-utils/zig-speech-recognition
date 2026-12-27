@@ -179,6 +179,7 @@ pub const Session = struct {
     shared_draft_enc_ws: engine.EncodeWorkspace = .{},
     dec_scratch: decoder.Scratch = .{},
     alignment: AlignmentScratch = .{},
+    features: mel_mod.FrameCache = .{ .reuse_output = true },
     draft: ?*const wm_mod.WhisperModel = null,
     first_decode: bool = true,
     t0_ns: u64,
@@ -245,6 +246,7 @@ pub const Session = struct {
         self.shared_draft_enc_ws.deinit(a);
         self.dec_scratch.deinit(a);
         self.alignment.deinit(a);
+        self.features.deinit(a);
     }
 
     fn receive(ctx: *anyopaque, block: []const f32) !void {
@@ -283,6 +285,13 @@ pub const Session = struct {
             for (segments.items) |seg| seg.deinit(allocator);
             segments.deinit(allocator);
         }
+        self.features.rows.clearRetainingCapacity();
+        var origin = base;
+        self.shared_enc_ws.reuse_output = true;
+        self.shared_draft_enc_ws.reuse_output = true;
+        self.shared_enc_ws.cancelled = opts.cancelled;
+        self.shared_draft_enc_ws.cancelled = opts.cancelled;
+        self.alignment.ws.cancelled = opts.cancelled;
         var cursor = bounds.start_sample;
         var limit = bounds.end_sample;
         while (cursor < bounds.end_sample) {
@@ -304,7 +313,9 @@ pub const Session = struct {
 
             // Compute exact 400-pt Log-Mel spectrogram ONLY for needed `enc_ctx * 2` frames (skips wasted 30s FFTs!)
             const tm0 = monotonicNs();
-            const mel = try model.logMel(allocator, chunk_pcm, enc_ctx * 2, opts.n_threads);
+            self.features.advance(span.start_sample - origin);
+            origin = span.start_sample;
+            const mel = if (model.mel_ranges.len == 0) try model.logMel(allocator, chunk_pcm, enc_ctx * 2, opts.n_threads) else try mel_mod.computeCached(allocator, chunk_pcm, model.mel_filters, model.mel_ranges, enc_ctx * 2, opts.n_threads, &self.features);
             self.t_mel_ns += monotonicNs() -| tm0;
             defer mel.deinit(allocator);
 

@@ -24,19 +24,24 @@ pub const LanguageProb = struct {
 };
 
 pub const EncodeResult = struct {
+    borrowed: bool = false,
     /// `[enc_len, n_audio_state]`
     hidden: []f32,
     enc_len: usize,
     d_model: usize,
 
     pub fn deinit(self: *const EncodeResult, allocator: std.mem.Allocator) void {
-        allocator.free(self.hidden);
+        if (!self.borrowed) allocator.free(self.hidden);
     }
 };
 
 /// Reusable scratch workspace for zero-allocation Whisper audio encoding across VAD chunks
 /// and real-time streaming steps (eliminates 10+ multi-MB alloc/free pairs per chunk!).
 pub const EncodeWorkspace = struct {
+    /// Reuse output for sequential inference. Borrowed until the next encode.
+    reuse_output: bool = false,
+    output: std.ArrayList(f32) = .empty,
+    cancelled: ?*const std.atomic.Value(bool) = null,
     c1: []f32 = &.{},
     im2col: []f32 = &.{},
     norm: []f32 = &.{},
@@ -71,7 +76,7 @@ pub const EncodeWorkspace = struct {
         {
             return;
         }
-        var next: EncodeWorkspace = .{};
+        var next: EncodeWorkspace = .{ .reuse_output = self.reuse_output, .cancelled = self.cancelled };
         errdefer next.deinit(allocator);
         next.c1 = try allocator.alloc(f32, mel_frames * d_model);
         next.im2col = try allocator.alloc(f32, im2col_need);
@@ -92,6 +97,7 @@ pub const EncodeWorkspace = struct {
     }
 
     pub fn deinit(self: *EncodeWorkspace, allocator: std.mem.Allocator) void {
+        self.output.deinit(allocator);
         if (self.c1.len > 0) allocator.free(self.c1);
         if (self.im2col.len > 0) allocator.free(self.im2col);
         if (self.norm.len > 0) allocator.free(self.norm);
@@ -180,14 +186,18 @@ pub fn encodeMelWithWorkspace(
     try ops.conv1dSeqFirstScratch(allocator, mel_in, n_mels, use_mel_frames, &model.e_conv1_w, model.e_conv1_b, 3, 1, 1, c1, ws.im2col, q8_scratch, n_threads);
     ops.geluInplaceMT(c1, n_threads);
 
-    const x = try allocator.alloc(f32, enc_len * d_model);
-    errdefer allocator.free(x);
+    const x = if (ws.reuse_output) blk: {
+        try ws.output.resize(allocator, enc_len * d_model);
+        break :blk ws.output.items;
+    } else try allocator.alloc(f32, enc_len * d_model);
+    errdefer if (!ws.reuse_output) allocator.free(x);
     try ops.conv1dSeqToSeqScratch(allocator, c1, d_model, use_mel_frames, &model.e_conv2_w, model.e_conv2_b, 3, 2, 1, x, ws.im2col, q8_scratch, n_threads);
     ops.geluInplaceMT(x, n_threads);
     const pe_len = @min(x.len, model.e_pe.len);
     ops.addInplace(x[0..pe_len], model.e_pe[0..pe_len]);
 
     for (model.e_layers) |*layer| {
+        if (ws.cancelled) |flag| if (flag.load(.acquire)) return error.Cancelled;
         // Pre-LN Self-Attention (fused Q/K/V: 1 activation quant + 1 thread-pool barrier!)
         ops.layerNormMT(x, layer.attn_ln_w, layer.attn_ln_b, norm, enc_len, d_model, 1e-5, n_threads);
         const qkv_targets = [_]gemm.LinearTarget{
@@ -210,7 +220,7 @@ pub fn encodeMelWithWorkspace(
     }
 
     ops.layerNormMT(x, model.e_ln_post_w, model.e_ln_post_b, x, enc_len, d_model, 1e-5, n_threads);
-    return .{ .hidden = x, .enc_len = enc_len, .d_model = d_model };
+    return .{ .borrowed = ws.reuse_output, .hidden = x, .enc_len = enc_len, .d_model = d_model };
 }
 
 /// Precompute all decoder layers' cross-attention Keys and Values once per encoded chunk.
@@ -263,6 +273,7 @@ pub const MultiLayerAlignmentOut = struct {
 /// Keeps `x`, `norm`, `q`, `attn_out`, `proj`, `mlp_h`, and `q8_scratch` allocated once across
 /// every token step of a chunk (eliminating per-step & per-layer heap alloc/free pairs!).
 pub const DecodeWorkspace = struct {
+    cancelled: ?*const std.atomic.Value(bool) = null,
     /// Borrowed buffers for training the final cross-attention projection.
     training: ?struct { residual: []f32, pre_gelu: []f32 } = null,
     x: []f32 = &.{},
@@ -278,7 +289,7 @@ pub const DecodeWorkspace = struct {
 
     pub fn ensureCapacity(self: *DecodeWorkspace, allocator: std.mem.Allocator, q_len: usize, d_model: usize, ff_dim: usize) !void {
         if (self.cap_q_len >= q_len and self.d_model == d_model and self.ff_dim == ff_dim) return;
-        var next: DecodeWorkspace = .{ .training = self.training };
+        var next: DecodeWorkspace = .{ .cancelled = self.cancelled, .training = self.training };
         errdefer next.deinit(allocator);
         const cap = try std.math.ceilPowerOfTwo(usize, @max(q_len, 16));
         next.x = try allocator.alloc(f32, cap * d_model);
@@ -438,6 +449,7 @@ fn decodeRows(
     var align_head_cursor: usize = 0;
 
     for (model.d_layers, 0..) |*layer, li| {
+        if (ws.cancelled) |flag| if (flag.load(.acquire)) return error.Cancelled;
         // 1. Causal Self-Attention with KV-Cache: write K & V DIRECTLY into self_kv (zero copy!)
         ops.layerNorm(x, layer.attn_ln_w, layer.attn_ln_b, norm, q_len, d_model, 1e-5);
         const self_qkv = [_]gemm.LinearTarget{
