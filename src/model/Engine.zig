@@ -373,6 +373,34 @@ pub fn decodeTokensRangeWithWorkspace(
     align_out: ?*MultiLayerAlignmentOut,
     n_threads: usize,
 ) !void {
+    return decodeRows(allocator, ws, model, tokens, cross_kv, self_kv, logits_out, compute_all_logits, vocab_start, vocab_end, align_out, n_threads, null);
+}
+
+/// Each row belongs to an independent hypothesis. The prompt cache is
+/// immutable up to its length. Its spare space stages one suffix at a time.
+pub const BeamRows = struct {
+    suffixes: []const *SelfKVCache,
+    kv_rows: []f32,
+};
+pub fn decodeBeams(a: std.mem.Allocator, ws: *DecodeWorkspace, model: *const WhisperModel, ids: []const u32, cross: *const CrossKVCache, prompt: *SelfKVCache, scores: []f32, start: usize, end: usize, threads: usize, rows: BeamRows) !void {
+    return decodeRows(a, ws, model, ids, cross, prompt, scores, true, start, end, null, threads, rows);
+}
+
+fn decodeRows(
+    allocator: std.mem.Allocator,
+    ws: *DecodeWorkspace,
+    model: *const WhisperModel,
+    tokens: []const u32,
+    cross_kv: *const CrossKVCache,
+    self_kv: *SelfKVCache,
+    logits_out: []f32,
+    compute_all_logits: bool,
+    vocab_start: usize,
+    vocab_end: usize,
+    align_out: ?*MultiLayerAlignmentOut,
+    n_threads: usize,
+    batch: ?BeamRows,
+) !void {
     const h = model.hparams;
     const d_model: usize = h.n_text_state;
     const n_heads: usize = h.n_text_head;
@@ -380,7 +408,11 @@ pub fn decodeTokensRangeWithWorkspace(
     const n_vocab: usize = h.n_vocab;
     const q_len = tokens.len;
     const pos_offset = self_kv.len;
-    if (q_len == 0 or pos_offset + q_len > h.n_text_ctx) return error.ContextExceeded;
+    if (q_len == 0) return error.ContextExceeded;
+    if (batch) |b| {
+        if (b.suffixes.len != q_len or b.kv_rows.len < 2 * q_len * d_model) return error.InvalidBeamBatch;
+        for (b.suffixes) |suffix| if (suffix.len >= suffix.max_ctx or pos_offset + suffix.len >= self_kv.max_ctx or pos_offset + suffix.len >= h.n_text_ctx) return error.ContextExceeded;
+    } else if (pos_offset + q_len > h.n_text_ctx) return error.ContextExceeded;
 
     const ff_dim = if (model.d_layers.len > 0) model.d_layers[0].mlp_0_w.rows else d_model * 4;
     try ws.ensureCapacity(allocator, q_len, d_model, ff_dim);
@@ -397,7 +429,7 @@ pub fn decodeTokensRangeWithWorkspace(
         const row_dst = x[ti * d_model .. (ti + 1) * d_model];
         const safe_id = @min(@as(usize, tok_id), model.d_te.rows - 1);
         quant.dequantizeRow(model.d_te.qtype, model.d_te.rowSlice(safe_id), row_dst);
-        const pos = pos_offset + ti;
+        const pos = pos_offset + if (batch) |b| b.suffixes[ti].len else ti;
         ops.addInplace(row_dst, model.d_pe[pos * d_model .. (pos + 1) * d_model]);
     }
 
@@ -409,12 +441,23 @@ pub fn decodeTokensRangeWithWorkspace(
         ops.layerNorm(x, layer.attn_ln_w, layer.attn_ln_b, norm, q_len, d_model, 1e-5);
         const self_qkv = [_]gemm.LinearTarget{
             .{ .w = &layer.attn_q_w, .bias = layer.attn_q_b, .y = q },
-            .{ .w = &layer.attn_k_w, .bias = null, .y = self_kv.slotKRange(li, pos_offset, q_len) },
-            .{ .w = &layer.attn_v_w, .bias = layer.attn_v_b, .y = self_kv.slotVRange(li, pos_offset, q_len) },
+            .{ .w = &layer.attn_k_w, .bias = null, .y = if (batch) |b| b.kv_rows[0..x.len] else self_kv.slotKRange(li, pos_offset, q_len) },
+            .{ .w = &layer.attn_v_w, .bias = layer.attn_v_b, .y = if (batch) |b| b.kv_rows[x.len..][0..x.len] else self_kv.slotVRange(li, pos_offset, q_len) },
         };
         gemm.linearForwardMultiEx(q_len, norm, &self_qkv, ws.q8_scratch, n_threads);
 
-        ops.flashAttentionMT(
+        if (batch) |b| {
+            for (b.suffixes, 0..) |suffix, row| {
+                const offset = row * d_model;
+                @memcpy(suffix.slotK(li, suffix.len), b.kv_rows[offset..][0..d_model]);
+                @memcpy(suffix.slotV(li, suffix.len), b.kv_rows[x.len + offset ..][0..d_model]);
+                const count = suffix.len + 1;
+                @memcpy(self_kv.slotKRange(li, pos_offset, count), suffix.layerKPrefix(li, count));
+                @memcpy(self_kv.slotVRange(li, pos_offset, count), suffix.layerVPrefix(li, count));
+                const active = pos_offset + count;
+                ops.flashAttentionMT(q[offset..][0..d_model], self_kv.layerKPrefix(li, active), self_kv.layerVPrefix(li, active), attn_out[offset..][0..d_model], 1, active, n_heads, head_dim, true, active - 1, null, n_threads);
+            }
+        } else ops.flashAttentionMT(
             q,
             self_kv.layerKPrefix(li, new_kv_len),
             self_kv.layerVPrefix(li, new_kv_len),
@@ -480,7 +523,9 @@ pub fn decodeTokensRangeWithWorkspace(
         ops.addInplace(x, proj);
     }
 
-    self_kv.len = new_kv_len;
+    if (batch) |b| {
+        for (b.suffixes) |kv| kv.len += 1;
+    } else self_kv.len = new_kv_len;
 
     // 4. Final LayerNorm + tied token embedding projection (`logits = norm(x) @ d_te^T`)
     // Passing empty `logits_out` skips the 51,865-row vocab projection (huge speedup for DTW alignment!)
@@ -644,6 +689,28 @@ test "WhisperEngine KV-cached step-by-step decode matches batched decode to 1e-4
 
     for (logits_batch, logits_step) |b, s| {
         try std.testing.expectApproxEqAbs(b, s, 1e-4);
+    }
+    var ws: DecodeWorkspace = .{};
+    defer ws.deinit(a);
+    var caches: [8]SelfKVCache = undefined;
+    var ptrs: [8]*SelfKVCache = undefined;
+    var init_count: usize = 0;
+    defer for (caches[0..init_count]) |*cache| cache.deinit(a);
+    for (&caches, 0..) |*cache, i| {
+        cache.* = try SelfKVCache.init(a, 1, 4, 16);
+        init_count += 1;
+        ptrs[i] = cache;
+    }
+    var buf: [2 * 8 * 16]f32 = undefined;
+    var scores: [8 * 64]f32 = undefined;
+    const ids = [_]u32{ 2, 3, 4, 5, 6, 7, 8, 9 };
+    for ([_]usize{ 2, 4, 8 }) |width| {
+        try decodeBeams(a, &ws, &model, ids[0..width], &cross_kv, &kv_batch, &scores, 0, 64, 1, .{ .suffixes = ptrs[0..width], .kv_rows = &buf });
+        for (ids[0..width], 0..) |id, i| {
+            kv_step.copyPrefixFrom(&kv_batch);
+            for (0..caches[i].len) |_| try decodeTokens(a, &model, &.{id}, &cross_kv, &kv_step, logits_step, false, null, 1);
+            for (scores[i * 64 ..][0..64], logits_step) |actual, expected| try std.testing.expectApproxEqAbs(expected, actual, 1e-4);
+        }
     }
 }
 

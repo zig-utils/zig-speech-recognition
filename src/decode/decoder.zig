@@ -806,8 +806,20 @@ fn decodeSpeculative(
     };
 }
 
-/// Beam Search decoder with exact `patience`, length penalty, vocab-range pruning,
-/// and zero-alloc per-step KV/token scratch reuse.
+/// Grow only the portion of a beam after the immutable prompt.
+fn ensureSuffix(a: std.mem.Allocator, slot: *?SelfKVCache, prompt: *const SelfKVCache, needed: usize, limit: usize) !void {
+    if (slot.*) |cache| if (cache.max_ctx >= needed) return;
+    const previous = if (slot.*) |kv| kv.max_ctx else 0;
+    const size = @min(limit, @max(needed, previous * 2, 8));
+    var next = try SelfKVCache.init(a, prompt.n_layers, size, prompt.d_model);
+    if (slot.*) |*old| {
+        next.copyPrefixFrom(old);
+        old.deinit(a);
+    }
+    slot.* = next;
+}
+
+/// Batch live beams across projections while preserving independent attention histories.
 fn decodeBeamSearch(
     scratch: *Scratch,
     allocator: std.mem.Allocator,
@@ -853,13 +865,16 @@ fn decodeBeamSearch(
         finished.deinit(allocator);
     }
 
-    const logits = try allocator.alloc(f32, h.n_vocab);
-    defer allocator.free(logits);
+    const scores = try allocator.alloc(f32, B * h.n_vocab);
+    defer allocator.free(scores);
+    const kv_rows = try allocator.alloc(f32, 2 * B * h.n_text_state);
+    defer allocator.free(kv_rows);
+    const logits = scores[0..h.n_vocab];
     var ws: engine.DecodeWorkspace = .{};
     defer ws.deinit(allocator);
 
     // Allocate a suffix only for a live beam, and scratch only on a fork.
-    const capacity = @min(h.n_text_ctx, prompt.len +| opts.max_tokens);
+    const capacity = @min(h.n_text_ctx - prompt.len, opts.max_tokens);
     var scratch_kvs: [8]?SelfKVCache = @splat(null);
     defer for (&scratch_kvs) |*slot| {
         if (slot.*) |*kv| kv.deinit(allocator);
@@ -908,17 +923,30 @@ fn decodeBeamSearch(
         if (active_beams == 0 or finished.items.len >= max_finished) break;
         cands.clearRetainingCapacity();
 
-        for (0..active_beams) |bi| {
-            if (beams[bi].kv == null) {
-                beams[bi].kv = try SelfKVCache.init(allocator, h.n_text_layer, capacity, h.n_text_state);
-                beams[bi].kv.?.copyPrefixFrom(&scratch.kv.?);
-            }
-            if (hasRepetitionLoop(beams[bi].tokens.items)) continue;
-            const last_t = beams[bi].tokens.items[beams[bi].tokens.items.len - 1];
-            const bvr = computeVocabRange(model, beams[bi].tokens.items, opts, audio_duration_ms);
-            try engine.decodeTokensRangeWithWorkspace(allocator, &ws, model, &.{last_t}, cross_kv, &beams[bi].kv.?, logits, false, bvr.start, bvr.end, null, opts.n_threads);
-            applyLogitRules(model, logits, beams[bi].tokens.items, opts, audio_duration_ms);
-            const kk = topKLogProbs(logits, B, &top_ids, &top_lps);
+        var indices: [8]usize = undefined;
+        var ids: [8]u32 = undefined;
+        var suffixes: [8]*SelfKVCache = undefined;
+        var count: usize = 0;
+        var start: usize = h.n_vocab;
+        var end: usize = 0;
+        for (beams[0..active_beams], 0..) |*beam, bi| {
+            const tokens = beam.tokens.items;
+            if (hasRepetitionLoop(tokens)) continue;
+            try ensureSuffix(allocator, &beam.kv, &scratch.kv.?, tokens.len, capacity);
+            indices[count] = bi;
+            ids[count] = tokens[tokens.len - 1];
+            suffixes[count] = &beam.kv.?;
+            const range = computeVocabRange(model, tokens, opts, audio_duration_ms);
+            start = @min(start, range.start);
+            end = @max(end, range.end);
+            count += 1;
+        }
+        if (count == 0) break;
+        try engine.decodeBeams(allocator, &ws, model, ids[0..count], cross_kv, &scratch.kv.?, scores, start, end, opts.n_threads, .{ .suffixes = suffixes[0..count], .kv_rows = kv_rows });
+        for (indices[0..count], 0..) |bi, row| {
+            const row_logits = scores[row * h.n_vocab ..][0..h.n_vocab];
+            applyLogitRules(model, row_logits, beams[bi].tokens.items, opts, audio_duration_ms);
+            const kk = topKLogProbs(row_logits, B, &top_ids, &top_lps);
             const next_len_f: f64 = @floatFromInt(beams[bi].tokens.items.len + 1);
             const len_denom = math.pow(f64, next_len_f, @as(f64, opts.length_penalty));
             for (0..kk) |ci| {
@@ -982,7 +1010,7 @@ fn decodeBeamSearch(
                 std.mem.swap(std.ArrayList(u32), &scratch_toks[i], &p.tokens);
                 std.mem.swap(std.ArrayList(f32), &scratch_probs[i], &p.probs);
             } else {
-                if (scratch_kvs[i] == null) scratch_kvs[i] = try SelfKVCache.init(allocator, h.n_text_layer, capacity, h.n_text_state);
+                try ensureSuffix(allocator, &scratch_kvs[i], &scratch.kv.?, p.kv.?.len, capacity);
                 scratch_kvs[i].?.copyPrefixFrom(&p.kv.?);
                 scratch_toks[i].clearRetainingCapacity();
                 try scratch_toks[i].appendSlice(allocator, p.tokens.items);
