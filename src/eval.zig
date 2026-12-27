@@ -42,6 +42,17 @@ pub fn normalizeWhisperText(allocator: std.mem.Allocator, raw: []const u8) ![]u8
             try clean.append(allocator, '\'');
             continue;
         }
+        // A signed or fractional literal must stay distinct from a sequence
+        // of unsigned integers. Hyphens inside ordinary words remain separators.
+        if (i < raw.len and std.ascii.isDigit(raw[i])) {
+            const prev = if (i > len) raw[i - len - 1] else @as(u8, ' ');
+            if ((cp == '.' and std.ascii.isDigit(prev)) or
+                ((cp == '-' or cp == '+' or cp == 0x2212) and !std.ascii.isAlphanumeric(prev)))
+            {
+                try clean.append(allocator, if (cp == 0x2212) '-' else @intCast(cp));
+                continue;
+            }
+        }
         // Strip thousands separator commas directly between ASCII digits (`2,500` -> `2500`)
         if (cp == ',' and clean.items.len > 0 and std.ascii.isDigit(clean.items[clean.items.len - 1]) and i < raw.len and std.ascii.isDigit(raw[i])) {
             continue;
@@ -226,10 +237,10 @@ fn parseNumberSpan(toks: []const []const u8, start: usize) ?NumberSpan {
     if (std.mem.eql(u8, toks[idx], "a") and idx + 1 < toks.len) {
         if (lookupNumberWord(toks[idx + 1])) |nw| {
             if (nw.kind == .hundred or nw.kind == .scale) {
-                return .{ .value = nw.val, .ordinal = false, .next_idx = idx + 2 };
+                idx += 1;
             }
         }
-        return null;
+        if (idx == start) return null;
     }
     const first_nw = lookupNumberWord(toks[idx]) orelse return null;
     if (first_nw.kind == .ordinal) {
@@ -369,50 +380,63 @@ fn mapContractionOrSpelling(tok: []const u8) []const u8 {
 const EditCounts = struct { dist: usize, sub: usize, ins: usize, del: usize };
 
 fn levenshteinSlice(comptime T: type, allocator: std.mem.Allocator, ref: []const T, hyp: []const T, comptime eqlFn: fn (T, T) bool) !EditCounts {
-    const m = ref.len;
-    const n = hyp.len;
-    const cols = n + 1;
-    const dp = try allocator.alloc(usize, (m + 1) * cols);
-    defer allocator.free(dp);
-
-    for (0..m + 1) |i| dp[i * cols] = i;
-    for (0..n + 1) |j| dp[j] = j;
-
-    for (1..m + 1) |i| {
-        for (1..n + 1) |j| {
-            const cost: usize = if (eqlFn(ref[i - 1], hyp[j - 1])) 0 else 1;
-            const d_del = dp[(i - 1) * cols + j] + 1;
-            const d_ins = dp[i * cols + (j - 1)] + 1;
-            const d_sub = dp[(i - 1) * cols + (j - 1)] + cost;
-            dp[i * cols + j] = @min(d_sub, @min(d_del, d_ins));
-        }
+    const zero = EditCounts{ .dist = 0, .sub = 0, .ins = 0, .del = 0 };
+    if (ref.len == hyp.len) {
+        for (ref, hyp) |x, y| {
+            if (!eqlFn(x, y)) break;
+        } else return zero;
     }
-
-    // Backtrack S/I/D
-    var i = m;
-    var j = n;
-    var sub: usize = 0;
-    var ins: usize = 0;
-    var del: usize = 0;
-    while (i > 0 or j > 0) {
-        if (i > 0 and j > 0) {
-            const cost: usize = if (eqlFn(ref[i - 1], hyp[j - 1])) 0 else 1;
-            if (dp[i * cols + j] == dp[(i - 1) * cols + (j - 1)] + cost) {
-                if (cost == 1) sub += 1;
-                i -= 1;
-                j -= 1;
-                continue;
+    // Traverse the shorter dimension in memory. Retain the original
+    // diagonal, deletion, insertion tie order even when transposed.
+    const swap = hyp.len > ref.len;
+    const rows = if (swap) hyp else ref;
+    const cols = if (swap) ref else hyp;
+    if (T == u21) {
+        const costs = try allocator.alloc(usize, cols.len + 1);
+        defer allocator.free(costs);
+        for (costs, 0..) |*v, j| v.* = j;
+        for (rows, 1..) |x, i| {
+            var diagonal = costs[0];
+            costs[0] = i;
+            for (cols, 1..) |y, j| {
+                const prev = costs[j];
+                costs[j] = @min(diagonal + @as(usize, @intFromBool(x != y)), 1 + @min(prev, costs[j - 1]));
+                diagonal = prev;
             }
         }
-        if (i > 0 and dp[i * cols + j] == dp[(i - 1) * cols + j] + 1) {
-            del += 1;
-            i -= 1;
-        } else {
-            ins += 1;
-            j -= 1;
+        var result = zero;
+        result.dist = costs[cols.len];
+        return result;
+    }
+    const dp = try allocator.alloc(EditCounts, cols.len + 1);
+    defer allocator.free(dp);
+    for (dp, 0..) |*e, j| e.* = .{ .dist = j, .sub = 0, .ins = if (swap) 0 else j, .del = if (swap) j else 0 };
+    for (rows, 1..) |x, i| {
+        var diag = dp[0];
+        dp[0] = .{ .dist = i, .sub = 0, .ins = if (swap) i else 0, .del = if (swap) 0 else i };
+        for (cols, 1..) |y, j| {
+            var best = diag;
+            diag = dp[j];
+            if (!eqlFn(x, y)) {
+                best.dist += 1;
+                best.sub += 1;
+            }
+            const del = if (swap) dp[j - 1] else diag;
+            const ins = if (swap) diag else dp[j - 1];
+            if (del.dist + 1 < best.dist) {
+                best = del;
+                best.dist += 1;
+                best.del += 1;
+            }
+            if (ins.dist + 1 < best.dist) {
+                best = ins;
+                best.dist += 1;
+                best.ins += 1;
+            }
+            dp[j] = best;
         }
     }
-    return .{ .dist = dp[m * cols + n], .sub = sub, .ins = ins, .del = del };
+    return dp[cols.len];
 }
 
 fn strEql(a: []const u8, b: []const u8) bool {
@@ -494,4 +518,21 @@ test "Whisper normalizer and exact WER/CER evaluator" {
     const s2 = try evaluate(a, "the quick brown fox", "the fast brown fox");
     try std.testing.expectEqual(@as(usize, 1), s2.substitutions);
     try std.testing.expectApproxEqAbs(@as(f64, 0.25), s2.wer, 1e-9);
+}
+
+test "numeric distinctions and bounded-memory edit accounting" {
+    const a = std.testing.allocator;
+    try std.testing.expect(!(try evaluate(a, "-10", "10")).exact_match);
+    try std.testing.expect(!(try evaluate(a, "3.14", "3 14")).exact_match);
+    try std.testing.expect((try evaluate(a, "a hundred and five", "105")).exact_match);
+    const extra = try evaluate(a, "cat dog", "lion cat dog tiger");
+    try std.testing.expectEqual(2, extra.insertions);
+    try std.testing.expectEqual(0, extra.deletions);
+    const long = try a.alloc(u21, 30000);
+    defer a.free(long);
+    @memset(long, 'a');
+    var tiny: [32]u8 = undefined;
+    var fixed = std.heap.FixedBufferAllocator.init(&tiny);
+    try std.testing.expectEqual(0, (try levenshteinSlice(u21, fixed.allocator(), long, long, u21Eql)).dist);
+    try std.testing.expectEqual(29999, (try levenshteinSlice(u21, fixed.allocator(), long, &.{'a'}, u21Eql)).dist);
 }

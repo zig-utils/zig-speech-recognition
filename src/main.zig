@@ -896,7 +896,7 @@ fn actionEval(ctx: *cli.BaseCommand.ParseContext) !void {
             total_edits += sc.char_edits;
             if (ref_txt.len == 0) {
                 silence += 1;
-                if (sc.insertions > 0) false_speech += 1;
+                if (std.mem.trim(u8, tr.text, " \t\r\n").len != 0) false_speech += 1;
             }
             total_chars += sc.ref_chars;
             total_dur_ms += tr.duration_ms;
