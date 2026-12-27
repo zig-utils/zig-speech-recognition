@@ -127,6 +127,8 @@ const Pool = struct {
     /// Single-instruction hardware atomic (`ldadd`/`lock xadd`) work stealer: zero CAS retry storms
     /// under 8+ threads while keeping tail chunks small enough to prevent E-core stragglers!
     inline fn drainItems(self: *Pool, func: WorkFn, ctx: *anyopaque, total: usize, chunk: usize) void {
+        in_kernel = true;
+        defer in_kernel = false;
         while (true) {
             const start = self.next_item.fetchAdd(chunk, .monotonic);
             if (start >= total) break;
@@ -137,7 +139,27 @@ const Pool = struct {
 };
 
 var global_pool: Pool = .{};
+threadlocal var in_kernel = false;
+// Hand the shared pool to independent callers in arrival order. The ticket
+// covers one kernel, never a full decode, source read or user callback.
 var dispatch_mutex: std.Io.Mutex = .init;
+var dispatch_ready: std.Io.Condition = .init;
+var issued: u64 = 0;
+var serving: u64 = 0;
+
+fn acquire(io: std.Io) void {
+    dispatch_mutex.lockUncancelable(io);
+    defer dispatch_mutex.unlock(io);
+    const mine = issued;
+    issued +%= 1;
+    while (mine != serving) dispatch_ready.waitUncancelable(io, &dispatch_mutex);
+}
+fn release(io: std.Io) void {
+    dispatch_mutex.lockUncancelable(io);
+    defer dispatch_mutex.unlock(io);
+    serving +%= 1;
+    if (serving != issued) dispatch_ready.broadcast(io);
+}
 
 /// Execute `func(ctx, idx)` for every `idx` in `0..total_items` across up to `n_threads`
 /// threads (reusing the persistent spin-park worker pool; falls back cleanly to inline execution
@@ -151,18 +173,14 @@ pub fn parallelFor(
 ) void {
     if (total_items == 0) return;
     const clamped_threads = @min(@max(n_threads, 1), MaxWorkers);
-    if (clamped_threads <= 1 or total_items <= 1 or !canSpawnThreads()) {
+    if (in_kernel or clamped_threads <= 1 or total_items <= 1 or !canSpawnThreads()) {
         for (0..total_items) |i| func(ctx, i);
         return;
     }
 
-    // Try non-blocking lock so nested calls execute inline without ever deadlocking
     const i = Pool.io();
-    if (!dispatch_mutex.tryLock()) {
-        for (0..total_items) |idx| func(ctx, idx);
-        return;
-    }
-    defer dispatch_mutex.unlock(i);
+    acquire(i);
+    defer release(i);
 
     global_pool.ensureStarted(clamped_threads);
     const chunk = @max(chunk_size, 1);
@@ -233,4 +251,28 @@ test "parallelFor executes every item exactly once across varying thread counts 
             try std.testing.expectEqual(@as(u32, 1), v.load(.acquire));
         }
     }
+}
+
+test "independent callers share the pool while nested kernels run inline" {
+    if (!canSpawnThreads()) return error.SkipZigTest;
+    const Caller = struct {
+        sum: std.atomic.Value(usize) = .init(0),
+        fn item(ctx: *anyopaque, _: usize) void {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            _ = self.sum.fetchAdd(1, .monotonic);
+        }
+        fn kernel(ctx: *anyopaque, _: usize) void {
+            parallelFor(3, 1, 2, ctx, item);
+        }
+        fn run(self: *@This()) void {
+            for (0..20) |_| parallelFor(16, 1, 4, self, kernel);
+        }
+    };
+    var one = Caller{};
+    var two = Caller{};
+    const thread = try std.Thread.spawn(.{}, Caller.run, .{&one});
+    two.run();
+    thread.join();
+    try std.testing.expectEqual(960, one.sum.load(.monotonic));
+    try std.testing.expectEqual(960, two.sum.load(.monotonic));
 }
