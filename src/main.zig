@@ -47,35 +47,9 @@ fn parseHotwordList(a: std.mem.Allocator, values: []const []const u8) ![][]const
     return out.toOwnedSlice(a);
 }
 
-const AudioInput = struct {
-    source: speech.audio.ingest.Source,
-    stdin_bytes: ?[]u8 = null,
-
-    fn deinit(self: AudioInput, a: std.mem.Allocator) void {
-        if (self.stdin_bytes) |bytes| a.free(bytes);
-    }
-};
-
-fn audioInput(app: *const AppContext, audio_path: []const u8) !AudioInput {
-    if (std.mem.eql(u8, audio_path, "-")) {
-        const max_stdin_bytes: usize = 256 * 1024 * 1024;
-        var buf: std.ArrayList(u8) = .empty;
-        defer buf.deinit(app.allocator);
-        var chunk: [32 * 1024]u8 = undefined;
-        const stdin_f = std.Io.File.stdin();
-        while (true) {
-            const n = stdin_f.readStreaming(app.io, &.{chunk[0..]}) catch |err| switch (err) {
-                error.EndOfStream => break,
-                else => return err,
-            };
-            if (n == 0) break;
-            if (buf.items.len + n > max_stdin_bytes) return error.AudioTooLarge;
-            try buf.appendSlice(app.allocator, chunk[0..n]);
-        }
-        const bytes = try buf.toOwnedSlice(app.allocator);
-        return .{ .source = .{ .bytes = bytes }, .stdin_bytes = bytes };
-    }
-    return .{ .source = .{ .file = .{ .io = app.io, .path = audio_path } } };
+fn audioInput(app: *const AppContext, path: []const u8) speech.audio.ingest.Source {
+    if (std.mem.eql(u8, path, "-")) return .{ .pipe = .{ .file = std.Io.File.stdin(), .io = app.io } };
+    return .{ .file = .{ .io = app.io, .path = path } };
 }
 
 fn loadModelWithOptionalLora(
@@ -406,10 +380,9 @@ fn runTranscribeOrTranslate(ctx: *cli.BaseCommand.ParseContext, task: speech.dec
 
     for (0..arg_count) |ai| {
         const audio_path = ctx.getArgument(ai) orelse continue;
-        const input = try audioInput(app, audio_path);
-        defer input.deinit(a);
+        const input = audioInput(app, audio_path);
 
-        const transcript = try speech.decode.Transcriber.transcribe(a, &model, input.source, pre_opts, opts);
+        const transcript = try speech.decode.Transcriber.transcribe(a, &model, input, pre_opts, opts);
         defer transcript.deinit(a);
 
         if (!live_out) {
@@ -493,11 +466,10 @@ fn maybeRunMoonshineTranscribe(
 
     for (0..arg_count) |ai| {
         const audio_path = ctx.getArgument(ai) orelse continue;
-        const input = try audioInput(app, audio_path);
-        defer input.deinit(a);
+        const input = audioInput(app, audio_path);
 
         const t0 = std.Io.Clock.awake.now(app.io).nanoseconds;
-        const recording = try ms.transcribeSource(a, input.source, pre_opts, ms.cfg.bos, ms.cfg.eos, ms.cfg.max_positions, threads);
+        const recording = try ms.transcribeSource(a, input, pre_opts, ms.cfg.bos, ms.cfg.eos, ms.cfg.max_positions, threads);
         const segments = recording.segments;
         defer {
             for (segments) |seg| seg.deinit(a);
@@ -578,9 +550,8 @@ fn actionDetect(ctx: *cli.BaseCommand.ParseContext) !void {
 
     var model = try speech.model.hub.loadModelSpec(a, app.io, model_path, app.environ_map, app.stderr);
     defer model.deinit(a);
-    const input = try audioInput(app, audio_path);
-    defer input.deinit(a);
-    const head = try input.source.prefix(a, 30 * 16000);
+    const input = audioInput(app, audio_path);
+    const head = try input.prefix(a, 30 * 16000);
     defer a.free(head);
 
     const probs = try speech.model.Engine.detectLanguagePcm(a, &model, head, threads);
