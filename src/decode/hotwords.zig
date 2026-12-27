@@ -149,10 +149,18 @@ pub const HotwordTrie = struct {
     }
 
     pub fn applyBias(self: *const HotwordTrie, history: []const u32, logits: []f32) void {
-        if (self.boost == 0) return;
-        const initial = self.nodes[0].next;
         var at: usize = 0;
         for (history[history.len -| self.max_prefix..]) |id| at = advance(self.nodes, at, id);
+        self.applyState(at, logits);
+    }
+
+    pub fn step(self: *const HotwordTrie, state: usize, id: u32) usize {
+        return advance(self.nodes, state, id);
+    }
+
+    pub fn applyState(self: *const HotwordTrie, at: usize, logits: []f32) void {
+        if (self.boost == 0) return;
+        const initial = self.nodes[0].next;
         const continuations: Set = if (at == 0) .empty else self.nodes[at].next;
         var it = continuations.keyIterator();
         while (it.next()) |id| {
@@ -206,4 +214,21 @@ test "more than 128 hotword continuations receive exactly one boost" {
     var logits: [256]f32 = @splat(0);
     trie.applyBias(&.{129}, &logits);
     for (logits[0..129]) |v| try std.testing.expectEqual(@as(f32, 3), v);
+}
+
+test "hotword branches share a prefix but retain independent rollback states" {
+    const a = std.testing.allocator;
+    var tok = try tok_mod.Tokenizer.initSynthetic(a, 256);
+    defer tok.deinit(a);
+    var trie = try HotwordTrie.init(a, &tok, &.{ "Zig", "Zebra", "igloo" }, 3);
+    defer trie.deinit(a);
+    const parent = trie.step(0, 'Z');
+    for ("ieX") |branch| {
+        const child = trie.step(parent, branch);
+        var replay: [256]f32 = @splat(0);
+        var incremental: [256]f32 = @splat(0);
+        trie.applyBias(&.{ 'Z', branch }, &replay);
+        trie.applyState(child, &incremental);
+        try std.testing.expectEqualSlices(f32, &replay, &incremental);
+    }
 }

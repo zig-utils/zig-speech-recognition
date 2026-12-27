@@ -193,6 +193,21 @@ pub fn applyLogitRules(
     opts: DecodeOptions,
     max_audio_ms: u32,
 ) void {
+    applyRules(model, logits, generated, opts, max_audio_ms, null);
+}
+
+fn hotwordStep(opts: DecodeOptions, at: usize, id: u32) usize {
+    return if (opts.hotwords) |hw| hw.step(at, id) else 0;
+}
+
+fn applyRules(
+    model: *const WhisperModel,
+    logits: []f32,
+    generated: []const u32,
+    opts: DecodeOptions,
+    max_audio_ms: u32,
+    state: ?usize,
+) void {
     const sp = model.tokenizer.special;
     const neg_inf = -math.inf(f32);
 
@@ -214,7 +229,7 @@ pub fn applyLogitRules(
 
     // 3. Hotword prefix-trie boost
     if (opts.hotwords) |hw| {
-        hw.applyBias(generated, logits);
+        if (state) |at| hw.applyState(at, logits) else hw.applyBias(generated, logits);
     }
 
     // 3b. Repetition penalty on recently emitted text tokens (HuggingFace / faster-whisper compatible)
@@ -599,9 +614,10 @@ fn decodeOnce(
     var ended = false;
     const max_steps = @min(opts.max_tokens, h.n_text_ctx -| prompt.len);
 
+    var hw_state: usize = 0;
     for (0..max_steps) |_| {
         try opts.checkCancelled();
-        applyLogitRules(model, logits, tokens.items, opts, audio_duration_ms);
+        applyRules(model, logits, tokens.items, opts, audio_duration_ms, hw_state);
         const picked = pickToken(logits, temp, rng);
         if (picked.id == sp.eot) {
             sum_logprob += picked.logprob;
@@ -610,6 +626,7 @@ fn decodeOnce(
         }
 
         try tokens.append(allocator, picked.id);
+        hw_state = hotwordStep(opts, hw_state, picked.id);
         try probs.append(allocator, @exp(picked.logprob));
         sum_logprob += picked.logprob;
 
@@ -708,6 +725,7 @@ fn decodeSpeculative(
         };
     }
     try tokens.append(allocator, next_tok.id);
+    var hw_state = hotwordStep(opts, 0, next_tok.id);
     try probs.append(allocator, @exp(next_tok.logprob));
     sum_logprob += next_tok.logprob;
 
@@ -736,15 +754,17 @@ fn decodeSpeculative(
         try draft_hist.appendSlice(allocator, tokens.items);
 
         var n_drafted: usize = 0;
+        var draft_state = hw_state;
         var cur_d_tok = last_accepted;
         while (n_drafted < k_step and d_kv.len + 1 < dh.n_text_ctx) : (n_drafted += 1) {
             const dvr = computeVocabRange(draft, draft_hist.items, opts, audio_duration_ms);
             try engine.decodeTokensRangeWithWorkspace(allocator, &d_ws, draft, &.{cur_d_tok}, draft_cross, &d_kv, d_logits, false, dvr.start, dvr.end, null, opts.n_threads);
-            applyLogitRules(draft, d_logits, draft_hist.items, opts, audio_duration_ms);
+            applyRules(draft, d_logits, draft_hist.items, opts, audio_duration_ms, draft_state);
             const dp = pickToken(d_logits, 0.0, prng.random());
             if (dp.id == sp.eot) break;
             verify_buf[1 + n_drafted] = dp.id;
             try draft_hist.append(allocator, dp.id);
+            draft_state = hotwordStep(opts, draft_state, dp.id);
             cur_d_tok = dp.id;
         }
 
@@ -763,7 +783,7 @@ fn decodeSpeculative(
         var hit_eot = false;
         for (0..batch_len) |bi| {
             const row = t_logits[bi * th.n_vocab .. (bi + 1) * th.n_vocab];
-            applyLogitRules(target, row, tokens.items, opts, audio_duration_ms);
+            applyRules(target, row, tokens.items, opts, audio_duration_ms, hw_state);
             const tp = pickToken(row, 0.0, prng.random());
             if (tp.id == sp.eot) {
                 sum_logprob += tp.logprob;
@@ -772,6 +792,7 @@ fn decodeSpeculative(
                 break;
             }
             try tokens.append(allocator, tp.id);
+            hw_state = hotwordStep(opts, hw_state, tp.id);
             try probs.append(allocator, @exp(tp.logprob));
             sum_logprob += tp.logprob;
             accepted += 1;
@@ -843,6 +864,7 @@ fn decodeBeamSearch(
     const max_finished: usize = @max(B, @as(usize, @intFromFloat(@ceil(@as(f32, @floatFromInt(B)) * opts.patience))));
 
     const Beam = struct {
+        hw_state: usize = 0,
         kv: ?SelfKVCache = null,
         tokens: std.ArrayList(u32) = .empty,
         probs: std.ArrayList(f32) = .empty,
@@ -912,6 +934,7 @@ fn decodeBeamSearch(
                 .norm_score = top_lps[i],
             });
         } else {
+            beams[active_beams].hw_state = hotwordStep(opts, 0, top_ids[i]);
             try beams[active_beams].tokens.append(allocator, top_ids[i]);
             try beams[active_beams].probs.append(allocator, @exp(top_lps[i]));
             beams[active_beams].score = top_lps[i];
@@ -951,7 +974,7 @@ fn decodeBeamSearch(
         try engine.decodeBeams(allocator, &ws, model, ids[0..count], cross_kv, &scratch.kv.?, scores, start, end, opts.n_threads, .{ .suffixes = suffixes[0..count], .kv_rows = kv_rows });
         for (indices[0..count], 0..) |bi, row| {
             const row_logits = scores[row * h.n_vocab ..][0..h.n_vocab];
-            applyLogitRules(model, row_logits, beams[bi].tokens.items, opts, audio_duration_ms);
+            applyRules(model, row_logits, beams[bi].tokens.items, opts, audio_duration_ms, beams[bi].hw_state);
             const kk = topKLogProbs(row_logits, B, &top_ids, &top_lps);
             const next_len_f: f64 = @floatFromInt(beams[bi].tokens.items.len + 1);
             const len_denom = math.pow(f64, next_len_f, @as(f64, opts.length_penalty));
@@ -976,6 +999,7 @@ fn decodeBeamSearch(
         }.cmp);
 
         var next_b: usize = 0;
+        var states: [8]usize = undefined;
         var sel_cands: [8]Cand = undefined;
         var parent_uses: [8]u8 = @splat(0);
         for (cands.items) |cand| {
@@ -1000,6 +1024,7 @@ fn decodeBeamSearch(
                 }
                 continue;
             }
+            states[next_b] = hotwordStep(opts, p.hw_state, cand.tok);
             sel_cands[next_b] = cand;
             parent_uses[cand.parent] += 1;
             next_b += 1;
@@ -1032,6 +1057,7 @@ fn decodeBeamSearch(
             std.mem.swap(std.ArrayList(f32), &beams[i].probs, &scratch_probs[i]);
             try beams[i].tokens.append(allocator, cand.tok);
             try beams[i].probs.append(allocator, @exp(cand.lp));
+            beams[i].hw_state = states[i];
             beams[i].score = cand.total_score;
         }
         active_beams = next_b;
