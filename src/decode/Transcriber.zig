@@ -76,6 +76,34 @@ pub const SegmentCallback = struct {
     on_segment: *const fn (ctx: *anyopaque, seg: *const Segment) void,
 };
 
+pub const SegmentOutput = struct {
+    redactor: ?*const redact_mod.Redactor = null,
+    callback: ?SegmentCallback = null,
+    callback_only: bool = false,
+    cancelled: ?*const std.atomic.Value(bool) = null,
+};
+
+/// Publish only settled segments. Return the number of already delivered
+/// segments still in the list, which is zero for a callback-only consumer.
+pub fn publishSegments(a: std.mem.Allocator, list: *std.ArrayList(Segment), published: usize, final: bool, output: SegmentOutput) !usize {
+    if (output.callback_only and output.callback == null) return error.InvalidArgument;
+    const items = list.items;
+    var end = items.len;
+    if (output.redactor) |redactor| {
+        if (!final and items.len - published < 32) return published;
+        end = published + try redactor.redactReady(a, items[published..], final);
+    }
+    if (output.callback) |cb| for (items[published..end]) |*seg| {
+        if (output.cancelled) |flag| if (flag.load(.acquire)) return error.Cancelled;
+        cb.on_segment(cb.ctx, seg);
+    };
+    if (!output.callback_only) return end;
+    for (items[0..end]) |seg| seg.deinit(a);
+    std.mem.copyForwards(Segment, items[0 .. items.len - end], items[end..]);
+    list.items.len -= end;
+    return 0;
+}
+
 pub const TranscribeOptions = struct {
     task: decoder.Task = .transcribe,
     language: ?[]const u8 = null,
@@ -469,21 +497,12 @@ pub const Session = struct {
     }
 
     fn publish(self: *Session, final: bool) !void {
-        const items = self.segments.items;
-        var end = items.len;
-        if (self.redactor) |*redactor| {
-            if (!final and items.len - self.published < 32) return;
-            end = self.published + try redactor.redactReady(self.allocator, items[self.published..], final);
-        }
-        if (self.opts.segment_cb) |cb| for (items[self.published..end]) |*seg| {
-            try self.check();
-            cb.on_segment(cb.ctx, seg);
-        };
-        if (self.opts.callback_only) {
-            for (items[0..end]) |seg| seg.deinit(self.allocator);
-            std.mem.copyForwards(Segment, items[0 .. items.len - end], items[end..]);
-            self.segments.items.len -= end;
-        } else self.published = end;
+        self.published = try publishSegments(self.allocator, &self.segments, self.published, final, .{
+            .redactor = if (self.redactor) |*r| r else null,
+            .callback = self.opts.segment_cb,
+            .callback_only = self.opts.callback_only,
+            .cancelled = self.opts.cancelled,
+        });
     }
 
     pub fn finish(self: *Session) !Transcript {

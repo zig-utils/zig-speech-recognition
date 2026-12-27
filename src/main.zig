@@ -145,6 +145,21 @@ fn preprocessOptions(ctx: *cli.BaseCommand.ParseContext) speech.audio.ingest.Pre
     return .{ .remove_dc = true, .highpass_80hz = ctx.hasOption("highpass"), .normalize_rms = ctx.hasOption("normalize") };
 }
 
+fn liveCallback(writer: *std.Io.Writer, enabled: bool) ?speech.decode.Transcriber.SegmentCallback {
+    if (!enabled) return null;
+    return .{ .ctx = writer, .on_segment = struct {
+        fn onSeg(raw: *anyopaque, seg: *const speech.Segment) void {
+            const w: *std.Io.Writer = @ptrCast(@alignCast(raw));
+            w.print("[{d:.2}s -> {d:.2}s] {s}\n", .{
+                @as(f64, @floatFromInt(seg.start_ms)) / 1000.0,
+                @as(f64, @floatFromInt(seg.end_ms)) / 1000.0,
+                seg.text,
+            }) catch {};
+            w.flush() catch {};
+        }
+    }.onSeg };
+}
+
 fn runTranscribeOrTranslate(ctx: *cli.BaseCommand.ParseContext, task: speech.decode.decoder.Task) !void {
     const app = getApp(ctx);
     const a = app.allocator;
@@ -236,22 +251,7 @@ fn runTranscribeOrTranslate(ctx: *cli.BaseCommand.ParseContext, task: speech.dec
 
     const out_dir = ctx.getOption("output-dir");
     const live_out = ctx.hasOption("live") and ctx.getOption("output") == null and out_dir == null;
-    const LivePrintCtx = struct { w: *std.Io.Writer };
-    var live_ctx = LivePrintCtx{ .w = app.stdout };
-    const seg_cb: ?speech.decode.Transcriber.SegmentCallback = if (live_out) .{
-        .ctx = @ptrCast(&live_ctx),
-        .on_segment = struct {
-            fn onSeg(raw: *anyopaque, seg: *const speech.Segment) void {
-                const c: *LivePrintCtx = @ptrCast(@alignCast(raw));
-                c.w.print("[{d:.2}s -> {d:.2}s] {s}\n", .{
-                    @as(f64, @floatFromInt(seg.start_ms)) / 1000.0,
-                    @as(f64, @floatFromInt(seg.end_ms)) / 1000.0,
-                    seg.text,
-                }) catch {};
-                c.w.flush() catch {};
-            }
-        }.onSeg,
-    } else null;
+    const seg_cb = liveCallback(app.stdout, live_out);
 
     const max_line_width: usize = if (ctx.getOption("max-line-width")) |mlw|
         std.fmt.parseInt(usize, mlw, 10) catch 42
@@ -454,11 +454,8 @@ fn maybeRunMoonshineTranscribe(
     const max_line_width: usize = if (ctx.getOption("max-line-width")) |mlw| std.fmt.parseInt(usize, mlw, 10) catch 42 else 42;
     const max_words_per_cue: usize = if (ctx.getOption("max-words-per-cue")) |mwc| std.fmt.parseInt(usize, mwc, 10) catch 0 else 0;
     const out_dir = ctx.getOption("output-dir");
-    const pre_opts = speech.audio.ingest.PreprocessOptions{
-        .remove_dc = true,
-        .highpass_80hz = ctx.hasOption("highpass"),
-        .normalize_rms = ctx.hasOption("normalize"),
-    };
+    const live = ctx.hasOption("live") and ctx.getOption("output") == null and out_dir == null;
+    const pre_opts = preprocessOptions(ctx);
     const render_opts = speech.formats.RenderOptions{
         .max_line_width = max_line_width,
         .max_words_per_cue = max_words_per_cue,
@@ -469,13 +466,16 @@ fn maybeRunMoonshineTranscribe(
         const input = audioInput(app, audio_path);
 
         const t0 = std.Io.Clock.awake.now(app.io).nanoseconds;
-        const recording = try ms.transcribeSource(a, input, pre_opts, ms.cfg.bos, ms.cfg.eos, ms.cfg.max_positions, threads);
+        const recording = try ms.transcribeSource(a, input, pre_opts, ms.cfg.bos, ms.cfg.eos, ms.cfg.max_positions, threads, .{
+            .callback = liveCallback(app.stdout, live),
+            .callback_only = live,
+            .redactor = if (cats.len == 0) null else &redactor,
+        });
         const segments = recording.segments;
         defer {
             for (segments) |seg| seg.deinit(a);
             a.free(segments);
         }
-        try redactor.redactSegments(a, segments);
         const text = try @TypeOf(ms).joinSegments(a, segments);
         defer a.free(text);
         const proc_ms: u32 = @intCast(@min(@as(i64, std.math.maxInt(u32)), @max(0, @divTrunc(std.Io.Clock.awake.now(app.io).nanoseconds - t0, 1_000_000))));
@@ -493,28 +493,30 @@ fn maybeRunMoonshineTranscribe(
             .segments = segments,
         };
 
-        const rendered = try speech.formats.renderWithOptions(a, transcript, out_fmt, render_opts);
-        defer a.free(rendered);
+        if (!live) {
+            const rendered = try speech.formats.renderWithOptions(a, transcript, out_fmt, render_opts);
+            defer a.free(rendered);
 
-        if (out_dir) |odir| {
-            try std.Io.Dir.cwd().createDirPath(app.io, odir);
-            const base = std.fs.path.basename(audio_path);
-            const stem = std.fs.path.stem(base);
-            const fname = try std.fmt.allocPrint(a, "{s}.{s}", .{ stem, out_fmt.fileExtension() });
-            defer a.free(fname);
-            const dest = try std.fs.path.join(a, &.{ odir, fname });
-            defer a.free(dest);
-            try std.Io.Dir.cwd().writeFile(app.io, .{ .sub_path = dest, .data = rendered });
-        } else if (ctx.getOption("output")) |out_path| {
-            if (std.fs.path.dirname(out_path)) |dir| {
-                if (dir.len > 0) try std.Io.Dir.cwd().createDirPath(app.io, dir);
+            if (out_dir) |odir| {
+                try std.Io.Dir.cwd().createDirPath(app.io, odir);
+                const base = std.fs.path.basename(audio_path);
+                const stem = std.fs.path.stem(base);
+                const fname = try std.fmt.allocPrint(a, "{s}.{s}", .{ stem, out_fmt.fileExtension() });
+                defer a.free(fname);
+                const dest = try std.fs.path.join(a, &.{ odir, fname });
+                defer a.free(dest);
+                try std.Io.Dir.cwd().writeFile(app.io, .{ .sub_path = dest, .data = rendered });
+            } else if (ctx.getOption("output")) |out_path| {
+                if (std.fs.path.dirname(out_path)) |dir| {
+                    if (dir.len > 0) try std.Io.Dir.cwd().createDirPath(app.io, dir);
+                }
+                try std.Io.Dir.cwd().writeFile(app.io, .{ .sub_path = out_path, .data = rendered });
+            } else {
+                if (arg_count > 1 and out_fmt == .txt) {
+                    try app.stdout.print("=== {s} ===\n", .{audio_path});
+                }
+                try app.stdout.writeAll(rendered);
             }
-            try std.Io.Dir.cwd().writeFile(app.io, .{ .sub_path = out_path, .data = rendered });
-        } else {
-            if (arg_count > 1 and out_fmt == .txt) {
-                try app.stdout.print("=== {s} ===\n", .{audio_path});
-            }
-            try app.stdout.writeAll(rendered);
         }
 
         if (ctx.hasOption("stats")) {

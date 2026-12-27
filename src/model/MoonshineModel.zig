@@ -451,7 +451,8 @@ pub const MoonshineModel = struct {
         gemm.linearForwardEx(1, &self.embed_tokens, ws.norm, null, logits_out[0..self.cfg.vocab_size], 0, self.cfg.vocab_size, ws.q8_scratch, n_threads);
     }
 
-    const Segment = @import("../decode/Transcriber.zig").Segment;
+    const transcriber = @import("../decode/Transcriber.zig");
+    const Segment = transcriber.Segment;
     pub const Window = struct {
         text: []u8,
         stop: enum { eos, limit, repetition },
@@ -479,14 +480,15 @@ pub const MoonshineModel = struct {
     }
 
     pub fn transcribeSegments(self: *const MoonshineModel, a: std.mem.Allocator, samples: []const f32, bos: u32, eos: u32, budget: usize, threads: usize) ![]Segment {
-        const result = try self.transcribeSource(a, .{ .mono = samples }, .{ .remove_dc = false }, bos, eos, budget, threads);
+        const result = try self.transcribeSource(a, .{ .mono = samples }, .{ .remove_dc = false }, bos, eos, budget, threads, .{});
         return result.segments;
     }
 
     const Recording = struct { segments: []Segment, duration_ms: u32 };
 
-    pub fn transcribeSource(self: *const MoonshineModel, a: std.mem.Allocator, source: ingest.Source, pre: ingest.PreprocessOptions, bos: u32, eos: u32, budget: usize, threads: usize) !Recording {
-        var stream = WindowDecoder{ .a = a, .model = self, .bos = bos, .eos = eos, .budget = budget, .threads = threads };
+    pub fn transcribeSource(self: *const MoonshineModel, a: std.mem.Allocator, source: ingest.Source, pre: ingest.PreprocessOptions, bos: u32, eos: u32, budget: usize, threads: usize, output: transcriber.SegmentOutput) !Recording {
+        if (output.callback_only and output.callback == null) return error.InvalidArgument;
+        var stream = WindowDecoder{ .output = output, .a = a, .model = self, .bos = bos, .eos = eos, .budget = budget, .threads = threads };
         defer stream.pending.deinit(a);
         errdefer {
             for (stream.segments.items) |seg| seg.deinit(a);
@@ -494,10 +496,14 @@ pub const MoonshineModel = struct {
         }
         try source.conditioned(a, pre, .{ .ctx = &stream, .write = WindowDecoder.write });
         while (stream.pending.items.len != 0) try stream.advance();
+        _ = try transcriber.publishSegments(a, &stream.segments, stream.published, true, output);
         return .{ .duration_ms = @intCast(stream.cursor / 16), .segments = try stream.segments.toOwnedSlice(a) };
     }
 
     const WindowDecoder = struct {
+        output: transcriber.SegmentOutput,
+        published: usize = 0,
+        next_id: u32 = 0,
         a: std.mem.Allocator,
         model: *const MoonshineModel,
         bos: u32,
@@ -523,6 +529,7 @@ pub const MoonshineModel = struct {
         }
 
         fn advance(self: *WindowDecoder) !void {
+            if (self.output.cancelled) |flag| if (flag.load(.acquire)) return error.Cancelled;
             var limit: usize = max_samples;
             while (true) {
                 const size = boundary(self.pending.items, limit);
@@ -536,8 +543,12 @@ pub const MoonshineModel = struct {
                     continue;
                 }
                 if (result.text.len > 0) {
-                    errdefer self.a.free(result.text);
-                    try self.segments.append(self.a, .{ .id = @intCast(self.segments.items.len), .start_ms = @intCast(self.cursor / 16), .end_ms = @intCast(end / 16), .text = result.text });
+                    {
+                        errdefer self.a.free(result.text);
+                        try self.segments.append(self.a, .{ .id = self.next_id, .start_ms = @intCast(self.cursor / 16), .end_ms = @intCast(end / 16), .text = result.text });
+                    }
+                    self.next_id += 1;
+                    self.published = try transcriber.publishSegments(self.a, &self.segments, self.published, false, self.output);
                 } else self.a.free(result.text);
                 self.cursor = end;
                 const tail = self.pending.items[size..];
