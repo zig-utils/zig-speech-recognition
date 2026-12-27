@@ -39,16 +39,16 @@ pub const StreamOptions = struct {
 
 pub const StreamUpdate = struct {
     /// Newly confirmed (immutable) words emitted on this step.
-    confirmed_text: []u8,
+    confirmed_text: [:0]u8,
     /// Current unconfirmed tentative hypothesis (may change on next chunk).
-    tentative_text: []u8,
+    tentative_text: [:0]u8,
     /// Total audio cursor processed so far (ms).
     audio_cursor_ms: u64,
     tentative_changed: bool,
 
     pub fn deinit(self: *const StreamUpdate, allocator: std.mem.Allocator) void {
-        allocator.free(self.confirmed_text);
-        allocator.free(self.tentative_text);
+        if (self.confirmed_text.len != 0) allocator.free(self.confirmed_text);
+        if (self.tentative_text.len != 0) allocator.free(self.tentative_text);
     }
 };
 
@@ -356,12 +356,15 @@ pub const StreamSession = struct {
         const a = self.allocator;
         const changed = self.revised or final;
         const tentative = if ((!changed and self.opts.changes_only) or final or self.opts.redact.len != 0) "" else std.mem.trim(u8, self.prev_hypothesis[self.confirmed_prefix_len..], " ");
-        const pending = try a.dupe(u8, tentative);
-        errdefer a.free(pending);
-        const output = if (self.opts.redact.len == 0) try committed.toOwnedSlice(a) else blk: {
+        const empty: [:0]u8 = @constCast("");
+        const pending = if (tentative.len == 0) empty else try a.dupeSentinel(u8, tentative, 0);
+        errdefer if (pending.len != 0) a.free(pending);
+        const output = if (self.opts.redact.len == 0) (if (committed.items.len == 0) empty else try committed.toOwnedSliceSentinel(a, 0)) else blk: {
             if (self.redactor == null) self.redactor = try redact_mod.Redactor.init(a, self.opts.redact);
             try appendText(a, &self.private_tail, committed.items);
-            break :blk try self.redactor.?.publish(a, &self.private_tail, final);
+            const masked = try self.redactor.?.publish(a, &self.private_tail, final);
+            defer a.free(masked);
+            break :blk if (masked.len == 0) empty else try a.dupeSentinel(u8, masked, 0);
         };
         self.revised = false;
         return .{ .tentative_changed = changed, .confirmed_text = output, .tentative_text = pending, .audio_cursor_ms = @intCast(self.total_samples_seen / 16) };

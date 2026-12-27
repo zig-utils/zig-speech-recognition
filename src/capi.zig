@@ -121,8 +121,7 @@ const OwnedResult = struct {
 
 const OwnedStreamUpdate = struct {
     c_upd: StreamUpdateC,
-    confirmed_z: [:0]u8,
-    tentative_z: [:0]u8,
+    update: speech.StreamUpdate,
 };
 
 threadlocal var last_err_buf: [256]u8 = @splat(0);
@@ -856,25 +855,45 @@ export fn zsr_stream_new_ex_v1(
     return .ok;
 }
 
-fn wrapStreamUpdate(a: std.mem.Allocator, upd: speech.StreamUpdate) !*OwnedStreamUpdate {
-    const owned = try a.create(OwnedStreamUpdate);
-    errdefer a.destroy(owned);
-    const cz = try dupeZ(a, upd.confirmed_text);
-    errdefer a.free(cz);
-    const tz = try dupeZ(a, upd.tentative_text);
-    errdefer a.free(tz);
-    owned.* = .{
-        .c_upd = .{
-            .confirmed_text = cz.ptr,
-            .confirmed_len = cz.len,
-            .tentative_text = tz.ptr,
-            .tentative_len = tz.len,
-            .audio_cursor_ms = @intCast(@min(upd.audio_cursor_ms, std.math.maxInt(u32))),
-        },
-        .confirmed_z = cz,
-        .tentative_z = tz,
-    };
-    return owned;
+fn wrapStreamUpdate(owned: *OwnedStreamUpdate, upd: speech.StreamUpdate) void {
+    owned.* = .{ .update = upd, .c_upd = .{
+        .confirmed_text = upd.confirmed_text.ptr,
+        .confirmed_len = upd.confirmed_text.len,
+        .tentative_text = upd.tentative_text.ptr,
+        .tentative_len = upd.tentative_text.len,
+        .audio_cursor_ms = @intCast(@min(upd.audio_cursor_ms, std.math.maxInt(u32))),
+    } };
+}
+
+export fn zsr_stream_update_time_ms_v1(update: ?*const StreamUpdateC) u64 {
+    const owned: *const OwnedStreamUpdate = @fieldParentPtr("c_upd", update orelse return 0);
+    return owned.update.audio_cursor_ms;
+}
+
+export fn zsr_stream_update_changed_v1(update: ?*const StreamUpdateC) bool {
+    const owned: *const OwnedStreamUpdate = @fieldParentPtr("c_upd", update orelse return false);
+    return owned.update.tentative_changed;
+}
+
+export fn zsr_stream_configure_v1(stream: ?*StreamHandle, redact: ?[*:0]const u8, changes_only: bool, threshold: f32) Status {
+    clearLastError();
+    const sh = stream orelse return mapError(error.InvalidArgument);
+    if (sh.session.total_samples_seen != 0 or sh.pcm.rate != 0 or !(threshold >= 0 and threshold <= 1)) return mapError(error.InvalidArgument);
+    const a = capiAllocator();
+    const categories = speech.decode.redact.RedactCategory.parseList(a, if (redact) |z| std.mem.span(z) else "") catch |err| return mapError(err);
+    if (sh.session.redactor) |*r| r.deinit();
+    sh.session.redactor = null;
+    a.free(sh.session.opts.redact);
+    sh.session.opts.redact = categories;
+    sh.session.opts.changes_only = changes_only;
+    sh.session.opts.silence_rms_threshold = threshold;
+    return .ok;
+}
+
+export fn zsr_stream_reset_v1(stream: ?*StreamHandle) void {
+    const sh = stream orelse return;
+    sh.pcm.deinit(capiAllocator());
+    sh.session.reset();
 }
 
 export fn zsr_stream_push_pcm_f32_v1(
@@ -887,13 +906,17 @@ export fn zsr_stream_push_pcm_f32_v1(
     const sh = stream orelse return mapError(error.InvalidArgument);
     const s = samples_16k orelse return mapError(error.InvalidArgument);
     const out = out_update orelse return mapError(error.InvalidArgument);
+    out.* = null;
     const a = capiAllocator();
+    const owned = a.create(OwnedStreamUpdate) catch return mapError(error.OutOfMemory);
+    var delivered = false;
+    defer if (!delivered) a.destroy(owned);
     if (sh.pcm.rate != 0 and (sh.pcm.rate != 16000 or sh.pcm.channels != 1 or sh.pcm.pending.items.len != 0)) return mapError(error.StreamFormatChanged);
     const upd = sh.session.pushPcm(s[0..sample_count]) catch |err| return mapError(err);
     sh.pcm.rate = 16000;
     sh.pcm.channels = 1;
-    defer upd.deinit(a);
-    const owned = wrapStreamUpdate(a, upd) catch |err| return mapError(err);
+    wrapStreamUpdate(owned, upd);
+    delivered = true;
     out.* = &owned.c_upd;
     return .ok;
 }
@@ -912,11 +935,15 @@ export fn zsr_stream_push_pcm_s16le_v1(
     const out = out_update orelse return mapError(error.InvalidArgument);
     if (sample_rate == 0 or channels == 0) return mapError(error.InvalidArgument);
 
+    out.* = null;
     const a = capiAllocator();
+    const owned = a.create(OwnedStreamUpdate) catch return mapError(error.OutOfMemory);
+    var delivered = false;
+    defer if (!delivered) a.destroy(owned);
     const raw_bytes = std.mem.sliceAsBytes(s[0..sample_count]);
     const upd = sh.session.pushS16(&sh.pcm, raw_bytes, sample_rate, channels) catch |err| return mapError(err);
-    defer upd.deinit(a);
-    const owned = wrapStreamUpdate(a, upd) catch |err| return mapError(err);
+    wrapStreamUpdate(owned, upd);
+    delivered = true;
     out.* = &owned.c_upd;
     return .ok;
 }
@@ -925,12 +952,16 @@ export fn zsr_stream_flush_v1(stream: ?*StreamHandle, out_update: ?*?*StreamUpda
     clearLastError();
     const sh = stream orelse return mapError(error.InvalidArgument);
     const out = out_update orelse return mapError(error.InvalidArgument);
+    out.* = null;
     const a = capiAllocator();
+    const owned = a.create(OwnedStreamUpdate) catch return mapError(error.OutOfMemory);
+    var delivered = false;
+    defer if (!delivered) a.destroy(owned);
     const tail = sh.pcm.finish(a) catch |err| return mapError(err);
     defer a.free(tail);
     const upd = sh.session.flushWithPcm(tail) catch |err| return mapError(err);
-    defer upd.deinit(a);
-    const owned = wrapStreamUpdate(a, upd) catch |err| return mapError(err);
+    wrapStreamUpdate(owned, upd);
+    delivered = true;
     out.* = &owned.c_upd;
     return .ok;
 }
@@ -939,8 +970,7 @@ export fn zsr_stream_update_free_v1(update: ?*StreamUpdateC) void {
     const u = update orelse return;
     const a = capiAllocator();
     const owned: *OwnedStreamUpdate = @fieldParentPtr("c_upd", u);
-    a.free(owned.confirmed_z);
-    a.free(owned.tentative_z);
+    owned.update.deinit(a);
     a.destroy(owned);
 }
 
@@ -949,6 +979,7 @@ export fn zsr_stream_free_v1(stream: ?*StreamHandle) void {
     const a = capiAllocator();
     if (sh.session.opts.decode.language) |lang| a.free(lang);
     sh.pcm.deinit(a);
+    a.free(sh.session.opts.redact);
     sh.session.deinit();
     zsr_model_free_v1(sh.owner);
     a.destroy(sh);

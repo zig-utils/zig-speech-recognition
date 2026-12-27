@@ -3,6 +3,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdbool.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -137,6 +138,13 @@ zsr_status_t zsr_stream_new_ex_v1(
     zsr_stream_t **out_stream
 );
 /* Rate and channel count are fixed until flush. F32 and S16 may alternate at 16 kHz mono on complete frames. */
+/* Configure before input. Redaction is a comma-separated category list.
+ * After a failed partial push, reset before continuing with a new recording. */
+zsr_status_t zsr_stream_configure_v1(zsr_stream_t *stream, const char *redact, bool changes_only, float silence_rms_threshold);
+void zsr_stream_reset_v1(zsr_stream_t *stream);
+/* The legacy cursor saturates at UINT32_MAX. This accessor retains the full clock. */
+uint64_t zsr_stream_update_time_ms_v1(const zsr_stream_update_v1 *update);
+bool zsr_stream_update_changed_v1(const zsr_stream_update_v1 *update);
 zsr_status_t zsr_stream_push_pcm_f32_v1(zsr_stream_t *stream, const float *samples_16k, size_t sample_count, zsr_stream_update_v1 **out_update);
 zsr_status_t zsr_stream_push_pcm_s16le_v1(zsr_stream_t *stream, const int16_t *samples, size_t sample_count, uint32_t sample_rate, uint8_t channels, zsr_stream_update_v1 **out_update);
 zsr_status_t zsr_stream_flush_v1(zsr_stream_t *stream, zsr_stream_update_v1 **out_update);

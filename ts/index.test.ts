@@ -65,3 +65,15 @@ test('rejects unsupported search options and tasks and preserves verbose metadat
   const { formatted, ...original } = tr
   expect(JSON.parse(formatted!)).toEqual(original)
 })
+
+test('stream privacy, reset and change notifications share one lifetime', () => {
+  using model = SpeechModel.synthetic()
+  expect(() => model.createStream({ redact: ['not-a-category'] })).toThrow()
+  using stream = model.createStream({ redact: ['phone', 'email'], changesOnly: true, stepMs: 500 })
+  const block = new Float32Array(8000).fill(0.1)
+  expect(stream.pushPcm(block).tentativeText).toEqual('')
+  expect(stream.pushPcm(block.subarray(0, 320)).tentativeChanged).toEqual(false)
+  stream.reset()
+  expect(stream.pushPcm(block.subarray(0, 320)).audioCursorMs).toEqual(20)
+  expect(stream.flush().tentativeText).toEqual('')
+})

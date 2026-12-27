@@ -61,6 +61,10 @@ const symbols = {
   zsr_result_format_v1: { args: [FFIType.ptr, FFIType.ptr, FFIType.u64, FFIType.u32, FFIType.u32, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
   zsr_detect_language_bytes_v1: { args: [FFIType.ptr, FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
   zsr_result_free_v1: { args: [FFIType.ptr], returns: FFIType.void },
+  zsr_stream_configure_v1: { args: [FFIType.ptr, FFIType.ptr, FFIType.bool, FFIType.f32], returns: FFIType.i32 },
+  zsr_stream_reset_v1: { args: [FFIType.ptr], returns: FFIType.void },
+  zsr_stream_update_time_ms_v1: { args: [FFIType.ptr], returns: FFIType.u64 },
+  zsr_stream_update_changed_v1: { args: [FFIType.ptr], returns: FFIType.bool },
   zsr_stream_new_v1: { args: [FFIType.ptr, FFIType.u32, FFIType.ptr], returns: FFIType.i32 },
   zsr_stream_new_ex_v1: { args: [FFIType.ptr, FFIType.u32, FFIType.u32, FFIType.u32, FFIType.u32, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
   zsr_stream_push_pcm_f32_v1: { args: [FFIType.ptr, FFIType.ptr, FFIType.u64, FFIType.ptr], returns: FFIType.i32 },
@@ -183,6 +187,9 @@ export interface TranscribeOptions {
 }
 
 export interface StreamOptions {
+  redact?: string[]
+  changesOnly?: boolean
+  silenceRmsThreshold?: number
   stepMs?: number
   agreementN?: number
   silenceCommitMs?: number
@@ -236,6 +243,7 @@ export interface Transcript {
 export interface StreamUpdate {
   confirmedText: string
   tentativeText: string
+  tentativeChanged: boolean
   audioCursorMs: number
 }
 
@@ -361,10 +369,11 @@ function readStreamUpdate(updPtr: bigint): StreamUpdate {
     const cLen = Number(read.u64(p, 8))
     const tPtr = read.ptr(p, 16)
     const tLen = Number(read.u64(p, 24))
-    const cursor = read.u32(p, 32)
+    const cursor = Number(lib.symbols.zsr_stream_update_time_ms_v1(p))
     return {
       confirmedText: cLen > 0 ? new CString(cPtr, 0, cLen).toString() : '',
       tentativeText: tLen > 0 ? new CString(tPtr, 0, tLen).toString() : '',
+      tentativeChanged: lib.symbols.zsr_stream_update_changed_v1(p),
       audioCursorMs: cursor,
     }
   }
@@ -502,6 +511,17 @@ export class SpeechModel {
         ),
       )
       void langBytes
+      const handle = Number(out[0]) as any
+      try {
+        const categories = stepMsOrOpts.redact?.join(',') ?? ''
+        if (categories.includes('\0')) throw new RangeError('Invalid redaction category')
+        const list = encoder.encode(categories + '\0')
+        checkStatus(lib.symbols.zsr_stream_configure_v1(handle, ptr(list), stepMsOrOpts.changesOnly ?? false, stepMsOrOpts.silenceRmsThreshold ?? 0.0001))
+      }
+      catch (err) {
+        lib.symbols.zsr_stream_free_v1(handle)
+        throw err
+      }
     }
     return new StreamSession(out[0]!)
   }
@@ -519,6 +539,11 @@ export class SpeechModel {
 }
 
 export class StreamSession {
+  reset(): void {
+    if (this.handle === 0n) throw new Error('Stream is closed')
+    lib.symbols.zsr_stream_reset_v1(Number(this.handle) as any)
+  }
+
   private handle: bigint
 
   constructor(handle: bigint) {
