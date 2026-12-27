@@ -53,6 +53,8 @@ pub const StreamSession = struct {
     opts: StreamOptions,
     pcm_buf: std.ArrayList(f32) = .empty,
     prompt_tokens: std.ArrayList(u32) = .empty,
+    current_ids: std.ArrayList(u32) = .empty,
+    combined: std.ArrayList(u32) = .empty,
     samples_since_decode: usize = 0,
     trailing_silence_samples: usize = 0,
     total_samples_seen: u64 = 0,
@@ -82,6 +84,8 @@ pub const StreamSession = struct {
         self.private_tail.deinit(self.allocator);
         self.pcm_buf.deinit(self.allocator);
         self.prompt_tokens.deinit(self.allocator);
+        self.current_ids.deinit(self.allocator);
+        self.combined.deinit(self.allocator);
         if (self.prev_hypothesis.len > 0) self.allocator.free(self.prev_hypothesis);
         for (self.extra_hyps[0..self.extra_count]) |eh| self.allocator.free(eh);
         if (self.cross_kv) |*ckv| ckv.deinit(self.allocator);
@@ -94,6 +98,7 @@ pub const StreamSession = struct {
         self.context_samples = 0;
         self.pcm_buf.clearRetainingCapacity();
         self.prompt_tokens.clearRetainingCapacity();
+        self.current_ids.clearRetainingCapacity();
         self.samples_since_decode = 0;
         self.trailing_silence_samples = 0;
         self.total_samples_seen = 0;
@@ -173,7 +178,7 @@ pub const StreamSession = struct {
         if (prefix.len != 0 and !std.mem.startsWith(u8, hyp, prefix)) {
             // A revised prefix is immutable to the caller. Align by complete
             // words or non-space characters, never by a stale byte offset.
-            const suffix = afterUnits(hyp, unitCount(prefix));
+            const suffix = alignedSuffix(prefix, hyp);
             const reconciled = try std.mem.concat(a, u8, &.{ prefix, suffix });
             a.free(hyp);
             hyp = reconciled;
@@ -203,20 +208,47 @@ pub const StreamSession = struct {
     fn commitTail(self: *StreamSession, committed: *std.ArrayList(u8)) !void {
         const a = self.allocator;
         try appendText(a, committed, self.prev_hypothesis[self.confirmed_prefix_len..]);
-        const tokens = try self.model.tokenizer.encode(a, self.prev_hypothesis);
-        defer a.free(tokens);
-        try self.prompt_tokens.appendSlice(a, tokens);
+        try self.remember(self.current_ids.items);
+        self.current_ids.clearRetainingCapacity();
+        self.clearHypotheses();
+        self.trailing_silence_samples = 0;
+    }
+
+    fn capture(self: *StreamSession, ids: []const u32, rollback: bool, eot: u32) !void {
+        self.current_ids.clearRetainingCapacity();
+        if (rollback) {
+            self.prompt_tokens.clearRetainingCapacity();
+            return;
+        }
+        try self.current_ids.ensureTotalCapacity(self.allocator, ids.len);
+        for (ids) |id| if (id < eot) {
+            self.current_ids.appendAssumeCapacity(id);
+        };
+    }
+
+    fn prompt(self: *StreamSession) ![]const u32 {
+        self.combined.clearRetainingCapacity();
+        try self.combined.appendSlice(self.allocator, self.opts.decode.prompt_tokens);
+        try self.combined.appendSlice(self.allocator, self.prompt_tokens.items);
+        return self.combined.items;
+    }
+
+    fn remember(self: *StreamSession, tokens: []const u32) !void {
+        try self.prompt_tokens.appendSlice(self.allocator, tokens);
         if (self.prompt_tokens.items.len > 96) {
             const items = self.prompt_tokens.items;
             std.mem.copyForwards(u32, items[0..96], items[items.len - 96 ..]);
             self.prompt_tokens.items.len = 96;
         }
+    }
+
+    fn clearHypotheses(self: *StreamSession) void {
+        const a = self.allocator;
         a.free(self.prev_hypothesis);
         self.prev_hypothesis = &.{};
         for (self.extra_hyps[0..self.extra_count]) |old| a.free(old);
         self.extra_count = 0;
         self.confirmed_prefix_len = 0;
-        self.trailing_silence_samples = 0;
     }
 
     fn update(self: *StreamSession, committed: *std.ArrayList(u8), final: bool) !StreamUpdate {
@@ -273,13 +305,12 @@ pub const StreamSession = struct {
         engine.precomputeCrossKVWithScratch(self.model, &active, cross_kv, self.enc_ws.q8_scratch, self.opts.decode.n_threads);
 
         var dec_opts = self.opts.decode;
-        if (dec_opts.prompt_tokens.len == 0 and self.prompt_tokens.items.len > 0) {
-            dec_opts.prompt_tokens = self.prompt_tokens.items;
-        }
+        dec_opts.prompt_tokens = try self.prompt();
 
         const dur_ms: u32 = @intCast((self.pcm_buf.items.len - self.context_samples) / 16);
         const res = try decoder.decodeWithScratch(self.allocator, self.model, cross_kv, dur_ms, dec_opts, &self.dec_scratch);
         defer res.deinit(self.allocator);
+        try self.capture(res.tokens, res.fallback_triggered, self.model.tokenizer.special.eot);
         const trimmed = std.mem.trim(u8, res.text, " \t\r\n");
         return self.allocator.dupe(u8, trimmed);
     }
@@ -309,6 +340,41 @@ fn afterUnits(text: []const u8, n: usize) []const u8 {
     var rest = text;
     for (0..n) |_| rest = rest[nextUnit(rest)..];
     return rest;
+}
+
+// Search close to the expected boundary. Prefer the longest matching
+// committed suffix, breaking ties by distance to preserve repeated words.
+fn alignedSuffix(prefix: []const u8, text: []const u8) []const u8 {
+    const count = unitCount(prefix);
+    const begin = count -| 32;
+    var tail = afterUnits(prefix, begin);
+    var words: [32][]const u8 = undefined;
+    const n = count - begin;
+    for (words[0..n]) |*w| {
+        const end = nextUnit(tail);
+        w.* = std.mem.trim(u8, tail[0..end], " .,!?");
+        tail = tail[end..];
+    }
+    var scores: [33]usize = @splat(0);
+    var rest = afterUnits(text, begin -| 32);
+    var best = afterUnits(text, count);
+    var length: usize = 0;
+    var distance: usize = std.math.maxInt(usize);
+    for (begin -| 32..count + 32) |i| {
+        if (rest.len == 0) break;
+        const end = nextUnit(rest);
+        const word = std.mem.trim(u8, rest[0..end], " .,!?");
+        rest = rest[end..];
+        var k = n;
+        while (k > 0) : (k -= 1) scores[k] = if (std.mem.eql(u8, words[k - 1], word)) scores[k - 1] + 1 else 0;
+        const d = @max(i + 1, count) - @min(i + 1, count);
+        if (scores[n] > length or (length != 0 and scores[n] == length and d < distance)) {
+            length = scores[n];
+            distance = d;
+            best = rest;
+        }
+    }
+    return best;
 }
 
 fn appendText(a: std.mem.Allocator, out: *std.ArrayList(u8), raw: []const u8) !void {
@@ -428,4 +494,24 @@ test "redacted stream retains raw partial cards and publishes continuous CJK" {
     const cjk = try session.update(&confirmed, false);
     defer cjk.deinit(a);
     try std.testing.expectEqualStrings("一二三四", cjk.confirmed_text);
+}
+
+test "stream aligns insertions, deletions, and repeated words" {
+    try std.testing.expectEqualStrings(" today", alignedSuffix("we agree", "agree today"));
+    try std.testing.expectEqualStrings(" today", alignedSuffix("we agree", "we all agree today"));
+    try std.testing.expectEqualStrings(" again", alignedSuffix("yes yes", "oh yes yes again"));
+}
+test "stream combines original token IDs with the initial prompt and clears loops" {
+    const a = std.testing.allocator;
+    const m: wm_mod.WhisperModel = undefined;
+    var session = StreamSession.init(a, &m, .{ .decode = .{ .prompt_tokens = &.{7} } });
+    defer session.deinit();
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(a);
+    try session.capture(&.{ 2, 3, 99 }, false, 99);
+    try session.commitTail(&out);
+    try std.testing.expectEqualSlices(u32, &.{ 7, 2, 3 }, try session.prompt());
+    try session.capture(&.{ 4, 4, 4 }, true, 99);
+    try session.commitTail(&out);
+    try std.testing.expectEqualSlices(u32, &.{7}, try session.prompt());
 }
