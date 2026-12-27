@@ -67,7 +67,7 @@ pub const RedactCategory = enum {
             .email => "[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}",
             .phone => "(?:\\+?1[-. ]?)?(?:\\(?[0-9]{3}\\)?[-. ]?)[0-9]{3}[-. ]?[0-9]{4}",
             .ssn => "\\b[0-9]{3}-[0-9]{2}-[0-9]{4}\\b",
-            .card => "\\b(?:[0-9]{4}[- ]?){3}[0-9]{4}\\b",
+            .card => "\\b(?:[0-9][- ]?){15}[0-9]\\b",
             .ip => "\\b(?:[0-9]{1,3}\\.){3}[0-9]{1,3}\\b",
             .url => "https?://[^\\s<>\"\\)]+",
             .dob => "\\b(?:0?[1-9]|1[0-2])[/-](?:0?[1-9]|[12][0-9]|3[01])[/-](?:19|20)[0-9]{2}\\b",
@@ -94,6 +94,7 @@ pub const Redactor = struct {
     compiled: []Entry,
 
     const Entry = struct {
+        category: RedactCategory,
         re: regex.Regex,
         placeholder: []const u8,
     };
@@ -109,6 +110,7 @@ pub const Redactor = struct {
             entries[i] = .{
                 // Non-capturing compilation keeps every pattern on zig-regex's linear-time Thompson engine!
                 .re = try regex.Regex.compileWithoutCaptures(allocator, cat.pattern(), .{}),
+                .category = cat,
                 .placeholder = cat.placeholder(),
             };
             filled += 1;
@@ -179,8 +181,8 @@ pub const Redactor = struct {
     }
 
     /// Keep unpublished input verbatim so a later, longer match can supersede
-    /// an earlier one. Numeric patterns span at most four space-separated
-    /// fields. Non-ASCII scalars also terminate these fields, except in URLs.
+    /// an earlier one. A card may arrive one digit per update. Retain the
+    /// numeric suffix until it can no longer extend into a card number.
     pub fn publish(self: *const Redactor, a: std.mem.Allocator, tail: *std.ArrayList(u8), final: bool) ![]u8 {
         const raw = tail.items;
         var cut = raw.len;
@@ -197,6 +199,18 @@ pub const Redactor = struct {
                 }
             }
             cut = boundaries[count % 4];
+            for (self.compiled) |entry| {
+                if (entry.category != .card) continue;
+                var start = raw.len;
+                var digits: usize = 0;
+                while (start > 0 and digits < 16) {
+                    const c = raw[start - 1];
+                    if (std.ascii.isDigit(c)) digits += 1 else if (c != ' ' and c != '-') break;
+                    start -= 1;
+                }
+                if (digits > 0) cut = @min(cut, start);
+                break;
+            }
             if (cut == 0) return a.dupe(u8, "");
         }
         const hits = try self.matches(a, raw);
@@ -408,4 +422,36 @@ test "unknown redaction settings fail before output" {
 test "redaction diagnostics name the invalid entry after valid aliases" {
     var buf: [160]u8 = undefined;
     try std.testing.expectEqualStrings("Unknown redaction category 'phoen'", RedactCategory.diagnostic("link,email; phoen", &buf, error.InvalidRedactionCategory));
+}
+
+test "streaming redaction agrees with offline masking at every card split" {
+    const a = std.testing.allocator;
+    var r = try Redactor.init(a, &.{ .phone, .card });
+    defer r.deinit();
+    const card = "4111111111111111";
+    const expected = try r.redact(a, card);
+    defer a.free(expected);
+    var tail: std.ArrayList(u8) = .empty;
+    defer tail.deinit(a);
+    for (1..card.len) |i| {
+        try tail.appendSlice(a, card[0..i]);
+        const first = try r.publish(a, &tail, false);
+        defer a.free(first);
+        try std.testing.expectEqualStrings("", first);
+        try tail.append(a, ' ');
+        try tail.appendSlice(a, card[i..]);
+        const last = try r.publish(a, &tail, true);
+        defer a.free(last);
+        try std.testing.expectEqualStrings(expected, last);
+    }
+    for (card, 0..) |c, i| {
+        if (i > 0) try tail.append(a, ' ');
+        try tail.append(a, c);
+        const out = try r.publish(a, &tail, false);
+        defer a.free(out);
+        try std.testing.expectEqualStrings("", out);
+    }
+    const out = try r.publish(a, &tail, true);
+    defer a.free(out);
+    try std.testing.expectEqualStrings(expected, out);
 }
