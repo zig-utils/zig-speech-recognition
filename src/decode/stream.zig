@@ -22,7 +22,11 @@ pub const StreamOptions = struct {
     /// Number of consecutive matching hypotheses required to confirm words (default 2).
     agreement_n: usize = 2,
     /// Minimum RMS speech energy required to trigger decoding (skips pure silence chunks!).
-    silence_rms_threshold: f32 = 0.004,
+    silence_rms_threshold: f32 = 0.0001,
+    /// Raise the gate above sustained background energy, with a ceiling.
+    adaptive_gate: bool = true,
+    /// With this opt-in, an unchanged tentative snapshot is omitted.
+    changes_only: bool = false,
     /// Trailing silence duration (ms) that automatically commits pending tentative words & resets window.
     silence_commit_ms: u32 = 1200,
     /// Optional real-time PII redaction categories applied to live streaming hypotheses.
@@ -39,7 +43,8 @@ pub const StreamUpdate = struct {
     /// Current unconfirmed tentative hypothesis (may change on next chunk).
     tentative_text: []u8,
     /// Total audio cursor processed so far (ms).
-    audio_cursor_ms: u32,
+    audio_cursor_ms: u64,
+    tentative_changed: bool,
 
     pub fn deinit(self: *const StreamUpdate, allocator: std.mem.Allocator) void {
         allocator.free(self.confirmed_text);
@@ -57,6 +62,9 @@ pub const StreamSession = struct {
     combined: std.ArrayList(u32) = .empty,
     samples_since_decode: usize = 0,
     activity_samples: usize = 0,
+    noise: f32 = 0,
+    failed: bool = false,
+    revised: bool = false,
     voiced_since_decode: bool = false,
     trailing_silence_samples: usize = 0,
     total_samples_seen: u64 = 0,
@@ -98,6 +106,9 @@ pub const StreamSession = struct {
     }
 
     pub fn reset(self: *StreamSession) void {
+        self.failed = false;
+        self.revised = false;
+        self.noise = 0;
         self.private_tail.clearRetainingCapacity();
         self.context_samples = 0;
         self.spectra.rows.clearRetainingCapacity();
@@ -133,8 +144,26 @@ pub const StreamSession = struct {
 
     /// A caller may supply an entire recording in one update. Convert in
     /// short blocks and collect only the text needed for this update.
+    fn validate(self: *StreamSession) !void {
+        if (self.failed) return error.StreamNeedsReset;
+        const opts = self.opts;
+        if (opts.agreement_n < 2 or opts.agreement_n > 8 or opts.step_ms == 0 or opts.decode.max_tokens == 0 or
+            !(opts.silence_rms_threshold >= 0 and opts.silence_rms_threshold <= 1)) return error.InvalidArgument;
+    }
+
+    fn threshold(self: *const StreamSession) f32 {
+        return @max(self.opts.silence_rms_threshold, if (self.opts.adaptive_gate) @min(0.004, self.noise * 2.5) else 0);
+    }
+
+    fn pendingVoice(self: *const StreamSession) bool {
+        return self.voiced_since_decode or (self.activity_samples != 0 and bufferRms(self.pcm_buf.items[self.pcm_buf.items.len - self.activity_samples ..]) >= self.threshold());
+    }
+
     pub fn pushS16(self: *StreamSession, pcm: *@import("../audio/ingest.zig").PcmStream, bytes: []const u8, rate: u32, channels: u8) !StreamUpdate {
+        try self.validate();
         if (rate == 0 or channels == 0) return error.InvalidAudioFormat;
+        if (pcm.rate != 0 and (pcm.rate != rate or pcm.channels != channels)) return error.StreamFormatChanged;
+        errdefer self.failed = true;
         const a = self.allocator;
         var committed: std.ArrayList(u8) = .empty;
         defer committed.deinit(a);
@@ -153,6 +182,9 @@ pub const StreamSession = struct {
     }
 
     pub fn pushPcm(self: *StreamSession, samples: []const f32) !StreamUpdate {
+        try self.validate();
+        try @import("../audio/ingest.zig").validateSamples(samples);
+        errdefer self.failed = true;
         const a = self.allocator;
         var committed: std.ArrayList(u8) = .empty;
         defer committed.deinit(a);
@@ -162,14 +194,12 @@ pub const StreamSession = struct {
 
     fn consume(self: *StreamSession, samples: []const f32, committed: *std.ArrayList(u8)) !void {
         const a = self.allocator;
-        if (self.opts.agreement_n < 2 or self.opts.agreement_n > 8 or self.opts.step_ms == 0) return error.InvalidArgument;
         if (samples.len == 0) return;
-        if (samples.len > std.math.maxInt(u32) * @as(u64, 16) - self.total_samples_seen) return error.StreamTooLong;
+        if (samples.len > std.math.maxInt(u64) - self.total_samples_seen) return error.StreamTooLong;
         const window = @min(@as(usize, self.model.hparams.n_audio_ctx) * 320, @max(800, @as(usize, self.opts.max_window_ms) * 16));
         const step = @as(usize, self.opts.step_ms) * 16;
         if (step > window) return error.InvalidArgument;
         const target = @as(usize, self.opts.silence_commit_ms) * 16;
-        try @import("../audio/ingest.zig").validateSamples(samples);
         var remaining = samples;
         while (remaining.len != 0) {
             const frame = if (target == 0) 160 else @min(160, target - self.trailing_silence_samples);
@@ -181,7 +211,10 @@ pub const StreamSession = struct {
             self.activity_samples += take;
             if (self.activity_samples == frame) {
                 const tail = self.pcm_buf.items[self.pcm_buf.items.len - frame ..];
-                const quiet = bufferRms(tail) < self.opts.silence_rms_threshold;
+                const rms = bufferRms(tail);
+                const quiet = rms < self.threshold();
+                // Follow dips quickly and rise slowly, even during long utterances.
+                self.noise += (if (rms < self.noise) @as(f32, 0.3) else 0.01) * (@min(rms, self.threshold()) - self.noise);
                 self.voiced_since_decode = self.voiced_since_decode or !quiet;
                 self.trailing_silence_samples = if (quiet) self.trailing_silence_samples + frame else 0;
                 self.activity_samples = 0;
@@ -189,10 +222,10 @@ pub const StreamSession = struct {
             const rotate = self.pcm_buf.items.len == window;
             const endpoint = target != 0 and self.trailing_silence_samples >= target;
             if (self.samples_since_decode < step and !rotate and !endpoint) continue;
-            const voiced = self.voiced_since_decode or (self.activity_samples > 0 and bufferRms(self.pcm_buf.items[self.pcm_buf.items.len - self.activity_samples ..]) >= self.opts.silence_rms_threshold);
+            const voiced = self.pendingVoice();
             self.voiced_since_decode = false;
             self.samples_since_decode = 0;
-            if (!voiced and self.prev_hypothesis.len == 0 and bufferRms(self.pcm_buf.items[self.context_samples..]) < self.opts.silence_rms_threshold) {
+            if (!voiced and self.prev_hypothesis.len == 0) {
                 if (endpoint) self.trailing_silence_samples = 0;
                 if (endpoint or self.pcm_buf.items.len >= 320) self.keepContext(if (endpoint) 0 else @min(16000, window / 2));
                 continue;
@@ -247,6 +280,7 @@ pub const StreamSession = struct {
             self.extra_count += 1;
         } else a.free(self.prev_hypothesis);
         self.prev_hypothesis = hyp;
+        self.revised = true;
     }
 
     fn commitTail(self: *StreamSession, committed: *std.ArrayList(u8)) !void {
@@ -255,6 +289,7 @@ pub const StreamSession = struct {
         try self.remember(self.current_ids.items);
         self.current_ids.clearRetainingCapacity();
         self.clearHypotheses();
+        self.revised = true;
         self.trailing_silence_samples = 0;
     }
 
@@ -272,8 +307,11 @@ pub const StreamSession = struct {
 
     fn prompt(self: *StreamSession) ![]const u32 {
         self.combined.clearRetainingCapacity();
-        try self.combined.appendSlice(self.allocator, self.opts.decode.prompt_tokens);
-        try self.combined.appendSlice(self.allocator, self.prompt_tokens.items);
+        const limit = self.model.hparams.n_text_ctx / 2;
+        const initial = self.opts.decode.prompt_tokens;
+        const history = self.prompt_tokens.items;
+        try self.combined.appendSlice(self.allocator, initial[initial.len -| (limit -| history.len)..]);
+        try self.combined.appendSlice(self.allocator, history[history.len -| limit..]);
         return self.combined.items;
     }
 
@@ -297,7 +335,8 @@ pub const StreamSession = struct {
 
     fn update(self: *StreamSession, committed: *std.ArrayList(u8), final: bool) !StreamUpdate {
         const a = self.allocator;
-        const tentative = if (final or self.opts.redact.len != 0) "" else std.mem.trim(u8, self.prev_hypothesis[self.confirmed_prefix_len..], " ");
+        const changed = self.revised or final;
+        const tentative = if ((!changed and self.opts.changes_only) or final or self.opts.redact.len != 0) "" else std.mem.trim(u8, self.prev_hypothesis[self.confirmed_prefix_len..], " ");
         const pending = try a.dupe(u8, tentative);
         errdefer a.free(pending);
         const output = if (self.opts.redact.len == 0) try committed.toOwnedSlice(a) else blk: {
@@ -305,7 +344,8 @@ pub const StreamSession = struct {
             try appendText(a, &self.private_tail, committed.items);
             break :blk try self.redactor.?.publish(a, &self.private_tail, final);
         };
-        return .{ .confirmed_text = output, .tentative_text = pending, .audio_cursor_ms = @intCast(self.total_samples_seen / 16) };
+        self.revised = false;
+        return .{ .tentative_changed = changed, .confirmed_text = output, .tentative_text = pending, .audio_cursor_ms = @intCast(self.total_samples_seen / 16) };
     }
 
     pub fn flush(self: *StreamSession) !StreamUpdate {
@@ -313,11 +353,14 @@ pub const StreamSession = struct {
     }
 
     pub fn flushWithPcm(self: *StreamSession, tail: []const f32) !StreamUpdate {
+        try self.validate();
+        try @import("../audio/ingest.zig").validateSamples(tail);
+        errdefer self.failed = true;
         var committed: std.ArrayList(u8) = .empty;
         defer committed.deinit(self.allocator);
         try self.consume(tail, &committed);
         const active = self.pcm_buf.items[self.context_samples..];
-        if (self.samples_since_decode != 0 and active.len >= 800 and bufferRms(active) >= self.opts.silence_rms_threshold)
+        if (self.samples_since_decode != 0 and active.len >= 400 and self.pendingVoice())
             try self.observe(try self.decodeCurrentBuffer(false), &committed);
         try appendText(self.allocator, &committed, self.prev_hypothesis[self.confirmed_prefix_len..]);
         const result = try self.update(&committed, true);
@@ -537,7 +580,7 @@ test "stream reconciles shorter and multilingual revisions without re-emitting" 
 
 test "multi-step push decodes the active first second and keeps remainder" {
     const a = std.testing.allocator;
-    var m = try wm_mod.initSynthetic(a, .{ .n_vocab = 64, .n_audio_ctx = 128, .n_audio_state = 16, .n_audio_head = 2, .n_audio_layer = 1, .n_text_ctx = 16, .n_text_state = 16, .n_text_head = 2, .n_text_layer = 1, .n_mels = 80 });
+    var m = try wm_mod.initSyntheticTerminating(a, .{ .n_vocab = 64, .n_audio_ctx = 128, .n_audio_state = 16, .n_audio_head = 2, .n_audio_layer = 1, .n_text_ctx = 16, .n_text_state = 16, .n_text_head = 2, .n_text_layer = 1, .n_mels = 80 });
     defer m.deinit(a);
     var session = StreamSession.init(a, &m, .{ .decode = .{ .without_timestamps = true, .temperature_fallback = false, .n_threads = 1 } });
     defer session.deinit();
@@ -601,7 +644,8 @@ test "stream aligns insertions, deletions, and repeated words" {
 }
 test "stream combines original token IDs with the initial prompt and clears loops" {
     const a = std.testing.allocator;
-    const m: wm_mod.WhisperModel = undefined;
+    var m: wm_mod.WhisperModel = undefined;
+    m.hparams.n_text_ctx = 448;
     var session = StreamSession.init(a, &m, .{ .decode = .{ .prompt_tokens = &.{7} } });
     defer session.deinit();
     var out: std.ArrayList(u8) = .empty;
@@ -658,4 +702,25 @@ test "stream advances aligned committed audio and retains encoder-only context" 
     try std.testing.expectEqualSlices(u32, &.{1}, session.current_ids.items);
     try std.testing.expectEqual(16000, session.context_samples);
     try std.testing.expectEqual(48000, session.pcm_buf.items.len);
+}
+
+test "quiet bursts survive flush gating and the live clock crosses 32-bit milliseconds" {
+    const a = std.testing.allocator;
+    var m: wm_mod.WhisperModel = undefined;
+    m.hparams.n_audio_ctx = 1500;
+    var session = StreamSession.init(a, &m, .{});
+    defer session.deinit();
+    session.total_samples_seen = 16 * @as(u64, std.math.maxInt(u32));
+    var block: [8000]f32 = @splat(0);
+    @memset(block[800..960], 0.0004);
+    const u = try session.pushPcm(&block);
+    defer u.deinit(a);
+    try std.testing.expect(session.pendingVoice());
+    try std.testing.expectEqual(@as(u64, std.math.maxInt(u32)) + 500, u.audio_cursor_ms);
+    session.reset();
+    session.opts.step_ms = 30001;
+    try std.testing.expectError(error.InvalidArgument, session.pushPcm(&block));
+    try std.testing.expectError(error.StreamNeedsReset, session.flush());
+    session.reset();
+    try std.testing.expect(!session.failed);
 }

@@ -246,7 +246,7 @@ export fn zsr_model_new_synthetic_v1(out_model: ?*?*ModelHandle) Status {
     clearLastError();
     const out = out_model orelse return mapError(error.InvalidArgument);
     const a = capiAllocator();
-    const m = speech.model.WhisperModel.initSynthetic(a, .{
+    const m = speech.model.WhisperModel.initSyntheticTerminating(a, .{
         .n_vocab = 64,
         .n_audio_ctx = 64,
         .n_audio_state = 16,
@@ -869,7 +869,7 @@ fn wrapStreamUpdate(a: std.mem.Allocator, upd: speech.StreamUpdate) !*OwnedStrea
             .confirmed_len = cz.len,
             .tentative_text = tz.ptr,
             .tentative_len = tz.len,
-            .audio_cursor_ms = upd.audio_cursor_ms,
+            .audio_cursor_ms = @intCast(@min(upd.audio_cursor_ms, std.math.maxInt(u32))),
         },
         .confirmed_z = cz,
         .tentative_z = tz,
