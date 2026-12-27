@@ -870,7 +870,10 @@ fn actionEval(ctx: *cli.BaseCommand.ParseContext) !void {
         var total_ins: usize = 0;
         var total_del: usize = 0;
         var total_words: usize = 0;
-        var total_cer_weighted: f64 = 0.0;
+        var total_edits: usize = 0;
+        var silence: usize = 0;
+        var false_speech: usize = 0;
+        var line_no: usize = 0;
         var total_chars: usize = 0;
         var total_dur_ms: u64 = 0;
         var total_proc_ms: u64 = 0;
@@ -878,12 +881,14 @@ fn actionEval(ctx: *cli.BaseCommand.ParseContext) !void {
 
         var lines = std.mem.splitScalar(u8, manifest_bytes, '\n');
         while (lines.next()) |raw_line| {
-            const line = std.mem.trim(u8, raw_line, " \t\r");
+            line_no += 1;
+            const line = std.mem.trim(u8, raw_line, " \r");
             if (line.len == 0 or line[0] == '#') continue;
-            const tab = std.mem.indexOfScalar(u8, line, '\t') orelse continue;
+            errdefer app.stderr.print("Invalid evaluation row at {s}:{d}\n", .{ manifest_path, line_no }) catch {};
+            const tab = std.mem.indexOfScalar(u8, line, '\t') orelse return error.MissingReferenceColumn;
             const apath = std.mem.trim(u8, line[0..tab], " \t");
             const ref_txt = std.mem.trim(u8, line[tab + 1 ..], " \t");
-            if (apath.len == 0 or ref_txt.len == 0) continue;
+            if (apath.len == 0 or std.mem.indexOfScalar(u8, line[tab + 1 ..], '\t') != null) return error.InvalidEvaluationRow;
 
             const mono = try speech.audio.ingest.loadMono16kFromFile(a, app.io, apath, .{});
             defer mono.deinit(a);
@@ -898,7 +903,11 @@ fn actionEval(ctx: *cli.BaseCommand.ParseContext) !void {
             total_ins += sc.insertions;
             total_del += sc.deletions;
             total_words += sc.ref_words;
-            total_cer_weighted += sc.cer * @as(f64, @floatFromInt(sc.ref_chars));
+            total_edits += sc.char_edits;
+            if (ref_txt.len == 0) {
+                silence += 1;
+                if (sc.insertions > 0) false_speech += 1;
+            }
             total_chars += sc.ref_chars;
             total_dur_ms += tr.duration_ms;
             total_proc_ms += tr.processing_ms;
@@ -908,34 +917,28 @@ fn actionEval(ctx: *cli.BaseCommand.ParseContext) !void {
                 try app.stderr.print("  [{d}] {s}: WER={d:.2}% CER={d:.2}% RTF={d:.3}\n", .{ count, apath, sc.wer * 100.0, sc.cer * 100.0, tr.rtf });
             }
         }
+        if (count == 0) return error.EmptyEvaluation;
         const agg_wer: f64 = if (total_words > 0)
             @as(f64, @floatFromInt(total_sub + total_ins + total_del)) / @as(f64, @floatFromInt(total_words))
-        else
-            0.0;
-        const agg_cer: f64 = if (total_chars > 0) total_cer_weighted / @as(f64, @floatFromInt(total_chars)) else 0.0;
+        else if (total_ins > 0) 1.0 else 0.0;
+        const agg_cer: f64 = if (total_chars > 0) @as(f64, @floatFromInt(total_edits)) / @as(f64, @floatFromInt(total_chars)) else if (total_edits > 0) 1.0 else 0.0;
         const agg_rtf: f64 = if (total_dur_ms > 0)
             @as(f64, @floatFromInt(total_proc_ms)) / @as(f64, @floatFromInt(total_dur_ms))
         else
             0.0;
         if (ctx.wantsJson()) {
             try app.stdout.print(
-                "{{\"files\":{d},\"wer\":{d:.6},\"cer\":{d:.6},\"substitutions\":{d},\"insertions\":{d},\"deletions\":{d},\"ref_words\":{d},\"duration_ms\":{d},\"processing_ms\":{d},\"rtf\":{d:.4}}}\n",
-                .{ count, agg_wer, agg_cer, total_sub, total_ins, total_del, total_words, total_dur_ms, total_proc_ms, agg_rtf },
+                "{{\"files\":{d},\"silence_files\":{d},\"false_speech_files\":{d},\"wer\":{d:.6},\"cer\":{d:.6},\"substitutions\":{d},\"insertions\":{d},\"deletions\":{d},\"ref_words\":{d},\"duration_ms\":{d},\"processing_ms\":{d},\"rtf\":{d:.4}}}\n",
+                .{ count, silence, false_speech, agg_wer, agg_cer, total_sub, total_ins, total_del, total_words, total_dur_ms, total_proc_ms, agg_rtf },
             );
         } else {
             try app.stdout.print(
-                "Corpus ({d} files): WER={d:.2}%  CER={d:.2}% (S={d} I={d} D={d} / N={d})  audio={d:.2}s  proc={d:.2}s  RTF={d:.3}\n",
+                "Corpus ({d} files, {d} silent, {d} false positives) WER={d:.2}%  CER={d:.2}% (S={d} I={d} D={d} / N={d})  audio={d:.2}s  proc={d:.2}s  RTF={d:.3}\n",
                 .{
-                    count,
-                    agg_wer * 100.0,
-                    agg_cer * 100.0,
-                    total_sub,
-                    total_ins,
-                    total_del,
-                    total_words,
-                    @as(f64, @floatFromInt(total_dur_ms)) / 1000.0,
-                    @as(f64, @floatFromInt(total_proc_ms)) / 1000.0,
-                    agg_rtf,
+                    count,                                          silence,                                         false_speech,
+                    agg_wer * 100.0,                                agg_cer * 100.0,                                 total_sub,
+                    total_ins,                                      total_del,                                       total_words,
+                    @as(f64, @floatFromInt(total_dur_ms)) / 1000.0, @as(f64, @floatFromInt(total_proc_ms)) / 1000.0, agg_rtf,
                 },
             );
         }

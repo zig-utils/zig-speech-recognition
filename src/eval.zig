@@ -11,6 +11,7 @@ pub const EvalScore = struct {
     deletions: usize,
     ref_words: usize,
     ref_chars: usize,
+    char_edits: usize = 0,
     exact_match: bool,
 };
 
@@ -468,6 +469,7 @@ pub fn evaluate(allocator: std.mem.Allocator, reference: []const u8, hypothesis:
         .deletions = w_edits.del,
         .ref_words = ref_words.items.len,
         .ref_chars = ref_cps.items.len,
+        .char_edits = c_edits.dist,
         .exact_match = std.mem.eql(u8, norm_ref, norm_hyp),
     };
 }
