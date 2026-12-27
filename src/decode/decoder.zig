@@ -27,6 +27,19 @@ pub const Task = enum {
     translate,
 };
 
+pub fn validateLanguage(model: *const WhisperModel, language: ?[]const u8, task: Task) !void {
+    const sp = model.tokenizer.special;
+    if (task == .translate and !sp.is_multilingual) return error.UnsupportedTask;
+    const lang = language orelse return;
+    if (std.ascii.eqlIgnoreCase(lang, "auto")) return;
+    if (!sp.is_multilingual and (std.ascii.eqlIgnoreCase(lang, "en") or std.ascii.eqlIgnoreCase(lang, "english"))) return;
+    if (sp.languageToken(lang) == null) return error.UnsupportedLanguage;
+}
+
+pub fn validateSearch(beam: usize, best: usize, patience: f32, temp: f32) !void {
+    if (beam < 1 or beam > 8 or best < 1 or best > 32 or !(patience >= 1 and patience <= 10) or !(temp >= 0 and temp <= 2)) return error.InvalidArgument;
+}
+
 pub const DecodeOptions = struct {
     task: Task = .transcribe,
     /// Optional 2-letter language code ("en", "de", ...); null = auto-detect.
@@ -313,6 +326,8 @@ pub fn buildInitialPrompt(
 /// Owned by one transcription or stream. Only the prompt prefix is restored
 /// between attempts. No cached rows survive a change of audio or prompt.
 pub const Scratch = struct {
+    validated_target: ?*const WhisperModel = null,
+    validated_draft: ?*const WhisperModel = null,
     kv: ?SelfKVCache = null,
     ws: engine.DecodeWorkspace = .{},
     scores: []f32 = &.{},
@@ -323,6 +338,13 @@ pub const Scratch = struct {
         self.ws.deinit(a);
         a.free(self.scores);
         self.* = .{};
+    }
+
+    pub fn checkDraft(self: *Scratch, m: *const WhisperModel, draft: *const WhisperModel) !void {
+        if (self.validated_target == m and self.validated_draft == draft) return;
+        try validateDraft(m, draft);
+        self.validated_target = m;
+        self.validated_draft = draft;
     }
 
     fn project(self: *Scratch, m: *const WhisperModel, row: usize, threads: usize) void {
@@ -369,6 +391,8 @@ pub fn decodeChunk(
 pub fn decodeWithScratch(allocator: std.mem.Allocator, model: *const WhisperModel, cross_kv: *const CrossKVCache, audio_duration_ms: u32, opts: DecodeOptions, scratch: *Scratch) !DecodedChunk {
     const sp = model.tokenizer.special;
 
+    try validateLanguage(model, opts.language, opts.task);
+    try validateSearch(opts.beam_size, opts.best_of, opts.patience, opts.temperature);
     // 1. Resolve or detect language
     var lang_code: []const u8 = "en";
     var lang_prob: f32 = 1.0;
@@ -410,7 +434,7 @@ pub fn decodeWithScratch(allocator: std.mem.Allocator, model: *const WhisperMode
         .fallback_triggered = false,
     };
     if (canSpeculate(opts.temperature, opts.beam_size)) {
-        if (opts.draft_model) |draft| try validateDraft(model, draft);
+        if (opts.draft_model) |draft| try scratch.checkDraft(model, draft);
     }
     try scratch.prefill(allocator, model, cross_kv, prompt, opts.n_threads);
     const temps_fallback = [_]f32{ 0.0, 0.2, 0.4, 0.6, 0.8, 1.0 };
@@ -772,8 +796,8 @@ fn decodeBeamSearch(
 ) !DecodedChunk {
     const h = model.hparams;
     const sp = model.tokenizer.special;
-    const B = @min(opts.beam_size, 8);
-    const max_finished: usize = @max(B, @as(usize, @intFromFloat(@ceil(@as(f32, @floatFromInt(B)) * @max(opts.patience, 1.0)))));
+    const B = opts.beam_size;
+    const max_finished: usize = @max(B, @as(usize, @intFromFloat(@ceil(@as(f32, @floatFromInt(B)) * opts.patience))));
 
     const Beam = struct {
         kv: ?SelfKVCache = null,
@@ -1276,4 +1300,11 @@ test "beam allocations are released once at every failure point" {
         }
     };
     try std.testing.checkAllAllocationFailures(a, Case.run, .{ &m, &cross });
+}
+
+test "search bounds reject narrowing and nonfinite patience" {
+    try validateSearch(8, 32, 10, 1);
+    try std.testing.expectError(error.InvalidArgument, validateSearch(9, 1, 1, 0));
+    try std.testing.expectError(error.InvalidArgument, validateSearch(1, 33, 1, 0));
+    for ([_]f32{ 0.5, 11, std.math.inf(f32), std.math.nan(f32) }) |p| try std.testing.expectError(error.InvalidArgument, validateSearch(1, 1, p, 0));
 }

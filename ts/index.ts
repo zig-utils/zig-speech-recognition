@@ -280,7 +280,7 @@ function packOptions(opts?: TranscribeOptions): { buf: Uint8Array, refs: Uint8Ar
   buf[4] = opts?.task === 'translate' ? 1 : 0
   integer('maxLineWidth', opts?.maxLineWidth ?? 42)
   integer('maxWordsPerCue', opts?.maxWordsPerCue ?? 0)
-  buf[5] = integer('beamSize', opts?.beamSize ?? 1, 1, 255)
+  buf[5] = integer('beamSize', opts?.beamSize ?? 1, 1, 8)
   buf[6] = (opts?.useVad ?? true) ? 1 : 0
   buf[7] = (opts?.dynamicAudioCtx ?? true) ? 1 : 0
   buf[8] = (opts?.wordTimestamps || opts?.format === 'ass' || !!opts?.maxWordsPerCue) ? 1 : 0
@@ -305,12 +305,14 @@ function packOptions(opts?: TranscribeOptions): { buf: Uint8Array, refs: Uint8Ar
     view.setBigUint64(56, opts.draftModel.rawHandle, true)
   }
   view.setUint32(64, integer('speakers', opts?.speakers ?? 0), true)
-  view.setUint32(68, integer('bestOf', opts?.bestOf ?? 1, 1), true)
+  view.setUint32(68, integer('bestOf', opts?.bestOf ?? 1, 1, 32), true)
   view.setFloat32(72, float('repetitionPenalty', opts?.repetitionPenalty ?? 1.0), true)
   buf[76] = (opts?.highpass ?? false) ? 1 : 0
   buf[77] = (opts?.normalize ?? false) ? 1 : 0
   buf[78] = (opts?.conditionOnPreviousText ?? true) ? 0 : 1
-  view.setFloat32(80, float('patience', opts?.patience ?? 0.0), true)
+  const patience = float('patience', opts?.patience ?? 1)
+  if (patience < 1 || patience > 10) throw new RangeError('patience must be between 1 and 10')
+  view.setFloat32(80, patience, true)
   view.setFloat32(84, float('hotwordBoost', opts?.hotwordBoost ?? 0.0), true)
   view.setUint32(88, integer('vadMinSilenceMs', opts?.vadMinSilenceMs ?? 0), true)
   view.setUint32(92, integer('vadSpeechPadMs', opts?.vadSpeechPadMs ?? 0), true)

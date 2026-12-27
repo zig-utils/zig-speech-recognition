@@ -148,7 +148,7 @@ fn mapError(err: anyerror) Status {
         error.InvalidAudio, error.AudioTooShort, error.InvalidAudioFormat, error.TruncatedPcmFrame, error.AudioTooLarge => .invalid_audio,
         error.MissingVocabulary, error.InvalidVocabulary, error.MissingLoraAlpha, error.InvalidLoraAlpha, error.InvalidLoraRank, error.NoMatchingAdapters, error.MissingAdapterPair, error.AdapterShapeMismatch, error.InvalidAdapterName, error.IncompleteAdapterSet, error.DuplicateAdapter, error.InvalidModel, error.InvalidGgml, error.InvalidGguf, error.InvalidSafetensors => .invalid_model,
         error.UnsupportedAdapterTarget, error.UnsupportedAdapterFormat, error.UnsupportedDtype, error.UnsupportedFormat, error.UnsupportedQuantType => .unsupported,
-        error.StreamFormatChanged, error.InvalidOptionsSize, error.InvalidUtf8, error.UnmappedByte, error.InvalidRedactionCategory, error.InvalidArgument => .invalid_argument,
+        error.UnsupportedLanguage, error.UnsupportedTask, error.InvalidVadOptions, error.StreamFormatChanged, error.InvalidOptionsSize, error.InvalidUtf8, error.UnmappedByte, error.InvalidRedactionCategory, error.InvalidArgument => .invalid_argument,
         else => .io_error,
     };
 }
@@ -377,10 +377,12 @@ fn parseCOpts(
 ) !speech.TranscribeOptions {
     var out = speech.TranscribeOptions{};
     const c = opts_ptr orelse return out;
+    if (c.task > 1) return error.InvalidArgument;
     out.task = if (c.task == 1) .translate else .transcribe;
     out.beam_size = if (c.beam_size == 0) 1 else c.beam_size;
     out.best_of = if (c.best_of == 0) 1 else c.best_of;
-    out.patience = if (c.patience > 0.0) c.patience else 1.0;
+    out.patience = if (c.patience == 0) 1 else c.patience;
+    try speech.decode.decoder.validateSearch(out.beam_size, out.best_of, out.patience, c.temperature);
     out.hotword_boost = if (c.hotword_boost > 0.0) c.hotword_boost else 2.5;
     if (c.vad_min_silence_ms > 0) out.vad.min_silence_ms = c.vad_min_silence_ms;
     if (c.vad_speech_pad_ms > 0) out.vad.speech_pad_ms = c.vad_speech_pad_ms;
@@ -828,6 +830,7 @@ export fn zsr_stream_new_ex_v1(
     const h = model orelse return mapError(error.InvalidArgument);
     const out = out_stream orelse return mapError(error.InvalidArgument);
     const a = capiAllocator();
+    speech.decode.decoder.validateLanguage(&h.model, if (language) |l| std.mem.span(l) else null, .transcribe) catch |err| return mapError(err);
     const sh = a.create(StreamHandle) catch return mapError(error.OutOfMemory);
     const lang_opt: ?[]const u8 = if (language) |l| blk: {
         const s = std.mem.span(l);

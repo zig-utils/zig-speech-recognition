@@ -696,6 +696,10 @@ fn executeTranscription(
             a.alloc(speech.decode.redact.RedactCategory, 0) catch unreachable;
         defer a.free(raw_redact);
 
+        speech.decode.decoder.validateLanguage(state.model, raw_q.language, task) catch |err| {
+            writeJsonError(res, 400, @errorName(err));
+            return false;
+        };
         const transcript = speech.decode.Transcriber.transcribePcm16k(a, state.model, mono.samples, .{
             .task = task,
             .language = raw_q.language,
@@ -814,7 +818,7 @@ fn executeTranscription(
         writeJsonError(res, 400, "Invalid speakers");
         return false;
     } else 0;
-    const beam_size: usize = if (form.getText("beam_size")) |v| bounded(usize, v, 1, 32) catch {
+    const beam_size: usize = if (form.getText("beam_size")) |v| bounded(usize, v, 1, 8) catch {
         writeJsonError(res, 400, "Invalid beam_size");
         return false;
     } else 1;
@@ -822,7 +826,7 @@ fn executeTranscription(
         writeJsonError(res, 400, "Invalid best_of");
         return false;
     } else 1;
-    const patience: f32 = if (form.getText("patience")) |v| bounded(f32, v, 0.01, 10) catch {
+    const patience: f32 = if (form.getText("patience")) |v| bounded(f32, v, 1, 10) catch {
         writeJsonError(res, 400, "Invalid patience");
         return false;
     } else 1;
@@ -887,6 +891,10 @@ fn executeTranscription(
     };
     defer mono.deinit(a);
 
+    speech.decode.decoder.validateLanguage(state.model, form.getText("language"), task) catch |err| {
+        writeJsonError(res, 400, @errorName(err));
+        return false;
+    };
     if (want_stream) {
         live.thread = std.Thread.spawn(.{}, LiveStream.writer, .{live}) catch {
             writeJsonError(res, 503, "Stream writer unavailable");

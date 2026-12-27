@@ -107,6 +107,8 @@ pub fn transcribePcm16k(
     pcm_16k: []const f32,
     opts: TranscribeOptions,
 ) !Transcript {
+    try decoder.validateLanguage(model, opts.language, opts.task);
+    try decoder.validateSearch(opts.beam_size, opts.best_of, opts.patience, opts.temperature);
     const t0_ns = monotonicNs();
     const duration_ms: u32 = @intCast((pcm_16k.len * 1000) / 16_000);
 
@@ -186,7 +188,7 @@ pub fn transcribePcm16k(
     var dec_scratch: decoder.Scratch = .{};
     defer dec_scratch.deinit(allocator);
     const draft = if (decoder.canSpeculate(opts.temperature, opts.beam_size)) opts.draft_model else null;
-    if (draft) |dm| try decoder.validateDraft(model, dm);
+    if (draft) |dm| try dec_scratch.checkDraft(model, dm);
     var first_decode = true;
     for (spans) |span| {
         if (opts.cancelled) |flag| if (flag.load(.acquire)) return error.Cancelled;
@@ -224,16 +226,22 @@ pub fn transcribePcm16k(
         // Optional draft model cross-KV for speculative decoding (reused across all VAD chunks!)
         if (draft) |dm| {
             const dh = dm.hparams;
+            const dm0 = monotonicNs();
             const d_mel = if (dh.n_mels == h.n_mels) mel else try dm.logMel(allocator, chunk_pcm, enc_ctx * 2, opts.n_threads);
             defer if (dh.n_mels != h.n_mels) d_mel.deinit(allocator);
+            t_mel_ns += monotonicNs() -| dm0;
+            const de0 = monotonicNs();
             const d_enc = try engine.encodeMelWithWorkspace(allocator, &shared_draft_enc_ws, dm, d_mel.data, d_mel.n_frames, enc_ctx, opts.n_threads);
             defer d_enc.deinit(allocator);
+            t_enc_ns += monotonicNs() -| de0;
+            const dc0 = monotonicNs();
             if (shared_draft_cross_kv == null or shared_draft_cross_kv.?.max_enc_len < d_enc.enc_len) {
                 const replacement = try kv_mod.CrossKVCache.init(allocator, dh.n_text_layer, @max(d_enc.enc_len, @min(@as(usize, dh.n_audio_ctx), 512)), dh.n_text_state);
                 if (shared_draft_cross_kv) |*old_dckv| old_dckv.deinit(allocator);
                 shared_draft_cross_kv = replacement;
             }
             engine.precomputeCrossKVWithScratch(dm, &d_enc, &shared_draft_cross_kv.?, shared_draft_enc_ws.q8_scratch, opts.n_threads);
+            t_ckv_ns += monotonicNs() -| dc0;
         }
 
         const dec_opts = decoder.DecodeOptions{

@@ -52,14 +52,16 @@ test('stream retains its model beyond the owner disposal scope', () => {
   expect(stream.flush().audioCursorMs).toBe(200)
 })
 
-test('rejects narrowing and preserves verbose translation metadata', () => {
+test('rejects unsupported search options and tasks and preserves verbose metadata', () => {
   using model = SpeechModel.synthetic()
   const pcm = new Float32Array(4000).fill(0.1)
-  for (const opts of [{ beamSize: 256 }, { threads: -1 }, { speakers: 1.5 }, { hotwordBoost: Infinity }, { temperature: NaN }])
+  for (const opts of [{ beamSize: 9 }, { bestOf: 33 }, { patience: 0.5 }, { beamSize: 256 }, { threads: -1 }, { speakers: 1.5 }, { hotwordBoost: Infinity }, { temperature: NaN }])
     expect(() => model.transcribePcm(pcm, 16000, 1, opts)).toThrow(RangeError)
   expect(() => model.createStream({ agreementN: 9 })).toThrow(RangeError)
   expect(() => model.transcribePcm(pcm, 16000, 256)).toThrow(RangeError)
-  const tr = model.transcribePcm(pcm, 16000, 1, { task: 'translate', useVad: false, threads: 1, format: 'verbose_json' })
+  expect(() => model.transcribePcm(pcm, 16000, 1, { task: 'translate' })).toThrow()
+  expect(() => model.transcribePcm(pcm, 16000, 1, { language: 'invalid' })).toThrow()
+  const tr = model.transcribePcm(pcm, 16000, 1, { task: 'transcribe', useVad: false, threads: 1, format: 'verbose_json' })
   const { formatted, ...original } = tr
   expect(JSON.parse(formatted!)).toEqual(original)
 })

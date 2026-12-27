@@ -178,19 +178,19 @@ fn runTranscribeOrTranslate(ctx: *cli.BaseCommand.ParseContext, task: speech.dec
     else
         4;
     const beam_size: usize = if (ctx.getOption("beam-size")) |bs|
-        std.fmt.parseInt(usize, bs, 10) catch 1
+        std.fmt.parseInt(usize, bs, 10) catch return error.InvalidArgument
     else
         1;
     const best_of: usize = if (ctx.getOption("best-of")) |bo|
-        std.fmt.parseInt(usize, bo, 10) catch 1
+        std.fmt.parseInt(usize, bo, 10) catch return error.InvalidArgument
     else
         1;
     const patience: f32 = if (ctx.getOption("patience")) |pt|
-        std.fmt.parseFloat(f32, pt) catch 1.0
+        std.fmt.parseFloat(f32, pt) catch return error.InvalidArgument
     else
         1.0;
     const temperature: f32 = if (ctx.getOption("temperature")) |ts|
-        std.fmt.parseFloat(f32, ts) catch 0.0
+        std.fmt.parseFloat(f32, ts) catch return error.InvalidArgument
     else
         0.0;
     const repetition_penalty: f32 = if (ctx.getOption("repetition-penalty")) |rp|
@@ -1232,8 +1232,8 @@ fn actionBench(ctx: *cli.BaseCommand.ParseContext) !void {
         break :blk buf;
     };
 
-    const beam_size: usize = if (ctx.getOption("beam-size")) |bs| std.fmt.parseInt(usize, bs, 10) catch 1 else 1;
-    const patience: f32 = if (ctx.getOption("patience")) |pt| std.fmt.parseFloat(f32, pt) catch 1.0 else 1.0;
+    const beam_size: usize = if (ctx.getOption("beam-size")) |bs| std.fmt.parseInt(usize, bs, 10) catch return error.InvalidArgument else 1;
+    const patience: f32 = if (ctx.getOption("patience")) |pt| std.fmt.parseFloat(f32, pt) catch return error.InvalidArgument else 1.0;
 
     const opts = speech.TranscribeOptions{
         .beam_size = beam_size,
