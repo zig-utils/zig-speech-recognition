@@ -233,7 +233,7 @@ fn runTranscribeOrTranslate(ctx: *cli.BaseCommand.ParseContext, task: speech.dec
     // Auto-detect Moonshine `.safetensors` checkpoints and dispatch directly to the variable-length
     // Moonshine waveform engine (no 30s padding overhead!).
     if (std.mem.endsWith(u8, model_path, ".safetensors")) {
-        if (try maybeRunMoonshineTranscribe(app, ctx, model_path, out_fmt, arg_count)) return;
+        if (try maybeRunMoonshineTranscribe(app, ctx, model_path, out_fmt, arg_count, task)) return;
     }
 
     var model = try loadModelWithOptionalLora(app, model_path, ctx.getOption("lora"));
@@ -455,16 +455,40 @@ fn maybeRunMoonshineTranscribe(
     model_path: []const u8,
     out_fmt: speech.OutputFormat,
     arg_count: usize,
+    task: speech.decode.decoder.Task,
 ) !bool {
     const a = app.allocator;
     var ms = (try speech.model.MoonshineModel.loadFromFile(a, app.io, model_path)) orelse return false;
     defer ms.deinit(a);
+    if (task != .transcribe) {
+        ctx.setDiagnostic("Moonshine supports transcription only");
+        return error.UnsupportedTask;
+    }
+    if (ctx.getOption("language")) |lang| {
+        if (!std.ascii.eqlIgnoreCase(lang, "en") and !std.ascii.eqlIgnoreCase(lang, "english") and !std.ascii.eqlIgnoreCase(lang, "auto")) {
+            ctx.setDiagnostic("This Moonshine decoder supports English only");
+            return error.UnsupportedLanguage;
+        }
+    }
+    if (ctx.hasOption("word-timestamps") or ctx.hasOption("diarize") or ctx.hasOption("speakers") or ctx.hasOption("max-words-per-cue")) {
+        ctx.setDiagnostic("Moonshine has segment timestamps only and cannot assign speaker labels");
+        return error.UnsupportedOption;
+    }
+    if (ctx.hasOption("prompt") or ctx.hasOption("hotword") or ctx.hasOption("draft-model") or ctx.hasOption("silero-vad") or ctx.hasOption("lora") or ctx.hasOption("patience") or ctx.hasOption("repetition-penalty") or
+        (try std.fmt.parseInt(usize, ctx.getOption("beam-size") orelse "1", 10)) != 1 or
+        (try std.fmt.parseInt(usize, ctx.getOption("best-of") orelse "1", 10)) != 1 or
+        (try std.fmt.parseFloat(f32, ctx.getOption("temperature") orelse "0")) != 0)
+    {
+        ctx.setDiagnostic("Moonshine uses greedy decoding without Whisper prompts, adapters or search options");
+        return error.UnsupportedOption;
+    }
     const cats = try parseRedactList(a, ctx);
     defer a.free(cats);
     var redactor = try speech.decode.redact.Redactor.init(a, cats);
     defer redactor.deinit();
 
-    const threads: usize = if (ctx.getOption("threads")) |ts| std.fmt.parseInt(usize, ts, 10) catch 4 else 4;
+    const threads = try std.fmt.parseInt(usize, ctx.getOption("threads") orelse "4", 10);
+    if (threads == 0) return error.InvalidArgument;
     const max_line_width: usize = if (ctx.getOption("max-line-width")) |mlw| std.fmt.parseInt(usize, mlw, 10) catch 42 else 42;
     const max_words_per_cue: usize = if (ctx.getOption("max-words-per-cue")) |mwc| std.fmt.parseInt(usize, mwc, 10) catch 0 else 0;
     const out_dir = ctx.getOption("output-dir");
@@ -562,7 +586,8 @@ fn actionDetect(ctx: *cli.BaseCommand.ParseContext) !void {
         ctx.setDiagnostic("missing required --model / -m <path>");
         return error.MissingOption;
     };
-    const threads: usize = if (ctx.getOption("threads")) |ts| std.fmt.parseInt(usize, ts, 10) catch 4 else 4;
+    const threads = try std.fmt.parseInt(usize, ctx.getOption("threads") orelse "4", 10);
+    if (threads == 0) return error.InvalidArgument;
 
     var model = try speech.model.hub.loadModelSpec(a, app.io, model_path, app.environ_map, app.stderr);
     defer model.deinit(a);
@@ -596,6 +621,7 @@ fn actionStream(ctx: *cli.BaseCommand.ParseContext) !void {
         return error.MissingOption;
     };
     const sample_rate: u32 = if (ctx.getOption("rate")) |rs| try std.fmt.parseInt(u32, rs, 10) else 16_000;
+    if (sample_rate == 0) return error.InvalidAudioFormat;
     const step_ms: u32 = if (ctx.getOption("step-ms")) |ss| try std.fmt.parseInt(u32, ss, 10) else 1000;
     const agreement_n: usize = if (ctx.getOption("agreement-n")) |an| try std.fmt.parseInt(usize, an, 10) else 2;
     if (step_ms == 0 or step_ms > 24000 or agreement_n < 2 or agreement_n > 8) {
@@ -603,13 +629,16 @@ fn actionStream(ctx: *cli.BaseCommand.ParseContext) !void {
         return error.InvalidArgument;
     }
     const silence_commit_ms: u32 = if (ctx.getOption("silence-commit-ms")) |sc| try std.fmt.parseInt(u32, sc, 10) else 1200;
-    const threads: usize = if (ctx.getOption("threads")) |ts| std.fmt.parseInt(usize, ts, 10) catch 4 else 4;
+    const threads = try std.fmt.parseInt(usize, ctx.getOption("threads") orelse "4", 10);
+    if (threads == 0) return error.InvalidArgument;
     const redact_cats = try parseRedactList(a, ctx);
     defer a.free(redact_cats);
 
     var model = try loadModelWithOptionalLora(app, model_path, ctx.getOption("lora"));
     defer model.deinit(a);
 
+    try speech.decode.decoder.validateLanguage(&model, ctx.getOption("language"), .transcribe);
+    if (step_ms > @as(u32, model.hparams.n_audio_ctx) * 20) return error.InvalidArgument;
     var session = speech.StreamSession.init(a, &model, .{
         .step_ms = step_ms,
         .agreement_n = agreement_n,
@@ -686,7 +715,8 @@ fn actionServe(ctx: *cli.BaseCommand.ParseContext) !void {
     };
     const host_str = ctx.getOption("host") orelse "127.0.0.1";
     const port: u16 = if (ctx.getOption("port")) |ps| std.fmt.parseInt(u16, ps, 10) catch 8080 else 8080;
-    const threads: usize = if (ctx.getOption("threads")) |ts| std.fmt.parseInt(usize, ts, 10) catch 4 else 4;
+    const threads = try std.fmt.parseInt(usize, ctx.getOption("threads") orelse "4", 10);
+    if (threads == 0) return error.InvalidArgument;
     const http_threads: usize = if (ctx.getOption("http-threads")) |ts| std.fmt.parseInt(usize, ts, 10) catch 2 else 2;
 
     const host_ip = server_mod.parseHostIpv4(host_str) catch {
@@ -1268,7 +1298,8 @@ fn actionBench(ctx: *cli.BaseCommand.ParseContext) !void {
         ctx.setDiagnostic("missing required --model / -m <path or preset alias>");
         return error.MissingOption;
     };
-    const threads: usize = if (ctx.getOption("threads")) |ts| std.fmt.parseInt(usize, ts, 10) catch 4 else 4;
+    const threads = try std.fmt.parseInt(usize, ctx.getOption("threads") orelse "4", 10);
+    if (threads == 0) return error.InvalidArgument;
     const iters: usize = if (ctx.getOption("iters")) |is| @max(@as(usize, 1), std.fmt.parseInt(usize, is, 10) catch 3) else 3;
 
     const load_t0 = std.Io.Clock.awake.now(app.io).nanoseconds;
