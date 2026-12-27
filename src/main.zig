@@ -52,6 +52,16 @@ fn audioInput(app: *const AppContext, path: []const u8) speech.audio.ingest.Sour
     return .{ .file = .{ .io = app.io, .path = path } };
 }
 
+fn audioDiagnostic(ctx: *cli.BaseCommand.ParseContext, err: anyerror) anyerror {
+    switch (err) {
+        error.SeekRequired => ctx.setDiagnostic("The container requires a backward seek. A pipe needs its audio index and configuration before the media."),
+        error.IndexTooLarge => ctx.setDiagnostic("An MP4 movie or fragment index exceeds 16 MiB."),
+        error.PacketTooLarge => ctx.setDiagnostic("An encoded packet exceeds the container's per-packet limit."),
+        else => {},
+    }
+    return err;
+}
+
 fn loadModelWithOptionalLora(
     app: *const AppContext,
     model_spec: []const u8,
@@ -382,7 +392,7 @@ fn runTranscribeOrTranslate(ctx: *cli.BaseCommand.ParseContext, task: speech.dec
         const audio_path = ctx.getArgument(ai) orelse continue;
         const input = audioInput(app, audio_path);
 
-        const transcript = try speech.decode.Transcriber.transcribe(a, &model, input, pre_opts, opts);
+        const transcript = speech.decode.Transcriber.transcribe(a, &model, input, pre_opts, opts) catch |err| return audioDiagnostic(ctx, err);
         defer transcript.deinit(a);
 
         if (!live_out) {
@@ -466,11 +476,11 @@ fn maybeRunMoonshineTranscribe(
         const input = audioInput(app, audio_path);
 
         const t0 = std.Io.Clock.awake.now(app.io).nanoseconds;
-        const recording = try ms.transcribeSource(a, input, pre_opts, ms.cfg.bos, ms.cfg.eos, ms.cfg.max_positions, threads, .{
+        const recording = ms.transcribeSource(a, input, pre_opts, ms.cfg.bos, ms.cfg.eos, ms.cfg.max_positions, threads, .{
             .callback = liveCallback(app.stdout, live),
             .callback_only = live,
             .redactor = if (cats.len == 0) null else &redactor,
-        });
+        }) catch |err| return audioDiagnostic(ctx, err);
         const segments = recording.segments;
         defer {
             for (segments) |seg| seg.deinit(a);
@@ -553,7 +563,7 @@ fn actionDetect(ctx: *cli.BaseCommand.ParseContext) !void {
     var model = try speech.model.hub.loadModelSpec(a, app.io, model_path, app.environ_map, app.stderr);
     defer model.deinit(a);
     const input = audioInput(app, audio_path);
-    const head = try input.prefix(a, 30 * 16000);
+    const head = input.prefix(a, 30 * 16000) catch |err| return audioDiagnostic(ctx, err);
     defer a.free(head);
 
     const probs = try speech.model.Engine.detectLanguagePcm(a, &model, head, threads);
