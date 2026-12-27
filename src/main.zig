@@ -47,11 +47,16 @@ fn parseHotwordList(a: std.mem.Allocator, values: []const []const u8) ![][]const
     return out.toOwnedSlice(a);
 }
 
-fn loadAudioFromPathOrStdin(
-    app: *const AppContext,
-    audio_path: []const u8,
-    pre_opts: speech.audio.ingest.PreprocessOptions,
-) !speech.audio.ingest.MonoAudio16k {
+const AudioInput = struct {
+    source: speech.audio.ingest.Source,
+    stdin_bytes: ?[]u8 = null,
+
+    fn deinit(self: AudioInput, a: std.mem.Allocator) void {
+        if (self.stdin_bytes) |bytes| a.free(bytes);
+    }
+};
+
+fn audioInput(app: *const AppContext, audio_path: []const u8) !AudioInput {
     if (std.mem.eql(u8, audio_path, "-")) {
         const max_stdin_bytes: usize = 256 * 1024 * 1024;
         var buf: std.ArrayList(u8) = .empty;
@@ -67,9 +72,10 @@ fn loadAudioFromPathOrStdin(
             if (buf.items.len + n > max_stdin_bytes) return error.AudioTooLarge;
             try buf.appendSlice(app.allocator, chunk[0..n]);
         }
-        return speech.audio.ingest.loadMono16kFromBytes(app.allocator, buf.items, pre_opts);
+        const bytes = try buf.toOwnedSlice(app.allocator);
+        return .{ .source = .{ .bytes = bytes }, .stdin_bytes = bytes };
     }
-    return speech.audio.ingest.loadMono16kFromFile(app.allocator, app.io, audio_path, pre_opts);
+    return .{ .source = .{ .file = .{ .io = app.io, .path = audio_path } } };
 }
 
 fn loadModelWithOptionalLora(
@@ -292,6 +298,7 @@ fn runTranscribeOrTranslate(ctx: *cli.BaseCommand.ParseContext, task: speech.dec
     opts.silero_vad = if (silero_opt) |*sv| sv else null;
     opts.draft_model = if (draft_opt) |*dm| dm else null;
     opts.segment_cb = seg_cb;
+    opts.callback_only = live_out;
     const threads = opts.n_threads;
     const pre_opts = preprocessOptions(ctx);
 
@@ -349,12 +356,7 @@ fn runTranscribeOrTranslate(ctx: *cli.BaseCommand.ParseContext, task: speech.dec
                     const idx = bc.next_idx.fetchAdd(1, .monotonic);
                     if (idx >= bc.paths.len) break;
                     const ap = bc.paths[idx];
-                    const mono = speech.audio.ingest.loadMono16kFromFile(bc.a, bc.io, ap, bc.pre_opts) catch |err| {
-                        bc.failures[idx] = .{ .stage = "decode audio", .err = err };
-                        continue;
-                    };
-                    defer mono.deinit(bc.a);
-                    const tr = speech.decode.Transcriber.transcribePcm16k(bc.a, bc.model, mono.samples, bc.opts) catch |err| {
+                    const tr = speech.decode.Transcriber.transcribe(bc.a, bc.model, .{ .file = .{ .io = bc.io, .path = ap } }, bc.pre_opts, bc.opts) catch |err| {
                         bc.failures[idx] = .{ .stage = "transcribe", .err = err };
                         continue;
                     };
@@ -404,10 +406,10 @@ fn runTranscribeOrTranslate(ctx: *cli.BaseCommand.ParseContext, task: speech.dec
 
     for (0..arg_count) |ai| {
         const audio_path = ctx.getArgument(ai) orelse continue;
-        const mono = try loadAudioFromPathOrStdin(app, audio_path, pre_opts);
-        defer mono.deinit(a);
+        const input = try audioInput(app, audio_path);
+        defer input.deinit(a);
 
-        const transcript = try speech.decode.Transcriber.transcribePcm16k(a, &model, mono.samples, opts);
+        const transcript = try speech.decode.Transcriber.transcribe(a, &model, input.source, pre_opts, opts);
         defer transcript.deinit(a);
 
         if (!live_out) {
@@ -453,7 +455,7 @@ fn runTranscribeOrTranslate(ctx: *cli.BaseCommand.ParseContext, task: speech.dec
                     transcript.timings.draft_ms,
                     transcript.timings.retry_ms,
                     transcript.timings.other_ms,
-                    transcript.segments.len,
+                    transcript.segment_count,
                 },
             );
         }
@@ -491,11 +493,12 @@ fn maybeRunMoonshineTranscribe(
 
     for (0..arg_count) |ai| {
         const audio_path = ctx.getArgument(ai) orelse continue;
-        const mono = try loadAudioFromPathOrStdin(app, audio_path, pre_opts);
-        defer mono.deinit(a);
+        const input = try audioInput(app, audio_path);
+        defer input.deinit(a);
 
         const t0 = std.Io.Clock.awake.now(app.io).nanoseconds;
-        const segments = try ms.transcribeSegments(a, mono.samples, ms.cfg.bos, ms.cfg.eos, ms.cfg.max_positions, threads);
+        const recording = try ms.transcribeSource(a, input.source, pre_opts, ms.cfg.bos, ms.cfg.eos, ms.cfg.max_positions, threads);
+        const segments = recording.segments;
         defer {
             for (segments) |seg| seg.deinit(a);
             a.free(segments);
@@ -504,7 +507,7 @@ fn maybeRunMoonshineTranscribe(
         const text = try @TypeOf(ms).joinSegments(a, segments);
         defer a.free(text);
         const proc_ms: u32 = @intCast(@min(@as(i64, std.math.maxInt(u32)), @max(0, @divTrunc(std.Io.Clock.awake.now(app.io).nanoseconds - t0, 1_000_000))));
-        const dur_ms = mono.durationMs();
+        const dur_ms = recording.duration_ms;
         const rtf: f32 = if (dur_ms > 0) @as(f32, @floatFromInt(proc_ms)) / @as(f32, @floatFromInt(dur_ms)) else 0.0;
 
         var lang_buf = [_]u8{ 'e', 'n' };
@@ -575,10 +578,12 @@ fn actionDetect(ctx: *cli.BaseCommand.ParseContext) !void {
 
     var model = try speech.model.hub.loadModelSpec(a, app.io, model_path, app.environ_map, app.stderr);
     defer model.deinit(a);
-    const mono = try loadAudioFromPathOrStdin(app, audio_path, .{});
-    defer mono.deinit(a);
+    const input = try audioInput(app, audio_path);
+    defer input.deinit(a);
+    const head = try input.source.prefix(a, 30 * 16000);
+    defer a.free(head);
 
-    const probs = try speech.model.Engine.detectLanguagePcm(a, &model, mono.samples, threads);
+    const probs = try speech.model.Engine.detectLanguagePcm(a, &model, head, threads);
     defer a.free(probs);
 
     const top_k = @min(probs.len, 5);
@@ -906,9 +911,7 @@ fn actionEval(ctx: *cli.BaseCommand.ParseContext) !void {
             const ref_txt = std.mem.trim(u8, line[tab + 1 ..], " \t");
             if (apath.len == 0 or std.mem.indexOfScalar(u8, line[tab + 1 ..], '\t') != null) return error.InvalidEvaluationRow;
 
-            const mono = try speech.audio.ingest.loadMono16kFromFile(a, app.io, apath, pre);
-            defer mono.deinit(a);
-            const tr = try speech.decode.Transcriber.transcribePcm16k(a, &model, mono.samples, options);
+            const tr = try speech.decode.Transcriber.transcribe(a, &model, .{ .file = .{ .io = app.io, .path = apath } }, pre, options);
             defer tr.deinit(a);
             var policy = scoring;
             if (policy.language == null) policy.language = tr.language;
@@ -1291,20 +1294,14 @@ fn actionBench(ctx: *cli.BaseCommand.ParseContext) !void {
     // Use provided audio file OR generate deterministic 5s 220Hz+440Hz synthetic speech-like signal
     var owned_pcm: ?[]f32 = null;
     defer if (owned_pcm) |p| a.free(p);
-    var loaded_mono: ?speech.audio.ingest.MonoAudio16k = null;
-    defer if (loaded_mono) |*m| m.deinit(a);
-
-    const pcm: []const f32 = if (ctx.getArgument(0)) |apath| blk: {
-        loaded_mono = try speech.audio.ingest.loadMono16kFromFile(a, app.io, apath, .{});
-        break :blk loaded_mono.?.samples;
-    } else blk: {
+    const source: speech.audio.ingest.Source = if (ctx.getArgument(0)) |apath| .{ .file = .{ .io = app.io, .path = apath } } else blk: {
         const buf = try a.alloc(f32, 5 * 16_000);
         for (buf, 0..) |*s, i| {
             const t = @as(f32, @floatFromInt(i)) / 16000.0;
             s.* = 0.25 * @sin(2.0 * std.math.pi * 220.0 * t) + 0.12 * @sin(2.0 * std.math.pi * 440.0 * t);
         }
         owned_pcm = buf;
-        break :blk buf;
+        break :blk .{ .mono = buf };
     };
 
     const beam_size: usize = if (ctx.getOption("beam-size")) |bs| std.fmt.parseInt(usize, bs, 10) catch return error.InvalidArgument else 1;
@@ -1320,7 +1317,7 @@ fn actionBench(ctx: *cli.BaseCommand.ParseContext) !void {
     };
 
     // Warmup run
-    const warm = try speech.decode.Transcriber.transcribePcm16k(a, &model, pcm, opts);
+    const warm = try speech.decode.Transcriber.transcribe(a, &model, source, .{ .remove_dc = owned_pcm == null }, opts);
     warm.deinit(a);
 
     var best_ms: u32 = std.math.maxInt(u32);
@@ -1328,7 +1325,7 @@ fn actionBench(ctx: *cli.BaseCommand.ParseContext) !void {
     var last_timings = speech.decode.Transcriber.StageTimings{};
     var dur_ms: u32 = 0;
     for (0..iters) |_| {
-        const tr = try speech.decode.Transcriber.transcribePcm16k(a, &model, pcm, opts);
+        const tr = try speech.decode.Transcriber.transcribe(a, &model, source, .{ .remove_dc = owned_pcm == null }, opts);
         defer tr.deinit(a);
         if (tr.processing_ms < best_ms) best_ms = tr.processing_ms;
         sum_ms += @floatFromInt(tr.processing_ms);
