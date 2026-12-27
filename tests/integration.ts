@@ -1,0 +1,88 @@
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { SpeechModel } from '../ts/index.ts'
+
+const dir = mkdtempSync(join(tmpdir(), 'zsr-integration-'))
+const asr = process.env.ASR_BIN ?? join(import.meta.dir, '../zig-out/bin', process.platform === 'win32' ? 'asr.exe' : 'asr')
+const model = join(dir, 'fixture.bin')
+const pcm = Buffer.alloc(16000)
+for (let i = 0; i < pcm.length / 2; i++) pcm.writeInt16LE(Math.round(8000 * Math.sin(i * 0.1)), i * 2)
+const wav = Buffer.concat([Buffer.from('524946460000000057415645666d74201000000001000100803e0000007d0000020010006461746100000000', 'hex'), pcm])
+wav.writeUInt32LE(wav.length - 8, 4)
+wav.writeUInt32LE(pcm.length, 40)
+
+function cli(args: string[], stdin: Buffer = Buffer.alloc(0)) {
+  const result = Bun.spawnSync([asr, ...args], { stdin, timeout: 15000 })
+  return { code: result.exitCode, out: result.stdout.toString(), err: result.stderr.toString() }
+}
+
+async function serve() {
+  const server = Bun.spawn([asr, 'serve', '--model', model, '--port', '0', '--threads', '1'], { stderr: 'pipe' })
+  const timeout = setTimeout(() => server.kill(), 30000)
+  try {
+    let log = ''
+    for await (const chunk of server.stderr) {
+      log += new TextDecoder().decode(chunk)
+      if (log.includes('GET  /health')) break
+    }
+    const url = log.match(/http:\/\/127\.0\.0\.1:\d+/)?.[0]
+    assert.ok(url, log)
+    const post = (body: BodyInit, query = '', headers?: HeadersInit) =>
+      fetch(url + '/v1/audio/transcriptions' + query, { method: 'POST', body, headers, signal: AbortSignal.timeout(10000) })
+    const headers = { 'Content-Type': 'audio/pcm' }
+    const raw = await post(pcm, '?rate=16000', headers)
+    assert.equal(raw.status, 200, await raw.clone().text())
+    assert.equal(typeof (await raw.json()).text, 'string')
+    for (const query of ['?rate=bad', '?channels=0', '?redact=emali', '?diarize=maybe']) {
+      const res = await post(pcm, query, headers)
+      assert.equal(res.status, 400)
+      assert.ok((await res.json()).error)
+    }
+    const form = new FormData()
+    form.set('file', new Blob([wav], { type: 'audio/wav' }), 'test.wav')
+    form.set('temperature', 'NaN')
+    assert.equal((await post(form)).status, 400)
+    form.delete('temperature')
+    form.set('no_vad', 'true')
+    form.set('diarize', 'true')
+    form.set('stream', 'true')
+    const stream = await post(form)
+    assert.match(stream.headers.get('content-type') ?? '', /event-stream/)
+    const events = (await stream.text()).split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)))
+    const done = events.at(-1)
+    assert.equal(done.type, 'transcript.text.done')
+    assert.equal(events.filter(e => e.type === done.type).length, 1)
+    assert.equal(events.slice(0, -1).map(e => e.delta).join(''), done.text)
+    assert.ok(done.segments.every((s: any) => s.speaker !== undefined))
+    assert.ok((await fetch(url + '/health')).ok)
+  } finally {
+    clearTimeout(timeout)
+    server.kill()
+    await server.exited
+  }
+}
+
+try {
+  using fixture = SpeechModel.synthetic()
+  fixture.save(model, 'f32')
+  const args = ['stream', '-m', model, '--json']
+  for (const input of [Buffer.alloc(0), Buffer.alloc(8000), pcm]) {
+    const result = cli(args, input)
+    assert.equal(result.code, 0, result.err)
+    const events = result.out.trim().split('\n').map(line => JSON.parse(line))
+    assert.equal(events.filter(e => e.final).length, 1)
+    assert.equal(events.at(-1).cursor_ms, input.length / 32)
+  }
+  assert.notEqual(cli(args, Buffer.alloc(3)).code, 0)
+  for (const jobs of ['1', '2']) {
+    const res = cli(['transcribe', '-m', model, '--jobs', jobs, '--output-dir', dir, 'a/take.wav', 'b/take.mp3'])
+    assert.notEqual(res.code, 0)
+    assert.match(res.err + res.out, /stem|ConflictingOutputs/)
+  }
+  await serve()
+  console.log('CLI, PCM uploads, multipart validation and SSE passed')
+} finally {
+  rmSync(dir, { recursive: true, force: true })
+}

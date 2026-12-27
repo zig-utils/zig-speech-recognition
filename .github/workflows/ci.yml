@@ -43,11 +43,12 @@ jobs:
           version: ${{ env.ZIG_VERSION }}
       - uses: oven-sh/setup-bun@v2
       - run: zig build
+      - run: zig build lib -Doptimize=fast
+      - run: bun test ts
+      - run: bun tests/integration.ts
       - run: zig build test --summary all
       - run: zig build test -Doptimize=safe
       - run: zig build fuzz -Dfuzz-iterations=20000
-      - run: zig build lib -Doptimize=fast
-      - run: bun test ts
       - name: Compare Apple kernels with scalar matrix products
         if: runner.os == 'macOS'
         run: zig build test -Daccelerate=true -Dmetal=true -Dtest-filter="Apple backend parity" --summary all
