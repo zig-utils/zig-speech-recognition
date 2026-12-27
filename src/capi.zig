@@ -95,10 +95,12 @@ pub const StreamUpdateC = extern struct {
 };
 
 pub const ModelHandle = struct {
+    refs: std.atomic.Value(usize) = .init(1),
     model: speech.WhisperModel,
 };
 
 pub const StreamHandle = struct {
+    owner: *ModelHandle,
     session: speech.StreamSession,
 };
 
@@ -345,6 +347,7 @@ export fn zsr_model_save_v1(
 export fn zsr_model_free_v1(model: ?*ModelHandle) void {
     const h = model orelse return;
     const a = capiAllocator();
+    if (h.refs.fetchSub(1, .acq_rel) != 1) return;
     h.model.deinit(a);
     a.destroy(h);
 }
@@ -789,7 +792,9 @@ export fn zsr_stream_new_ex_v1(
             return .out_of_memory;
         } else null;
     } else null;
+    _ = @constCast(h).refs.fetchAdd(1, .monotonic);
     sh.* = .{
+        .owner = @constCast(h),
         .session = speech.StreamSession.init(a, &h.model, .{
             .step_ms = if (step_ms == 0) 1000 else step_ms,
             .agreement_n = if (agreement_n < 2) 2 else @min(@as(usize, agreement_n), 8),
@@ -897,6 +902,7 @@ export fn zsr_stream_free_v1(stream: ?*StreamHandle) void {
     const a = capiAllocator();
     if (sh.session.opts.decode.language) |lang| a.free(lang);
     sh.session.deinit();
+    zsr_model_free_v1(sh.owner);
     a.destroy(sh);
 }
 

@@ -41,3 +41,13 @@ describe('zig-speech-recognition Bun FFI', () => {
     expect(typeof u2.confirmedText).toBe('string')
   })
 })
+
+test('stream retains its model beyond the owner disposal scope', () => {
+  function makeStream() {
+    using model = SpeechModel.synthetic()
+    return model.createStream({ stepMs: 200, threads: 1 })
+  }
+  using stream = makeStream()
+  expect(stream.pushPcm(new Float32Array(3200).fill(0.1)).audioCursorMs).toBe(200)
+  expect(stream.flush().audioCursorMs).toBe(200)
+})
