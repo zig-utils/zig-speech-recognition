@@ -6,8 +6,8 @@
 
     .dependencies = .{
         .audio = .{
-            .url = "https://registry.pantry.dev/zig/packages/zig-audio/0.1.1/tarball",
-            .hash = "zig_audio-0.1.1-0YRSCIpxGgBPOJiX3nPLHPGfrREWbiyrKMi68YhevWYv",
+            .url = "https://github.com/zig-utils/zig-audio/archive/c4dc73516d4d71ce7024d9ceaebc5887f064fa5b.tar.gz",
+            .hash = "zig_audio-0.1.1-0YRSCLEOGwAU9qNVbTx2srD9YzgPvCe7pT7Ui3exuLEI",
         },
         .mime = .{
             .url = "https://registry.pantry.dev/zig/packages/zig-mime/0.1.3/tarball",
