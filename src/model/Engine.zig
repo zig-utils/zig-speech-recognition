@@ -507,6 +507,28 @@ pub fn decodeTokensRangeWithWorkspace(
 
 /// Detect spoken language probabilities from an encoded audio chunk via `<|startoftranscript|>` softmax.
 /// Computes ONLY the 99/100 language token rows of `d_te` (500x fewer MACs than full 51,865-row vocab!).
+fn englishOnly(a: std.mem.Allocator, sot: u32) ![]LanguageProb {
+    return a.dupe(LanguageProb, &.{.{ .code = "en", .token_id = sot, .prob = 1 }});
+}
+
+/// Shared by the CLI, HTTP and C interfaces after decoding audio to 16 kHz.
+pub fn detectLanguagePcm(a: std.mem.Allocator, model: *const WhisperModel, pcm: []const f32, threads: usize) ![]LanguageProb {
+    if (pcm.len == 0) return error.AudioTooShort;
+    const sp = model.tokenizer.special;
+    if (!sp.is_multilingual or sp.n_langs == 0) return englishOnly(a, sp.sot);
+    const h = model.hparams;
+    const n = @min(pcm.len, 30 * 16000);
+    const ctx = if (n < 26 * 16000) @min(@as(usize, h.n_audio_ctx), @max(150, n / 320 + 100)) else h.n_audio_ctx;
+    const mel = try model.logMel(a, pcm[0..n], ctx * 2, threads);
+    defer mel.deinit(a);
+    const enc = try encodeMel(a, model, mel.data, mel.n_frames, ctx, threads);
+    defer enc.deinit(a);
+    var kv = try CrossKVCache.init(a, h.n_text_layer, enc.enc_len, h.n_text_state);
+    defer kv.deinit(a);
+    precomputeCrossKV(model, &enc, &kv, threads);
+    return detectLanguage(a, model, &kv, threads);
+}
+
 /// Returns sorted descending `LanguageProb` list (caller frees slice).
 pub fn detectLanguage(
     allocator: std.mem.Allocator,
@@ -516,9 +538,7 @@ pub fn detectLanguage(
 ) ![]LanguageProb {
     const sp = model.tokenizer.special;
     if (!sp.is_multilingual or sp.n_langs == 0) {
-        const res = try allocator.alloc(LanguageProb, 1);
-        res[0] = .{ .code = "en", .token_id = sp.sot, .prob = 1.0 };
-        return res;
+        return englishOnly(allocator, sp.sot);
     }
 
     const d_model: usize = model.hparams.n_text_state;
@@ -649,4 +669,14 @@ test "workspace growth is transactional on every allocation failure" {
         }
     };
     try std.testing.checkAllAllocationFailures(std.testing.allocator, Case.run, .{});
+}
+
+test "English detection validates audio then allocates only the answer" {
+    var model: WhisperModel = undefined;
+    model.tokenizer.special = tok_mod.SpecialTokens.fromVocabSize(51864);
+    var buf: [@sizeOf(LanguageProb)]u8 align(@alignOf(LanguageProb)) = undefined;
+    var fixed = std.heap.FixedBufferAllocator.init(&buf);
+    try std.testing.expectError(error.AudioTooShort, detectLanguagePcm(fixed.allocator(), &model, &.{}, 1));
+    const probs = try detectLanguagePcm(fixed.allocator(), &model, &.{0.1}, 1);
+    try std.testing.expectEqualStrings("en", probs[0].code);
 }

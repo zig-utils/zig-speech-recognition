@@ -768,21 +768,7 @@ export fn zsr_detect_language_bytes_v1(
     const mono = speech.audio.ingest.loadMono16kFromBytes(a, d[0..data_len], .{}) catch |err| return mapError(err);
     defer mono.deinit(a);
 
-    const hp = h.model.hparams;
-    const det_samples = @min(mono.samples.len, 30 * 16_000);
-    const enc_ctx: usize = if (det_samples < 26 * 16_000)
-        @min(@as(usize, hp.n_audio_ctx), @max(@as(usize, 150), (det_samples / 320) + 100))
-    else
-        hp.n_audio_ctx;
-    const mel = speech.audio.mel.computeLogMelEx(a, mono.samples[0..det_samples], hp.n_mels, h.model.mel_filters, enc_ctx * 2, 4) catch |err| return mapError(err);
-    defer mel.deinit(a);
-    const enc = speech.model.Engine.encodeMel(a, &h.model, mel.data, mel.n_frames, enc_ctx, 4) catch |err| return mapError(err);
-    defer enc.deinit(a);
-    var cross_kv = speech.tensor.kv_cache.CrossKVCache.init(a, hp.n_text_layer, enc.enc_len, hp.n_text_state) catch |err| return mapError(err);
-    defer cross_kv.deinit(a);
-    speech.model.Engine.precomputeCrossKV(&h.model, &enc, &cross_kv, 4);
-
-    const probs = speech.model.Engine.detectLanguage(a, &h.model, &cross_kv, 4) catch |err| return mapError(err);
+    const probs = speech.model.Engine.detectLanguagePcm(a, &h.model, mono.samples, 4) catch |err| return mapError(err);
     defer a.free(probs);
     const best_code = if (probs.len > 0) probs[0].code else "en";
     const best_prob: f32 = if (probs.len > 0) probs[0].prob else 1.0;

@@ -613,31 +613,7 @@ fn executeDetect(state: *AppState, content_type: []const u8, body: []const u8, r
     };
     defer mono.deinit(a);
 
-    const h = state.model.hparams;
-    // Dynamic audio_ctx: encode only active audio duration + margin (5-9x faster on short clips!)
-    const det_samples = @min(mono.samples.len, 30 * 16_000);
-    const enc_ctx: usize = if (det_samples < 26 * 16_000)
-        @min(@as(usize, h.n_audio_ctx), @max(@as(usize, 150), (det_samples / 320) + 100))
-    else
-        h.n_audio_ctx;
-    const mel = speech.audio.mel.computeLogMelEx(a, mono.samples[0..det_samples], h.n_mels, state.model.mel_filters, enc_ctx * 2, state.opts.inference_threads) catch {
-        writeJsonError(res, 500, "Log-Mel computation failed");
-        return;
-    };
-    defer mel.deinit(a);
-    const enc = speech.model.Engine.encodeMel(a, state.model, mel.data, mel.n_frames, enc_ctx, state.opts.inference_threads) catch {
-        writeJsonError(res, 500, "Encoder failed");
-        return;
-    };
-    defer enc.deinit(a);
-    var cross_kv = speech.tensor.kv_cache.CrossKVCache.init(a, h.n_text_layer, enc.enc_len, h.n_text_state) catch {
-        writeJsonError(res, 500, "Out of memory");
-        return;
-    };
-    defer cross_kv.deinit(a);
-    speech.model.Engine.precomputeCrossKV(state.model, &enc, &cross_kv, state.opts.inference_threads);
-
-    const probs = speech.model.Engine.detectLanguage(a, state.model, &cross_kv, state.opts.inference_threads) catch {
+    const probs = speech.model.Engine.detectLanguagePcm(a, state.model, mono.samples, state.opts.inference_threads) catch {
         writeJsonError(res, 500, "Language detection failed");
         return;
     };

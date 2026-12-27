@@ -566,21 +566,7 @@ fn actionDetect(ctx: *cli.BaseCommand.ParseContext) !void {
     const mono = try loadAudioFromPathOrStdin(app, audio_path, .{});
     defer mono.deinit(a);
 
-    const h = model.hparams;
-    const det_samples = @min(mono.samples.len, 30 * 16_000);
-    const enc_ctx: usize = if (det_samples < 26 * 16_000)
-        @min(@as(usize, h.n_audio_ctx), @max(@as(usize, 150), (det_samples / 320) + 100))
-    else
-        h.n_audio_ctx;
-    const mel = try speech.audio.mel.computeLogMelEx(a, mono.samples[0..det_samples], h.n_mels, model.mel_filters, enc_ctx * 2, threads);
-    defer mel.deinit(a);
-    const enc = try speech.model.Engine.encodeMel(a, &model, mel.data, mel.n_frames, enc_ctx, threads);
-    defer enc.deinit(a);
-    var cross_kv = try speech.tensor.kv_cache.CrossKVCache.init(a, h.n_text_layer, enc.enc_len, h.n_text_state);
-    defer cross_kv.deinit(a);
-    speech.model.Engine.precomputeCrossKV(&model, &enc, &cross_kv, threads);
-
-    const probs = try speech.model.Engine.detectLanguage(a, &model, &cross_kv, threads);
+    const probs = try speech.model.Engine.detectLanguagePcm(a, &model, mono.samples, threads);
     defer a.free(probs);
 
     const top_k = @min(probs.len, 5);
