@@ -213,6 +213,7 @@ fn loadVecF32(allocator: std.mem.Allocator, qtype: quant.QuantType, count: usize
 }
 
 fn loadMatrix(allocator: std.mem.Allocator, qtype: quant.QuantType, rows: usize, cols: usize, payload: []const u8, borrow: bool) !WeightMatrix {
+    if (cols % qtype.blockElements() != 0) return error.InvalidModel;
     const req_align: usize = switch (qtype) {
         .f32 => @alignOf(f32),
         .f16, .bf16 => @alignOf(f16),
@@ -506,9 +507,22 @@ fn writeTensorMatrix(a: std.mem.Allocator, out: *std.Io.Writer, name: []const u8
     try writeMatrix(a, out, w, use_q);
 }
 
+/// A standalone export must include the effective LoRA delta. Fold it into
+/// one dequantized row at a time, before any requested output quantization.
+fn effectiveRow(w: *const WeightMatrix, row: usize, dst: []f32) void {
+    quant.dequantizeRow(w.qtype, w.rowSlice(row), dst);
+    if (w.lora) |l| {
+        for (0..l.rank) |r| {
+            const scale = l.scale * l.b[row * l.rank + r];
+            for (dst, l.a[r * w.cols ..][0..w.cols]) |*v, delta| v.* = @mulAdd(f32, scale, delta, v.*);
+        }
+    }
+}
+
 /// Quantize bounded row tiles. Both containers use identical row encoding.
 pub fn writeMatrix(a: std.mem.Allocator, out: *std.Io.Writer, w: *const WeightMatrix, use_q: quant.QuantType) !void {
-    if (use_q == w.qtype) {
+    if (w.cols % w.qtype.blockElements() != 0 or w.cols % use_q.blockElements() != 0) return error.InvalidModel;
+    if (use_q == w.qtype and w.lora == null) {
         try out.writeAll(w.bytes);
         return;
     }
@@ -542,7 +556,7 @@ pub fn writeMatrix(a: std.mem.Allocator, out: *std.Io.Writer, w: *const WeightMa
                     var row_buf: [8192]f32 = undefined;
                     const row_f32 = row_buf[0..c.w.cols];
                     const row_dst = c.dst_all[r * c.rb .. (r + 1) * c.rb];
-                    quant.dequantizeRow(c.w.qtype, c.w.rowSlice(c.first + r), row_f32);
+                    effectiveRow(c.w, c.first + r, row_f32);
                     switch (c.use_q) {
                         .f32 => @memcpy(row_dst, std.mem.sliceAsBytes(row_f32)),
                         .f16 => quant.quantizeRowF16(row_f32, row_dst),
@@ -565,7 +579,7 @@ pub fn writeMatrix(a: std.mem.Allocator, out: *std.Io.Writer, w: *const WeightMa
     defer a.free(row_f32);
     for (0..w.rows) |r| {
         const row_dst = dst_all[0..rb];
-        quant.dequantizeRow(w.qtype, w.rowSlice(r), row_f32);
+        effectiveRow(w, r, row_f32);
         switch (use_q) {
             .f32 => @memcpy(row_dst, std.mem.sliceAsBytes(row_f32)),
             .f16 => quant.quantizeRowF16(row_f32, row_dst),
@@ -696,6 +710,23 @@ test "GGML saveToBytes + loadFromBytes round-trip with Q8_0 quantization" {
         .n_mels = 80,
     });
     defer synth.deinit(a);
+
+    const original = synth.weightStats();
+    try std.testing.expectEqual(original.base_params * 4, original.base_bytes);
+    const w = &synth.d_layers[0].attn_q_w;
+    w.lora = try tensor_mod.LoraAdapter.init(a, 32, 32, 1, 1);
+    @memset(w.lora.?.a, 0.5);
+    @memset(w.lora.?.b, 0.25);
+    try std.testing.expectEqual(64, synth.weightStats().adapter_params);
+    const merged = try saveToBytes(a, &synth, .f32);
+    defer a.free(merged);
+    var loaded = try loadFromBytes(a, merged);
+    defer loaded.deinit(a);
+    var base: [32]f32 = undefined;
+    var result: [32]f32 = undefined;
+    quant.dequantizeRow(.f32, w.rowSlice(0), &base);
+    quant.dequantizeRow(.f32, loaded.d_layers[0].attn_q_w.rowSlice(0), &result);
+    for (base, result) |x, y| try std.testing.expectApproxEqAbs(x + 0.125, y, 1e-6);
 
     const blob = try saveToBytes(a, &synth, .q8_0);
     defer a.free(blob);

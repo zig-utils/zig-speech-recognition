@@ -211,7 +211,7 @@ pub const WhisperModel = struct {
     }
 
     fn checkMatrix(w: WeightMatrix, rows: usize, cols: usize) !void {
-        if (w.rows != rows or w.cols != cols or w.bytes.len != rows * w.rowBytes()) return error.InvalidModel;
+        if (cols % w.qtype.blockElements() != 0 or w.rows != rows or w.cols != cols or w.bytes.len != rows * w.rowBytes()) return error.InvalidModel;
     }
 
     fn checkLayer(layer: anytype, d: usize, ff: usize, enc: usize) !void {
@@ -270,7 +270,7 @@ pub const WhisperModel = struct {
     pub fn alignmentHeadMask(self: *const WhisperModel, layer_idx: usize) u64 {
         var mask: u64 = 0;
         for (self.alignment_heads) |ah| {
-            if (ah.layer == layer_idx and ah.head < 64) {
+            if (ah.layer == layer_idx and ah.head < 64 and ah.head < self.hparams.n_text_head) {
                 mask |= @as(u64, 1) << @intCast(ah.head);
             }
         }
@@ -291,48 +291,47 @@ pub const WhisperModel = struct {
         return "custom";
     }
 
+    pub const WeightStats = struct {
+        base_params: u64 = 0,
+        base_bytes: usize = 0,
+        adapter_params: u64 = 0,
+        adapter_bytes: usize = 0,
+
+        fn add(self: *WeightStats, block: anytype) void {
+            inline for (@typeInfo(@TypeOf(block.*)).@"struct".field_names) |name| {
+                const value = @field(block, name);
+                if (@TypeOf(value) == WeightMatrix) {
+                    self.base_params += @as(u64, value.rows) * value.cols;
+                    self.base_bytes += value.bytes.len;
+                    if (value.lora) |adapter| {
+                        const n = adapter.a.len + adapter.b.len;
+                        self.adapter_params += n;
+                        self.adapter_bytes += n * @sizeOf(f32);
+                    }
+                } else if (@TypeOf(value) == []f32 and comptime !std.mem.eql(u8, name, "mel_filters")) {
+                    self.base_params += value.len;
+                    self.base_bytes += value.len * @sizeOf(f32);
+                }
+            }
+        }
+    };
+
+    pub fn weightStats(self: *const WhisperModel) WeightStats {
+        var stats: WeightStats = .{};
+        stats.add(self);
+        for (self.e_layers) |*l| stats.add(l);
+        for (self.d_layers) |*l| stats.add(l);
+        return stats;
+    }
+
     pub fn weightBytes(self: *const WhisperModel) usize {
-        var total: usize = self.e_conv1_w.bytes.len + self.e_conv2_w.bytes.len + self.d_te.bytes.len +
-            (self.e_conv1_b.len + self.e_conv2_b.len + self.e_pe.len + self.e_ln_post_w.len + self.e_ln_post_b.len +
-                self.d_pe.len + self.d_ln_w.len + self.d_ln_b.len) * 4;
-        for (self.e_layers) |*l| {
-            total += l.attn_q_w.bytes.len + l.attn_k_w.bytes.len + l.attn_v_w.bytes.len + l.attn_out_w.bytes.len +
-                l.mlp_0_w.bytes.len + l.mlp_2_w.bytes.len;
-        }
-        for (self.d_layers) |*l| {
-            total += l.attn_q_w.bytes.len + l.attn_k_w.bytes.len + l.attn_v_w.bytes.len + l.attn_out_w.bytes.len +
-                l.cross_q_w.bytes.len + l.cross_k_w.bytes.len + l.cross_v_w.bytes.len + l.cross_out_w.bytes.len +
-                l.mlp_0_w.bytes.len + l.mlp_2_w.bytes.len;
-        }
-        return total;
+        const stats = self.weightStats();
+        return stats.base_bytes + stats.adapter_bytes;
     }
 
     pub fn paramCount(self: *const WhisperModel) u64 {
-        var total: u64 = @as(u64, self.e_conv1_w.rows) * self.e_conv1_w.cols +
-            @as(u64, self.e_conv2_w.rows) * self.e_conv2_w.cols +
-            @as(u64, self.d_te.rows) * self.d_te.cols +
-            self.e_pe.len + self.d_pe.len;
-        for (self.e_layers) |*l| {
-            total += @as(u64, l.attn_q_w.rows) * l.attn_q_w.cols +
-                @as(u64, l.attn_k_w.rows) * l.attn_k_w.cols +
-                @as(u64, l.attn_v_w.rows) * l.attn_v_w.cols +
-                @as(u64, l.attn_out_w.rows) * l.attn_out_w.cols +
-                @as(u64, l.mlp_0_w.rows) * l.mlp_0_w.cols +
-                @as(u64, l.mlp_2_w.rows) * l.mlp_2_w.cols;
-        }
-        for (self.d_layers) |*l| {
-            total += @as(u64, l.attn_q_w.rows) * l.attn_q_w.cols +
-                @as(u64, l.attn_k_w.rows) * l.attn_k_w.cols +
-                @as(u64, l.attn_v_w.rows) * l.attn_v_w.cols +
-                @as(u64, l.attn_out_w.rows) * l.attn_out_w.cols +
-                @as(u64, l.cross_q_w.rows) * l.cross_q_w.cols +
-                @as(u64, l.cross_k_w.rows) * l.cross_k_w.cols +
-                @as(u64, l.cross_v_w.rows) * l.cross_v_w.cols +
-                @as(u64, l.cross_out_w.rows) * l.cross_out_w.cols +
-                @as(u64, l.mlp_0_w.rows) * l.mlp_0_w.cols +
-                @as(u64, l.mlp_2_w.rows) * l.mlp_2_w.cols;
-        }
-        return total;
+        const stats = self.weightStats();
+        return stats.base_params + stats.adapter_params;
     }
 };
 
@@ -529,4 +528,16 @@ pub fn initSynthetic(allocator: std.mem.Allocator, h: HParams) !WhisperModel {
     }
 
     return m;
+}
+
+test "reject padded K blocks and mask heads outside the configured width" {
+    const a = std.testing.allocator;
+    var w = try WeightMatrix.initEmpty(a, 1, 384, .q4_k);
+    defer w.deinit(a);
+    try std.testing.expectError(error.InvalidModel, WhisperModel.checkMatrix(w, 1, 384));
+    var m: WhisperModel = undefined;
+    m.hparams = .{ .n_text_head = 2 };
+    var heads = [_]AlignmentHead{ .{ .layer = 0, .head = 1 }, .{ .layer = 0, .head = 2 } };
+    m.alignment_heads = &heads;
+    try std.testing.expectEqual(@as(u64, 2), m.alignmentHeadMask(0));
 }

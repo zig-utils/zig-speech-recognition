@@ -1113,15 +1113,18 @@ fn actionModelsInfo(ctx: *cli.BaseCommand.ParseContext) !void {
     var model = try speech.model.hub.loadFromFile(a, app.io, path);
     defer model.deinit(a);
     const h = model.hparams;
-    const params = model.paramCount();
-    const wbytes = model.weightBytes();
+    const stats = model.weightStats();
+    const params = stats.base_params + stats.adapter_params;
+    const wbytes = stats.base_bytes + stats.adapter_bytes;
     if (ctx.wantsJson()) {
         try app.stdout.print(
-            "{{\"preset\":\"{s}\",\"params\":{d},\"weight_bytes\":{d},\"n_vocab\":{d},\"n_mels\":{d},\"n_audio_ctx\":{d},\"n_audio_state\":{d},\"n_audio_head\":{d},\"n_audio_layer\":{d},\"n_text_ctx\":{d},\"n_text_state\":{d},\"n_text_head\":{d},\"n_text_layer\":{d},\"alignment_heads\":{d}}}\n",
+            "{{\"preset\":\"{s}\",\"params\":{d},\"weight_bytes\":{d},\"adapter_params\":{d},\"adapter_bytes\":{d},\"n_vocab\":{d},\"n_mels\":{d},\"n_audio_ctx\":{d},\"n_audio_state\":{d},\"n_audio_head\":{d},\"n_audio_layer\":{d},\"n_text_ctx\":{d},\"n_text_state\":{d},\"n_text_head\":{d},\"n_text_layer\":{d},\"alignment_heads\":{d}}}\n",
             .{
                 model.modelPresetName(),
                 params,
                 wbytes,
+                stats.adapter_params,
+                stats.adapter_bytes,
                 h.n_vocab,
                 h.n_mels,
                 h.n_audio_ctx,
