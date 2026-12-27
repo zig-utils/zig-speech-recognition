@@ -121,6 +121,12 @@ pub const StreamSession = struct {
         const a = self.allocator;
         var committed: std.ArrayList(u8) = .empty;
         defer committed.deinit(a);
+        try self.consume(samples, &committed);
+        return self.update(&committed, false);
+    }
+
+    fn consume(self: *StreamSession, samples: []const f32, committed: *std.ArrayList(u8)) !void {
+        const a = self.allocator;
         const window = @min(@as(usize, self.model.hparams.n_audio_ctx) * 320, @max(800, @as(usize, self.opts.max_window_ms) * 16));
         const step = @min(window, @max(3200, @as(usize, self.opts.step_ms) * 16));
         var remaining = samples;
@@ -141,13 +147,12 @@ pub const StreamSession = struct {
                 continue;
             }
             const endpoint = quiet and self.opts.silence_commit_ms != 0 and self.trailing_silence_samples >= @as(usize, self.opts.silence_commit_ms) * 16;
-            if (!endpoint or self.prev_hypothesis.len == 0) try self.observe(try self.decodeCurrentBuffer(), &committed);
+            if (!endpoint or self.prev_hypothesis.len == 0) try self.observe(try self.decodeCurrentBuffer(), committed);
             if (endpoint or rotate) {
-                try self.commitTail(&committed);
+                try self.commitTail(committed);
                 self.keepContext(if (endpoint) 0 else @min(16000, window / 2));
             }
         }
-        return self.update(&committed, false);
     }
 
     fn keepContext(self: *StreamSession, count: usize) void {
@@ -239,8 +244,13 @@ pub const StreamSession = struct {
     }
 
     pub fn flush(self: *StreamSession) !StreamUpdate {
+        return self.flushWithPcm(&.{});
+    }
+
+    pub fn flushWithPcm(self: *StreamSession, tail: []const f32) !StreamUpdate {
         var committed: std.ArrayList(u8) = .empty;
         defer committed.deinit(self.allocator);
+        try self.consume(tail, &committed);
         const active = self.pcm_buf.items[self.context_samples..];
         if (self.samples_since_decode != 0 and active.len >= 800 and bufferRms(active) >= self.opts.silence_rms_threshold)
             try self.observe(try self.decodeCurrentBuffer(), &committed);

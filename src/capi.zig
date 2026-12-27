@@ -102,6 +102,7 @@ pub const ModelHandle = struct {
 pub const StreamHandle = struct {
     owner: *ModelHandle,
     session: speech.StreamSession,
+    pcm: speech.audio.ingest.PcmStream = .{},
 };
 
 const OwnedResult = struct {
@@ -843,6 +844,7 @@ export fn zsr_stream_push_pcm_f32_v1(
     const s = samples_16k orelse return .invalid_argument;
     const out = out_update orelse return .invalid_argument;
     const a = capiAllocator();
+    if (sh.pcm.rate != 0) return mapError(error.StreamFormatChanged);
     const upd = sh.session.pushPcm(s[0..sample_count]) catch |err| return mapError(err);
     defer upd.deinit(a);
     const owned = wrapStreamUpdate(a, upd) catch |err| return mapError(err);
@@ -866,10 +868,9 @@ export fn zsr_stream_push_pcm_s16le_v1(
 
     const a = capiAllocator();
     const raw_bytes = std.mem.sliceAsBytes(s[0..sample_count]);
-    const mono = speech.audio.ingest.fromRawS16Le(a, raw_bytes, sample_rate, channels, .{}) catch |err| return mapError(err);
-    defer mono.deinit(a);
-
-    const upd = sh.session.pushPcm(mono.samples) catch |err| return mapError(err);
+    const mono = sh.pcm.push(a, raw_bytes, sample_rate, channels) catch |err| return mapError(err);
+    defer a.free(mono);
+    const upd = sh.session.pushPcm(mono) catch |err| return mapError(err);
     defer upd.deinit(a);
     const owned = wrapStreamUpdate(a, upd) catch |err| return mapError(err);
     out.* = &owned.c_upd;
@@ -881,7 +882,9 @@ export fn zsr_stream_flush_v1(stream: ?*StreamHandle, out_update: ?*?*StreamUpda
     const sh = stream orelse return .invalid_argument;
     const out = out_update orelse return .invalid_argument;
     const a = capiAllocator();
-    const upd = sh.session.flush() catch |err| return mapError(err);
+    const tail = sh.pcm.finish(a) catch |err| return mapError(err);
+    defer a.free(tail);
+    const upd = sh.session.flushWithPcm(tail) catch |err| return mapError(err);
     defer upd.deinit(a);
     const owned = wrapStreamUpdate(a, upd) catch |err| return mapError(err);
     out.* = &owned.c_upd;
@@ -901,6 +904,7 @@ export fn zsr_stream_free_v1(stream: ?*StreamHandle) void {
     const sh = stream orelse return;
     const a = capiAllocator();
     if (sh.session.opts.decode.language) |lang| a.free(lang);
+    sh.pcm.deinit(a);
     sh.session.deinit();
     zsr_model_free_v1(sh.owner);
     a.destroy(sh);

@@ -55,7 +55,10 @@ fn loadAudioFromPathOrStdin(
         var chunk: [32 * 1024]u8 = undefined;
         const stdin_f = std.Io.File.stdin();
         while (true) {
-            const n = stdin_f.readStreaming(app.io, &.{chunk[0..]}) catch break;
+            const n = stdin_f.readStreaming(app.io, &.{chunk[0..]}) catch |err| switch (err) {
+                error.EndOfStream => break,
+                else => return err,
+            };
             if (n == 0) break;
             if (buf.items.len + n > max_stdin_bytes) return error.AudioTooLarge;
             try buf.appendSlice(app.allocator, chunk[0..n]);
@@ -560,7 +563,7 @@ fn actionStream(ctx: *cli.BaseCommand.ParseContext) !void {
         ctx.setDiagnostic("missing required --model / -m <path>");
         return error.MissingOption;
     };
-    const sample_rate: u32 = if (ctx.getOption("rate")) |rs| std.fmt.parseInt(u32, rs, 10) catch 16_000 else 16_000;
+    const sample_rate: u32 = if (ctx.getOption("rate")) |rs| try std.fmt.parseInt(u32, rs, 10) else 16_000;
     const step_ms: u32 = if (ctx.getOption("step-ms")) |ss| std.fmt.parseInt(u32, ss, 10) catch 1000 else 1000;
     const agreement_n: usize = if (ctx.getOption("agreement-n")) |an| std.fmt.parseInt(usize, an, 10) catch 2 else 2;
     const silence_commit_ms: u32 = if (ctx.getOption("silence-commit-ms")) |sc| std.fmt.parseInt(u32, sc, 10) catch 1200 else 1200;
@@ -592,54 +595,49 @@ fn actionStream(ctx: *cli.BaseCommand.ParseContext) !void {
         std.Io.File.stdin();
     defer if (ctx.getArgument(0) != null) stdin_file.close(app.io);
 
-    var rbuf: [16384]u8 = undefined;
-    var reader = stdin_file.reader(app.io, &rbuf);
-    var chunk_buf: [8192]u8 = undefined; // ~256ms of 16kHz s16le PCM per read
-
+    var pcm: speech.audio.ingest.PcmStream = .{};
+    defer pcm.deinit(a);
+    var previous: std.ArrayList(u8) = .empty;
+    defer previous.deinit(a);
+    var chunk: [8192]u8 = undefined;
     while (true) {
-        const n = reader.interface.readSliceShort(&chunk_buf) catch break;
-        if (n < 2) break;
-        const even = n & ~@as(usize, 1);
-        const mono = try speech.audio.ingest.fromRawS16Le(a, chunk_buf[0..even], sample_rate, 1, .{ .remove_dc = false });
-        defer mono.deinit(a);
-
-        const upd = try session.pushPcm(mono.samples);
+        const n = stdin_file.readStreaming(app.io, &.{chunk[0..]}) catch |err| switch (err) {
+            error.EndOfStream => break,
+            else => return err,
+        };
+        if (n == 0) break;
+        const mono = try pcm.push(a, chunk[0..n], sample_rate, 1);
+        defer a.free(mono);
+        const upd = try session.pushPcm(mono);
         defer upd.deinit(a);
-
-        if (upd.confirmed_text.len > 0) {
-            if (ctx.wantsJson()) {
-                var jb: std.ArrayList(u8) = .empty;
-                defer jb.deinit(a);
-                try jb.appendSlice(a, "{\"confirmed\":");
-                try speech.formats.appendJsonStr(a, &jb, upd.confirmed_text);
-                try jb.appendSlice(a, ",\"tentative\":");
-                try speech.formats.appendJsonStr(a, &jb, upd.tentative_text);
-                try jb.print(a, ",\"cursor_ms\":{d}}}\n", .{upd.audio_cursor_ms});
-                try app.stdout.writeAll(jb.items);
-            } else {
-                try app.stdout.print("{s} ", .{upd.confirmed_text});
-            }
-            try app.stdout.flush();
-        }
+        if (upd.confirmed_text.len == 0 and (!ctx.wantsJson() or std.mem.eql(u8, previous.items, upd.tentative_text))) continue;
+        try writeStreamUpdate(app, upd, ctx.wantsJson(), false);
+        previous.clearRetainingCapacity();
+        try previous.appendSlice(a, upd.tentative_text);
     }
+    const tail = try pcm.finish(a);
+    defer a.free(tail);
+    const last = try session.flushWithPcm(tail);
+    defer last.deinit(a);
+    try writeStreamUpdate(app, last, ctx.wantsJson(), true);
+}
 
-    const final_upd = try session.flush();
-    defer final_upd.deinit(a);
-    if (final_upd.confirmed_text.len > 0) {
-        if (ctx.wantsJson()) {
-            var jb: std.ArrayList(u8) = .empty;
-            defer jb.deinit(a);
-            try jb.appendSlice(a, "{\"confirmed\":");
-            try speech.formats.appendJsonStr(a, &jb, final_upd.confirmed_text);
-            try jb.print(a, ",\"final\":true,\"cursor_ms\":{d}}}\n", .{final_upd.audio_cursor_ms});
-            try app.stdout.writeAll(jb.items);
-        } else {
-            try app.stdout.print("{s}\n", .{final_upd.confirmed_text});
-        }
-        try app.stdout.flush();
-    } else if (!ctx.wantsJson()) {
-        try app.stdout.writeByte('\n');
+fn writeStreamUpdate(app: *const AppContext, upd: speech.StreamUpdate, json: bool, final: bool) !void {
+    const a = app.allocator;
+    if (json) {
+        var jb: std.ArrayList(u8) = .empty;
+        defer jb.deinit(a);
+        try jb.appendSlice(a, "{\"confirmed\":");
+        try speech.formats.appendJsonStr(a, &jb, upd.confirmed_text);
+        try jb.appendSlice(a, ",\"tentative\":");
+        try speech.formats.appendJsonStr(a, &jb, upd.tentative_text);
+        try jb.print(a, ",\"final\":{},\"cursor_ms\":{d}}}\n", .{ final, upd.audio_cursor_ms });
+        try app.stdout.writeAll(jb.items);
+    } else {
+        try app.stdout.writeAll(upd.confirmed_text);
+        try app.stdout.writeByte(if (final) '\n' else ' ');
     }
+    try app.stdout.flush();
 }
 
 fn actionServe(ctx: *cli.BaseCommand.ParseContext) !void {

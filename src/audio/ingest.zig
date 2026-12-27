@@ -517,3 +517,110 @@ test "SIMD fromRawS16Le and fromPcmF32 mono/stereo exact conversion" {
         }
     }
 }
+
+/// Interleaved s16le input with a rational source clock. Keep the left
+/// filter support and wait for the right support until end of input.
+pub const PcmStream = struct {
+    rate: u32 = 0,
+    channels: u8 = 0,
+    filter: ?audio.processing.Resampler = null,
+    pending: std.ArrayList(u8) = .empty,
+    frames: std.ArrayList(f32) = .empty,
+    phase: usize = 0,
+
+    pub fn deinit(self: *PcmStream, a: std.mem.Allocator) void {
+        if (self.filter) |*f| f.deinit();
+        self.pending.deinit(a);
+        self.frames.deinit(a);
+        self.* = .{};
+    }
+
+    pub fn push(self: *PcmStream, a: std.mem.Allocator, bytes: []const u8, rate: u32, channels: u8) ![]f32 {
+        if (rate == 0 or channels == 0) return error.InvalidAudioFormat;
+        if (self.rate == 0) {
+            if (rate != TARGET_SAMPLE_RATE) self.filter = try audio.processing.Resampler.init(a, rate, TARGET_SAMPLE_RATE, 1, .best);
+            self.rate = rate;
+            self.channels = channels;
+        } else if (self.rate != rate or self.channels != channels) return error.StreamFormatChanged;
+        try self.pending.appendSlice(a, bytes);
+        const stride = @as(usize, channels) * 2;
+        const count = self.pending.items.len / stride;
+        try self.frames.ensureUnusedCapacity(a, count);
+        for (0..count) |i| {
+            var sum: i32 = 0;
+            for (0..channels) |c| sum += std.mem.readInt(i16, self.pending.items[i * stride + c * 2 ..][0..2], .little);
+            self.frames.appendAssumeCapacity(@as(f32, @floatFromInt(sum)) / (32768.0 * @as(f32, @floatFromInt(channels))));
+        }
+        discard(u8, &self.pending, count * stride);
+        return self.emit(a, false);
+    }
+
+    fn discard(comptime T: type, list: *std.ArrayList(T), n: usize) void {
+        std.mem.copyForwards(T, list.items[0 .. list.items.len - n], list.items[n..]);
+        list.items.len -= n;
+    }
+
+    pub fn finish(self: *PcmStream, a: std.mem.Allocator) ![]f32 {
+        if (self.pending.items.len != 0) return error.TruncatedPcmFrame;
+        const out = try self.emit(a, true);
+        self.deinit(a);
+        return out;
+    }
+
+    fn emit(self: *PcmStream, a: std.mem.Allocator, final: bool) ![]f32 {
+        const f = self.filter orelse return self.frames.toOwnedSlice(a);
+        const half = f.effective_half_taps;
+        const table = f.sinc_table.?;
+        const scale: usize = TARGET_SAMPLE_RATE;
+        const end = if (final) self.frames.items.len else self.frames.items.len -| half;
+        const distance = (end * scale) -| self.phase;
+        const out = try a.alloc(f32, (distance + self.rate - 1) / self.rate);
+        for (out) |*v| {
+            const center = self.phase / scale;
+            const frac = @as(f64, @floatFromInt(self.phase % scale)) / TARGET_SAMPLE_RATE;
+            var sum: f64 = 0;
+            var weights: f64 = 0;
+            for ((center + 1) -| half..@min(center + half + 1, self.frames.items.len)) |i| {
+                const pos = (@as(f64, @floatFromInt(i + half - center)) - frac) * 256;
+                const idx = @min(@as(usize, @intFromFloat(pos)), table.len - 2);
+                const t = pos - @as(f64, @floatFromInt(idx));
+                const w = table[idx] * (1 - t) + table[idx + 1] * t;
+                sum += self.frames.items[i] * w;
+                weights += w;
+            }
+            v.* = if (weights > 1e-6) @floatCast(sum / weights) else 0;
+            self.phase += self.rate;
+        }
+        const drop = @min(self.frames.items.len, (self.phase / scale) -| half);
+        discard(f32, &self.frames, drop);
+        self.phase -= drop * scale;
+        return out;
+    }
+};
+
+test "streaming stereo resampling matches uninterrupted sinc across odd splits" {
+    const a = std.testing.allocator;
+    var pcm: [4096]i16 = undefined;
+    for (&pcm, 0..) |*v, i| v.* = @intCast(i * 7);
+    const bytes = std.mem.sliceAsBytes(&pcm);
+    for ([_]u32{ 44100, 48000, 8000, 16000 }) |rate| {
+        const ref = try fromRawS16Le(a, bytes, rate, 2, .{ .remove_dc = false });
+        defer ref.deinit(a);
+        var stream: PcmStream = .{};
+        defer stream.deinit(a);
+        var off: usize = 0;
+        var seen: usize = 0;
+        while (off < bytes.len) {
+            const n = @min(157, bytes.len - off);
+            const out = try stream.push(a, bytes[off..][0..n], rate, 2);
+            defer a.free(out);
+            for (out, 0..) |v, i| try std.testing.expectApproxEqAbs(ref.samples[seen + i], v, 1e-5);
+            off += n;
+            seen += out.len;
+        }
+        const tail = try stream.finish(a);
+        defer a.free(tail);
+        try std.testing.expectEqual(ref.samples.len, seen + tail.len);
+        for (tail, 0..) |v, i| try std.testing.expectApproxEqAbs(ref.samples[seen + i], v, 1e-5);
+    }
+}
