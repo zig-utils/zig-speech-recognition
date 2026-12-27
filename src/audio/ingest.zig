@@ -734,7 +734,24 @@ fn downmixF32(mono: []f32, pcm: []const f32, channels: u8) void {
 }
 
 pub fn validateSamples(samples: []const f32) !void {
-    for (samples) |v| if (!std.math.isFinite(v)) return error.InvalidAudio;
+    _ = try validatedPeak(samples);
+}
+
+/// Positive IEEE-754 bit patterns are ordered by magnitude. Infinity and
+/// every NaN sort above the greatest finite value, including in SIMD lanes.
+pub fn validatedPeak(samples: []const f32) !f32 {
+    const U = @Vector(8, u32);
+    const mask: U = @splat(0x7fffffff);
+    var peaks: U = @splat(0);
+    var i: usize = 0;
+    while (i + 8 <= samples.len) : (i += 8) {
+        const bits: U = @bitCast(samples[i..][0..8].*);
+        peaks = @max(peaks, bits & mask);
+    }
+    var peak = @reduce(.Max, peaks);
+    for (samples[i..]) |v| peak = @max(peak, @as(u32, @bitCast(v)) & 0x7fffffff);
+    if (peak >= 0x7f800000) return error.InvalidAudio;
+    return @bitCast(peak);
 }
 
 const Conditioner = struct {
@@ -1159,4 +1176,17 @@ test "streamed container samples match owned output and stop on consumer errors"
         applyPreprocess(full.samples[0..217], .{});
         try std.testing.expectEqualSlices(f32, full.samples[0..217], prefix_samples);
     }
+}
+
+test "peak validation rejects nonfinite values in vector lanes and the scalar tail" {
+    var block: [19]f32 = @splat(-0.25);
+    try std.testing.expectEqual(0.25, try validatedPeak(&block));
+    for (&block) |*v| {
+        v.* = -std.math.inf(f32);
+        try std.testing.expectError(error.InvalidAudio, validatedPeak(&block));
+        v.* = std.math.nan(f32);
+        try std.testing.expectError(error.InvalidAudio, validatedPeak(&block));
+        v.* = 0;
+    }
+    try std.testing.expectEqual(0, try validatedPeak(&block));
 }

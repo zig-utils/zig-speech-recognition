@@ -40,8 +40,10 @@ pub fn detectSpeechSpans(
     pcm_16k: []const f32,
     opts: VadOptions,
 ) ![]SpeechSpan {
-    try validate(pcm_16k, opts);
-    if (pcm_16k.len == 0) return allocator.alloc(SpeechSpan, 0);
+    try validateOptions(opts);
+    const peak = try @import("ingest.zig").validatedPeak(pcm_16k);
+    // Every frame RMS is bounded by the maximum absolute sample.
+    if (pcm_16k.len == 0 or peak < opts.min_rms) return allocator.alloc(SpeechSpan, 0);
 
     const frame_len: usize = 480; // 30 ms at 16 kHz
     const hop: usize = 160; // 10 ms at 16 kHz
@@ -205,8 +207,12 @@ pub fn detectSpeechSpans(
 }
 
 pub fn validate(pcm: []const f32, opts: VadOptions) !void {
+    try validateOptions(opts);
+    try @import("ingest.zig").validateSamples(pcm);
+}
+
+fn validateOptions(opts: VadOptions) !void {
     if (opts.max_chunk_ms < 32 or !math.isFinite(opts.min_rms) or opts.min_rms < 0 or !math.isFinite(opts.snr_threshold_db)) return error.InvalidVadOptions;
-    for (pcm) |sample| if (!math.isFinite(sample)) return error.InvalidAudio;
 }
 
 /// Both VAD engines use the same non-overlapping, capacity-bounded partitions.
