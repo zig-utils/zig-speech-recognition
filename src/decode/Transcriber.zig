@@ -206,8 +206,9 @@ pub fn transcribePcm16k(
 
         const tc0 = monotonicNs();
         if (shared_cross_kv == null or shared_cross_kv.?.max_enc_len < enc.enc_len) {
+            const replacement = try kv_mod.CrossKVCache.init(allocator, h.n_text_layer, @max(enc.enc_len, @min(@as(usize, h.n_audio_ctx), 512)), h.n_text_state);
             if (shared_cross_kv) |*old_ckv| old_ckv.deinit(allocator);
-            shared_cross_kv = try kv_mod.CrossKVCache.init(allocator, h.n_text_layer, @max(enc.enc_len, @min(@as(usize, h.n_audio_ctx), 512)), h.n_text_state);
+            shared_cross_kv = replacement;
         }
         const cross_kv = &shared_cross_kv.?;
         engine.precomputeCrossKVWithScratch(model, &enc, cross_kv, shared_enc_ws.q8_scratch, opts.n_threads);
@@ -221,8 +222,9 @@ pub fn transcribePcm16k(
             const d_enc = try engine.encodeMelWithWorkspace(allocator, &shared_draft_enc_ws, dm, d_mel.data, d_mel.n_frames, enc_ctx, opts.n_threads);
             defer d_enc.deinit(allocator);
             if (shared_draft_cross_kv == null or shared_draft_cross_kv.?.max_enc_len < d_enc.enc_len) {
+                const replacement = try kv_mod.CrossKVCache.init(allocator, dh.n_text_layer, @max(d_enc.enc_len, @min(@as(usize, dh.n_audio_ctx), 512)), dh.n_text_state);
                 if (shared_draft_cross_kv) |*old_dckv| old_dckv.deinit(allocator);
-                shared_draft_cross_kv = try kv_mod.CrossKVCache.init(allocator, dh.n_text_layer, @max(d_enc.enc_len, @min(@as(usize, dh.n_audio_ctx), 512)), dh.n_text_state);
+                shared_draft_cross_kv = replacement;
             }
             engine.precomputeCrossKVWithScratch(dm, &d_enc, &shared_draft_cross_kv.?, shared_draft_enc_ws.q8_scratch, opts.n_threads);
         }

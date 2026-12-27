@@ -71,30 +71,24 @@ pub const EncodeWorkspace = struct {
         {
             return;
         }
+        var next: EncodeWorkspace = .{};
+        errdefer next.deinit(allocator);
+        next.c1 = try allocator.alloc(f32, mel_frames * d_model);
+        next.im2col = try allocator.alloc(f32, im2col_need);
+        next.norm = try allocator.alloc(f32, enc_len * d_model);
+        next.q = try allocator.alloc(f32, enc_len * d_model);
+        next.k = try allocator.alloc(f32, enc_len * d_model);
+        next.v = try allocator.alloc(f32, enc_len * d_model);
+        next.attn_out = try allocator.alloc(f32, enc_len * d_model);
+        next.proj = try allocator.alloc(f32, enc_len * d_model);
+        next.mlp_h = try allocator.alloc(f32, enc_len * ff_dim);
+        next.q8_scratch = try allocator.alloc(u8, q8_need);
+        next.cap_mel_frames = mel_frames;
+        next.cap_enc_len = enc_len;
+        next.d_model = d_model;
+        next.ff_dim = ff_dim;
         self.deinit(allocator);
-        self.c1 = try allocator.alloc(f32, mel_frames * d_model);
-        errdefer allocator.free(self.c1);
-        self.im2col = try allocator.alloc(f32, im2col_need);
-        errdefer allocator.free(self.im2col);
-        self.norm = try allocator.alloc(f32, enc_len * d_model);
-        errdefer allocator.free(self.norm);
-        self.q = try allocator.alloc(f32, enc_len * d_model);
-        errdefer allocator.free(self.q);
-        self.k = try allocator.alloc(f32, enc_len * d_model);
-        errdefer allocator.free(self.k);
-        self.v = try allocator.alloc(f32, enc_len * d_model);
-        errdefer allocator.free(self.v);
-        self.attn_out = try allocator.alloc(f32, enc_len * d_model);
-        errdefer allocator.free(self.attn_out);
-        self.proj = try allocator.alloc(f32, enc_len * d_model);
-        errdefer allocator.free(self.proj);
-        self.mlp_h = try allocator.alloc(f32, enc_len * ff_dim);
-        errdefer allocator.free(self.mlp_h);
-        self.q8_scratch = try allocator.alloc(u8, q8_need);
-        self.cap_mel_frames = mel_frames;
-        self.cap_enc_len = enc_len;
-        self.d_model = d_model;
-        self.ff_dim = ff_dim;
+        self.* = next;
     }
 
     pub fn deinit(self: *EncodeWorkspace, allocator: std.mem.Allocator) void {
@@ -169,7 +163,8 @@ pub fn encodeMelWithWorkspace(
 
     const enc_len = (use_mel_frames + 2 - 3) / 2 + 1;
     const ff_dim = if (model.e_layers.len > 0) model.e_layers[0].mlp_0_w.rows else d_model * 4;
-    try ws.ensureCapacity(allocator, use_mel_frames, enc_len, n_mels, d_model, ff_dim);
+    const bucket = @min(max_ctx, std.math.ceilPowerOfTwo(usize, enc_len) catch max_ctx);
+    try ws.ensureCapacity(allocator, bucket * 2, bucket, n_mels, d_model, ff_dim);
 
     const c1 = ws.c1[0 .. use_mel_frames * d_model];
     const norm = ws.norm[0 .. enc_len * d_model];
@@ -282,25 +277,22 @@ pub const DecodeWorkspace = struct {
 
     pub fn ensureCapacity(self: *DecodeWorkspace, allocator: std.mem.Allocator, q_len: usize, d_model: usize, ff_dim: usize) !void {
         if (self.cap_q_len >= q_len and self.d_model == d_model and self.ff_dim == ff_dim) return;
-        self.deinit(allocator);
+        var next: DecodeWorkspace = .{ .training = self.training };
+        errdefer next.deinit(allocator);
         const cap = @max(q_len, 16);
-        self.x = try allocator.alloc(f32, cap * d_model);
-        errdefer allocator.free(self.x);
-        self.norm = try allocator.alloc(f32, cap * d_model);
-        errdefer allocator.free(self.norm);
-        self.q = try allocator.alloc(f32, cap * d_model);
-        errdefer allocator.free(self.q);
-        self.attn_out = try allocator.alloc(f32, cap * d_model);
-        errdefer allocator.free(self.attn_out);
-        self.proj = try allocator.alloc(f32, cap * d_model);
-        errdefer allocator.free(self.proj);
-        self.mlp_h = try allocator.alloc(f32, cap * ff_dim);
-        errdefer allocator.free(self.mlp_h);
+        next.x = try allocator.alloc(f32, cap * d_model);
+        next.norm = try allocator.alloc(f32, cap * d_model);
+        next.q = try allocator.alloc(f32, cap * d_model);
+        next.attn_out = try allocator.alloc(f32, cap * d_model);
+        next.proj = try allocator.alloc(f32, cap * d_model);
+        next.mlp_h = try allocator.alloc(f32, cap * ff_dim);
         const max_q_k = @max(d_model, ff_dim);
-        self.q8_scratch = try allocator.alloc(u8, cap * ((max_q_k + 31) / 32) * 34);
-        self.cap_q_len = cap;
-        self.d_model = d_model;
-        self.ff_dim = ff_dim;
+        next.q8_scratch = try allocator.alloc(u8, cap * ((max_q_k + 31) / 32) * 34);
+        next.cap_q_len = cap;
+        next.d_model = d_model;
+        next.ff_dim = ff_dim;
+        self.deinit(allocator);
+        self.* = next;
     }
 
     pub fn deinit(self: *DecodeWorkspace, allocator: std.mem.Allocator) void {
@@ -633,4 +625,28 @@ test "WhisperEngine KV-cached step-by-step decode matches batched decode to 1e-4
     for (logits_batch, logits_step) |b, s| {
         try std.testing.expectApproxEqAbs(b, s, 1e-4);
     }
+}
+
+test "workspace growth is transactional on every allocation failure" {
+    const Case = struct {
+        fn run(a: std.mem.Allocator) !void {
+            var enc: EncodeWorkspace = .{};
+            defer enc.deinit(a);
+            var dec: DecodeWorkspace = .{};
+            defer dec.deinit(a);
+            try enc.ensureCapacity(a, 4, 2, 8, 8, 32);
+            try dec.ensureCapacity(a, 2, 8, 32);
+            enc.q[0] = 12;
+            dec.q[0] = 34;
+            enc.ensureCapacity(a, 64, 32, 8, 8, 32) catch |err| {
+                try std.testing.expectEqual(@as(f32, 12), enc.q[0]);
+                return err;
+            };
+            dec.ensureCapacity(a, 32, 8, 32) catch |err| {
+                try std.testing.expectEqual(@as(f32, 34), dec.q[0]);
+                return err;
+            };
+        }
+    };
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, Case.run, .{});
 }
