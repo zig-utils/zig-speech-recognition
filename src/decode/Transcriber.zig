@@ -76,6 +76,7 @@ pub const TranscribeOptions = struct {
     hotword_boost: f32 = 2.5,
     beam_size: usize = 1,
     best_of: usize = 1,
+    max_tokens: usize = 224,
     patience: f32 = 1.0,
     repetition_penalty: f32 = 1.0,
     temperature: f32 = 0.0,
@@ -190,193 +191,218 @@ pub fn transcribePcm16k(
     const draft = if (decoder.canSpeculate(opts.temperature, opts.beam_size)) opts.draft_model else null;
     if (draft) |dm| try dec_scratch.checkDraft(model, dm);
     var first_decode = true;
-    for (spans) |span| {
-        if (opts.cancelled) |flag| if (flag.load(.acquire)) return error.Cancelled;
-        const chunk_pcm = pcm_16k[span.start_sample..span.end_sample];
-        if (chunk_pcm.len < 400 or std.mem.allEqual(f32, chunk_pcm, 0)) continue;
-        const chunk_dur_ms: u32 = @intCast((chunk_pcm.len * 1000) / 16_000);
+    for (spans) |region| {
+        var cursor = region.start_sample;
+        var limit = region.end_sample;
+        while (cursor < region.end_sample) {
+            var span = vad_mod.SpeechSpan{ .start_sample = cursor, .end_sample = limit };
+            cursor = limit;
+            limit = region.end_sample;
+            if (opts.cancelled) |flag| if (flag.load(.acquire)) return error.Cancelled;
+            const chunk_pcm = pcm_16k[span.start_sample..span.end_sample];
+            if (chunk_pcm.len < 400 or std.mem.allEqual(f32, chunk_pcm, 0)) continue;
+            const chunk_dur_ms: u32 = @intCast((chunk_pcm.len * 1000) / 16_000);
 
-        // Dynamic audio_ctx trims trailing silence padding cleanly (keeping >= 1500 when chunk >= 26s)
-        const enc_ctx: usize = if (opts.dynamic_audio_ctx and chunk_dur_ms < 26_000)
-            @min(@as(usize, h.n_audio_ctx), @max(@as(usize, 150), (chunk_pcm.len / 320) + 100))
-        else
-            h.n_audio_ctx;
+            // Dynamic audio_ctx trims trailing silence padding cleanly (keeping >= 1500 when chunk >= 26s)
+            const enc_ctx: usize = if (opts.dynamic_audio_ctx and chunk_dur_ms < 26_000)
+                @min(@as(usize, h.n_audio_ctx), @max(@as(usize, 150), (chunk_pcm.len / 320) + 100))
+            else
+                h.n_audio_ctx;
 
-        // Compute exact 400-pt Log-Mel spectrogram ONLY for needed `enc_ctx * 2` frames (skips wasted 30s FFTs!)
-        const tm0 = monotonicNs();
-        const mel = try model.logMel(allocator, chunk_pcm, enc_ctx * 2, opts.n_threads);
-        t_mel_ns += monotonicNs() -| tm0;
-        defer mel.deinit(allocator);
+            // Compute exact 400-pt Log-Mel spectrogram ONLY for needed `enc_ctx * 2` frames (skips wasted 30s FFTs!)
+            const tm0 = monotonicNs();
+            const mel = try model.logMel(allocator, chunk_pcm, enc_ctx * 2, opts.n_threads);
+            t_mel_ns += monotonicNs() -| tm0;
+            defer mel.deinit(allocator);
 
-        const te0 = monotonicNs();
-        const enc = try engine.encodeMelWithWorkspace(allocator, &shared_enc_ws, model, mel.data, mel.n_frames, enc_ctx, opts.n_threads);
-        t_enc_ns += monotonicNs() -| te0;
-        defer enc.deinit(allocator);
+            const te0 = monotonicNs();
+            const enc = try engine.encodeMelWithWorkspace(allocator, &shared_enc_ws, model, mel.data, mel.n_frames, enc_ctx, opts.n_threads);
+            t_enc_ns += monotonicNs() -| te0;
+            defer enc.deinit(allocator);
 
-        const tc0 = monotonicNs();
-        if (shared_cross_kv == null or shared_cross_kv.?.max_enc_len < enc.enc_len) {
-            const replacement = try kv_mod.CrossKVCache.init(allocator, h.n_text_layer, @max(enc.enc_len, @min(@as(usize, h.n_audio_ctx), 512)), h.n_text_state);
-            if (shared_cross_kv) |*old_ckv| old_ckv.deinit(allocator);
-            shared_cross_kv = replacement;
-        }
-        const cross_kv = &shared_cross_kv.?;
-        engine.precomputeCrossKVWithScratch(model, &enc, cross_kv, shared_enc_ws.q8_scratch, opts.n_threads);
-        t_ckv_ns += monotonicNs() -| tc0;
-
-        // Optional draft model cross-KV for speculative decoding (reused across all VAD chunks!)
-        if (draft) |dm| {
-            const dh = dm.hparams;
-            const dm0 = monotonicNs();
-            const d_mel = if (dh.n_mels == h.n_mels) mel else try dm.logMel(allocator, chunk_pcm, enc_ctx * 2, opts.n_threads);
-            defer if (dh.n_mels != h.n_mels) d_mel.deinit(allocator);
-            t_mel_ns += monotonicNs() -| dm0;
-            const de0 = monotonicNs();
-            const d_enc = try engine.encodeMelWithWorkspace(allocator, &shared_draft_enc_ws, dm, d_mel.data, d_mel.n_frames, enc_ctx, opts.n_threads);
-            defer d_enc.deinit(allocator);
-            t_enc_ns += monotonicNs() -| de0;
-            const dc0 = monotonicNs();
-            if (shared_draft_cross_kv == null or shared_draft_cross_kv.?.max_enc_len < d_enc.enc_len) {
-                const replacement = try kv_mod.CrossKVCache.init(allocator, dh.n_text_layer, @max(d_enc.enc_len, @min(@as(usize, dh.n_audio_ctx), 512)), dh.n_text_state);
-                if (shared_draft_cross_kv) |*old_dckv| old_dckv.deinit(allocator);
-                shared_draft_cross_kv = replacement;
+            const tc0 = monotonicNs();
+            if (shared_cross_kv == null or shared_cross_kv.?.max_enc_len < enc.enc_len) {
+                const replacement = try kv_mod.CrossKVCache.init(allocator, h.n_text_layer, @max(enc.enc_len, @min(@as(usize, h.n_audio_ctx), 512)), h.n_text_state);
+                if (shared_cross_kv) |*old_ckv| old_ckv.deinit(allocator);
+                shared_cross_kv = replacement;
             }
-            engine.precomputeCrossKVWithScratch(dm, &d_enc, &shared_draft_cross_kv.?, shared_draft_enc_ws.q8_scratch, opts.n_threads);
-            t_ckv_ns += monotonicNs() -| dc0;
-        }
+            const cross_kv = &shared_cross_kv.?;
+            engine.precomputeCrossKVWithScratch(model, &enc, cross_kv, shared_enc_ws.q8_scratch, opts.n_threads);
+            t_ckv_ns += monotonicNs() -| tc0;
 
-        const dec_opts = decoder.DecodeOptions{
-            .task = opts.task,
-            .language = opts.language,
-            .beam_size = opts.beam_size,
-            .best_of = opts.best_of,
-            .patience = opts.patience,
-            .repetition_penalty = opts.repetition_penalty,
-            .temperature = opts.temperature,
-            .temperature_fallback = opts.temperature_fallback,
-            .compression_ratio_threshold = opts.compression_ratio_threshold,
-            .logprob_threshold = opts.logprob_threshold,
-            .no_speech_threshold = opts.no_speech_threshold,
-            .without_timestamps = opts.without_timestamps,
-            .prompt_tokens = if (first_decode or opts.condition_on_previous_text) prev_tokens.items else &.{},
-            .hotwords = if (hw_trie) |*t| t else null,
-            .draft_model = draft,
-            .draft_cross_kv = if (shared_draft_cross_kv) |*dckv| dckv else null,
-            .n_threads = opts.n_threads,
-        };
-
-        const td0 = monotonicNs();
-        const decoded = try decoder.decodeWithScratch(allocator, model, cross_kv, chunk_dur_ms, dec_opts, &dec_scratch);
-        t_dec_ns += monotonicNs() -| td0;
-        defer decoded.deinit(allocator);
-        first_decode = false;
-
-        if (segments.items.len == 0) {
-            detected_lang = decoded.language;
-            detected_lang_prob = decoded.language_prob;
-        }
-
-        // Context poison rollback: never propagate hallucinated / high-fallback tokens to next window!
-        if (opts.condition_on_previous_text) {
-            if (decoded.fallback_triggered) {
-                prev_tokens.clearRetainingCapacity();
-            } else {
-                for (decoded.tokens) |tid| {
-                    if (tid < model.tokenizer.special.eot) try prev_tokens.append(allocator, tid);
+            // Optional draft model cross-KV for speculative decoding (reused across all VAD chunks!)
+            if (draft) |dm| {
+                const dh = dm.hparams;
+                const dm0 = monotonicNs();
+                const d_mel = if (dh.n_mels == h.n_mels) mel else try dm.logMel(allocator, chunk_pcm, enc_ctx * 2, opts.n_threads);
+                defer if (dh.n_mels != h.n_mels) d_mel.deinit(allocator);
+                t_mel_ns += monotonicNs() -| dm0;
+                const de0 = monotonicNs();
+                const d_enc = try engine.encodeMelWithWorkspace(allocator, &shared_draft_enc_ws, dm, d_mel.data, d_mel.n_frames, enc_ctx, opts.n_threads);
+                defer d_enc.deinit(allocator);
+                t_enc_ns += monotonicNs() -| de0;
+                const dc0 = monotonicNs();
+                if (shared_draft_cross_kv == null or shared_draft_cross_kv.?.max_enc_len < d_enc.enc_len) {
+                    const replacement = try kv_mod.CrossKVCache.init(allocator, dh.n_text_layer, @max(d_enc.enc_len, @min(@as(usize, dh.n_audio_ctx), 512)), dh.n_text_state);
+                    if (shared_draft_cross_kv) |*old_dckv| old_dckv.deinit(allocator);
+                    shared_draft_cross_kv = replacement;
                 }
-                if (prev_tokens.items.len > 224) {
-                    const drop = prev_tokens.items.len - 224;
-                    std.mem.copyForwards(u32, prev_tokens.items[0..224], prev_tokens.items[drop..]);
-                    prev_tokens.items.len = 224;
-                }
-            }
-        }
-
-        const trimmed = std.mem.trim(u8, decoded.text, " \t\r\n");
-        if (trimmed.len == 0) continue;
-
-        // Split Whisper's emitted `<|ts_start|> ... <|ts_end|>` pairs into crisp sentence-level sub-segments!
-        const sub_ranges = try splitTimestampSubSegments(allocator, model, decoded.tokens, span.startMs(), span.endMs());
-        defer allocator.free(sub_ranges);
-
-        // Optional exact Cross-Attention DTW word-level timestamps across the chunk!
-        var chunk_words: []align_mod.WordTiming = &.{};
-        if (opts.word_timestamps and decoded.tokens.len > 0) {
-            const ta0 = monotonicNs();
-            chunk_words = try computeChunkWordTimings(
-                allocator,
-                model,
-                cross_kv,
-                decoded.tokens,
-                decoded.token_probs,
-                sub_ranges,
-                span.startMs(),
-                span.endMs(),
-                decoded.language,
-                opts.task,
-                opts.n_threads,
-            );
-            t_align_ns += monotonicNs() -| ta0;
-        }
-        defer {
-            // Free only unmoved word strings (moved words have zero-length text slice)
-            for (chunk_words) |w| {
-                if (w.text.len > 0) w.deinit(allocator);
-            }
-            if (chunk_words.len > 0) allocator.free(chunk_words);
-        }
-
-        // Partition DTW words monotonically across sub-segments (every word assigned exactly once!)
-        var word_cursor: usize = 0;
-        for (sub_ranges, 0..) |sr, sr_idx| {
-            const sub_raw = try model.tokenizer.decode(allocator, decoded.tokens[sr.tok_start..sr.tok_end]);
-            defer allocator.free(sub_raw);
-            const sub_trim = std.mem.trim(u8, sub_raw, " \t\r\n");
-            if (sub_trim.len == 0) continue;
-
-            const seg_text = try allocator.dupe(u8, sub_trim);
-            errdefer allocator.free(seg_text);
-
-            // Partition aligned words strictly once into this sub-segment (zero duplicates, zero drops!)
-            var seg_words: []align_mod.WordTiming = &.{};
-            if (chunk_words.len > 0 and word_cursor < chunk_words.len) {
-                const w_start = word_cursor;
-                while (word_cursor < chunk_words.len and chunk_words[word_cursor].segment_index == sr_idx) word_cursor += 1;
-                const count = word_cursor - w_start;
-                if (count > 0) {
-                    const wlist = try allocator.alloc(align_mod.WordTiming, count);
-                    for (chunk_words[w_start..word_cursor], 0..) |*w, wi| {
-                        // Zero-copy ownership move (no string dupe/free churn!)
-                        wlist[wi] = w.*;
-                        w.text = &.{};
-                    }
-                    seg_words = wlist;
-                }
+                engine.precomputeCrossKVWithScratch(dm, &d_enc, &shared_draft_cross_kv.?, shared_draft_enc_ws.q8_scratch, opts.n_threads);
+                t_ckv_ns += monotonicNs() -| dc0;
             }
 
-            errdefer {
-                for (seg_words) |w| w.deinit(allocator);
-                allocator.free(seg_words);
-            }
-            try segments.append(allocator, .{
-                .id = @intCast(segments.items.len),
-                .start_ms = sr.start_ms,
-                .end_ms = sr.end_ms,
-                .text = seg_text,
-                .avg_logprob = segmentScore(decoded.token_probs[sr.tok_start..sr.tok_end]),
-                .no_speech_prob = decoded.no_speech_prob,
-                .compression_ratio = decoder.compressionRatio(allocator, sub_trim),
-                .words = seg_words,
-            });
-            if (redactor == null) if (opts.segment_cb) |cb| {
-                cb.on_segment(cb.ctx, &segments.items[segments.items.len - 1]);
+            const dec_opts = decoder.DecodeOptions{
+                .task = opts.task,
+                .language = opts.language,
+                .beam_size = opts.beam_size,
+                .best_of = opts.best_of,
+                .max_tokens = opts.max_tokens,
+                .cancelled = opts.cancelled,
+                .patience = opts.patience,
+                .repetition_penalty = opts.repetition_penalty,
+                .temperature = opts.temperature,
+                .temperature_fallback = opts.temperature_fallback,
+                .compression_ratio_threshold = opts.compression_ratio_threshold,
+                .logprob_threshold = opts.logprob_threshold,
+                .no_speech_threshold = opts.no_speech_threshold,
+                .without_timestamps = opts.without_timestamps,
+                .prompt_tokens = if (first_decode or opts.condition_on_previous_text) prev_tokens.items else &.{},
+                .hotwords = if (hw_trie) |*t| t else null,
+                .draft_model = draft,
+                .draft_cross_kv = if (shared_draft_cross_kv) |*dckv| dckv else null,
+                .n_threads = opts.n_threads,
             };
+
+            const td0 = monotonicNs();
+            const decoded = try decoder.decodeWithScratch(allocator, model, cross_kv, chunk_dur_ms, dec_opts, &dec_scratch);
+            t_dec_ns += monotonicNs() -| td0;
+            defer decoded.deinit(allocator);
+            var published = decoded.tokens.len;
+            if (decoded.lastBoundary(model.tokenizer.special, chunk_dur_ms)) |boundary| {
+                const consumed = @as(usize, boundary.ms) * 16;
+                if (consumed >= 400 and consumed + 400 <= chunk_pcm.len) {
+                    span.end_sample = span.start_sample + consumed;
+                    cursor = span.end_sample;
+                    published = boundary.tokens;
+                }
+            } else if (decoded.reached_limit) {
+                // Retry a smaller window before publishing any unverified text.
+                if (chunk_pcm.len < 800) return error.TokenBudgetExceeded;
+                cursor = span.start_sample;
+                limit = cursor + chunk_pcm.len / 2;
+                continue;
+            }
+            const accepted = decoded.tokens[0..published];
+            first_decode = false;
+
+            if (segments.items.len == 0) {
+                detected_lang = decoded.language;
+                detected_lang_prob = decoded.language_prob;
+            }
+
+            // Context poison rollback: never propagate hallucinated / high-fallback tokens to next window!
+            if (opts.condition_on_previous_text) {
+                if (decoded.fallback_triggered) {
+                    prev_tokens.clearRetainingCapacity();
+                } else {
+                    for (accepted) |tid| {
+                        if (tid < model.tokenizer.special.eot) try prev_tokens.append(allocator, tid);
+                    }
+                    if (prev_tokens.items.len > 224) {
+                        const drop = prev_tokens.items.len - 224;
+                        std.mem.copyForwards(u32, prev_tokens.items[0..224], prev_tokens.items[drop..]);
+                        prev_tokens.items.len = 224;
+                    }
+                }
+            }
+
+            const trimmed = std.mem.trim(u8, decoded.text, " \t\r\n");
+            if (trimmed.len == 0) continue;
+
+            // Split Whisper's emitted `<|ts_start|> ... <|ts_end|>` pairs into crisp sentence-level sub-segments!
+            const sub_ranges = try splitTimestampSubSegments(allocator, model, accepted, span.startMs(), span.endMs());
+            defer allocator.free(sub_ranges);
+
+            if (opts.cancelled) |flag| if (flag.load(.acquire)) return error.Cancelled;
+            // Optional exact Cross-Attention DTW word-level timestamps across the chunk!
+            var chunk_words: []align_mod.WordTiming = &.{};
+            if (opts.word_timestamps and decoded.tokens.len > 0) {
+                const ta0 = monotonicNs();
+                chunk_words = try computeChunkWordTimings(
+                    allocator,
+                    model,
+                    cross_kv,
+                    accepted,
+                    decoded.token_probs[0..published],
+                    sub_ranges,
+                    span.startMs(),
+                    span.endMs(),
+                    decoded.language,
+                    opts.task,
+                    opts.n_threads,
+                );
+                t_align_ns += monotonicNs() -| ta0;
+            }
+            defer {
+                // Free only unmoved word strings (moved words have zero-length text slice)
+                for (chunk_words) |w| {
+                    if (w.text.len > 0) w.deinit(allocator);
+                }
+                if (chunk_words.len > 0) allocator.free(chunk_words);
+            }
+
+            // Partition DTW words monotonically across sub-segments (every word assigned exactly once!)
+            var word_cursor: usize = 0;
+            for (sub_ranges, 0..) |sr, sr_idx| {
+                const sub_raw = try model.tokenizer.decode(allocator, decoded.tokens[sr.tok_start..sr.tok_end]);
+                defer allocator.free(sub_raw);
+                const sub_trim = std.mem.trim(u8, sub_raw, " \t\r\n");
+                if (sub_trim.len == 0) continue;
+
+                const seg_text = try allocator.dupe(u8, sub_trim);
+                errdefer allocator.free(seg_text);
+
+                // Partition aligned words strictly once into this sub-segment (zero duplicates, zero drops!)
+                var seg_words: []align_mod.WordTiming = &.{};
+                if (chunk_words.len > 0 and word_cursor < chunk_words.len) {
+                    const w_start = word_cursor;
+                    while (word_cursor < chunk_words.len and chunk_words[word_cursor].segment_index == sr_idx) word_cursor += 1;
+                    const count = word_cursor - w_start;
+                    if (count > 0) {
+                        const wlist = try allocator.alloc(align_mod.WordTiming, count);
+                        for (chunk_words[w_start..word_cursor], 0..) |*w, wi| {
+                            // Zero-copy ownership move (no string dupe/free churn!)
+                            wlist[wi] = w.*;
+                            w.text = &.{};
+                        }
+                        seg_words = wlist;
+                    }
+                }
+
+                errdefer {
+                    for (seg_words) |w| w.deinit(allocator);
+                    allocator.free(seg_words);
+                }
+                try segments.append(allocator, .{
+                    .id = @intCast(segments.items.len),
+                    .start_ms = sr.start_ms,
+                    .end_ms = sr.end_ms,
+                    .text = seg_text,
+                    .avg_logprob = segmentScore(decoded.token_probs[sr.tok_start..sr.tok_end]),
+                    .no_speech_prob = decoded.no_speech_prob,
+                    .compression_ratio = decoder.compressionRatio(allocator, sub_trim),
+                    .words = seg_words,
+                });
+                if (redactor == null and !opts.diarize) if (opts.segment_cb) |cb| {
+                    cb.on_segment(cb.ctx, &segments.items[segments.items.len - 1]);
+                };
+            }
         }
     }
-
+    if (opts.cancelled) |flag| if (flag.load(.acquire)) return error.Cancelled;
     // Do not publish a sensitive prefix before its continuation is known.
     if (redactor) |*r| {
         try r.redactSegments(allocator, segments.items);
-        if (opts.segment_cb) |cb| for (segments.items) |*seg| cb.on_segment(cb.ctx, seg);
     }
 
     // 3. Optional Acoustic Speaker Diarization
@@ -393,6 +419,10 @@ pub fn transcribePcm16k(
         t_diar_ns += monotonicNs() -| tdia0;
     }
 
+    if (redactor != null or opts.diarize) if (opts.segment_cb) |cb| for (segments.items) |*seg| {
+        if (opts.cancelled) |flag| if (flag.load(.acquire)) return error.Cancelled;
+        cb.on_segment(cb.ctx, seg);
+    };
     // 4. Join full transcript text with exact pre-sized capacity
     var total_text_len: usize = 0;
     for (segments.items, 0..) |s, i| {
@@ -413,10 +443,14 @@ pub fn transcribePcm16k(
     else
         0.0;
 
+    const text = try full_text.toOwnedSlice(allocator);
+    errdefer allocator.free(text);
+    const language = try allocator.dupe(u8, detected_lang);
+    errdefer allocator.free(language);
     return .{
-        .text = try full_text.toOwnedSlice(allocator),
+        .text = text,
         .task = if (opts.task == .translate) "translate" else "transcribe",
-        .language = try allocator.dupe(u8, detected_lang),
+        .language = language,
         .language_prob = detected_lang_prob,
         .duration_ms = duration_ms,
         .processing_ms = elapsed_ms,
@@ -635,4 +669,17 @@ fn segmentScore(probs: []const f32) f32 {
     var total: f64 = 0;
     for (probs) |v| total += @log(@max(v, std.math.floatMin(f32)));
     return @floatCast(total / @as(f64, @floatFromInt(@max(1, probs.len))));
+}
+
+test "token limits resume only at a closed text boundary" {
+    const sp = @import("../model/tokenizer.zig").SpecialTokens.fromVocabSize(51864);
+    var ids = [_]u32{ sp.timestamp_begin, 2, sp.timestamp_begin + 50, sp.timestamp_begin + 60, 3 };
+    var chunk: decoder.DecodedChunk = undefined;
+    chunk.tokens = &ids;
+    chunk.reached_limit = true;
+    const b = chunk.lastBoundary(sp, 30000).?;
+    try std.testing.expectEqual(1000, b.ms);
+    try std.testing.expectEqual(3, b.tokens);
+    chunk.tokens = ids[0..2];
+    try std.testing.expect(chunk.lastBoundary(sp, 30000) == null);
 }

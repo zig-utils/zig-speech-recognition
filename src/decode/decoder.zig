@@ -66,6 +66,10 @@ pub const DecodeOptions = struct {
     draft_cross_kv: ?*const CrossKVCache = null,
     draft_k: usize = 5,
     n_threads: usize = 4,
+    cancelled: ?*const std.atomic.Value(bool) = null,
+    fn checkCancelled(self: DecodeOptions) !void {
+        if (self.cancelled) |flag| if (flag.load(.acquire)) return error.Cancelled;
+    }
 };
 
 pub const DecodedChunk = struct {
@@ -81,6 +85,23 @@ pub const DecodedChunk = struct {
     /// True if temperature fallback >= 0.5 or hallucination triggered (signals poison rollback!).
     fallback_triggered: bool,
     reached_limit: bool = false,
+
+    pub const Boundary = struct { tokens: usize, ms: u32 };
+    /// Only a timestamp closing emitted text authorizes advancing the audio
+    /// cursor. An opening timestamp on a capped attempt is not a completion.
+    pub fn lastBoundary(self: *const DecodedChunk, sp: @import("../model/tokenizer.zig").SpecialTokens, duration: u32) ?Boundary {
+        var last: ?Boundary = null;
+        var pending = false;
+        for (self.tokens, 0..) |id, i| {
+            if (id < sp.eot) pending = true;
+            if (sp.isTimestamp(id) and pending) {
+                const ms = @min(duration, sp.timestampMs(id));
+                if (ms > 0) last = .{ .tokens = i + 1, .ms = ms };
+                pending = false;
+            }
+        }
+        return if (pending and !self.reached_limit) null else last;
+    }
 
     pub fn deinit(self: *const DecodedChunk, allocator: std.mem.Allocator) void {
         allocator.free(self.tokens);
@@ -445,11 +466,13 @@ pub fn decodeWithScratch(allocator: std.mem.Allocator, model: *const WhisperMode
     errdefer if (best_attempt) |ba| ba.deinit(allocator);
 
     for (schedule, 0..) |temp, ti| {
+        try opts.checkCancelled();
         // When temperature > 0 and best_of > 1, sample N candidates and pick highest avg_logprob!
         const n_samples: usize = if (temp > 0.0 and opts.best_of > 1) opts.best_of else 1;
         var attempt: ?DecodedChunk = null;
         errdefer if (attempt) |at| at.deinit(allocator);
         for (0..n_samples) |si| {
+            try opts.checkCancelled();
             const cand = try decodeOnce(scratch, allocator, model, cross_kv, prompt, lang_code, lang_prob, audio_duration_ms, temp, ti * 31 + si, opts);
             if (attempt) |prev| {
                 if (prefer(cand, prev, opts)) {
@@ -571,6 +594,7 @@ fn decodeOnce(
     const max_steps = @min(opts.max_tokens, h.n_text_ctx -| prompt.len);
 
     for (0..max_steps) |_| {
+        try opts.checkCancelled();
         applyLogitRules(model, logits, tokens.items, opts, audio_duration_ms);
         const picked = pickToken(logits, temp, rng);
         if (picked.id == sp.eot) {
@@ -688,6 +712,7 @@ fn decodeSpeculative(
 
     var width: usize = K;
     while (tokens.items.len < max_steps) {
+        try opts.checkCancelled();
         const k_step = @min(width, max_steps - tokens.items.len - 1);
         // 1. Draft K tokens cheaply starting from the last accepted token
         const base_t_kv_len = t_kv.len;
@@ -879,6 +904,7 @@ fn decodeBeamSearch(
 
     const max_steps = @min(opts.max_tokens, h.n_text_ctx -| prompt.len);
     for (1..max_steps) |_| {
+        try opts.checkCancelled();
         if (active_beams == 0 or finished.items.len >= max_finished) break;
         cands.clearRetainingCapacity();
 
