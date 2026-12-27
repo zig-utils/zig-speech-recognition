@@ -224,21 +224,7 @@ pub const StreamSession = struct {
         const output = if (self.opts.redact.len == 0) try committed.toOwnedSlice(a) else blk: {
             if (self.redactor == null) self.redactor = try redact_mod.Redactor.init(a, self.opts.redact);
             try appendText(a, &self.private_tail, committed.items);
-            // Each current pattern spans at most four space-separated fields.
-            // Never expose tentative fragments, including across rotations.
-            const masked = try self.redactor.?.redact(a, self.private_tail.items);
-            defer a.free(masked);
-            var cut = masked.len;
-            if (!final) {
-                for (0..4) |_| cut = std.mem.lastIndexOfScalar(u8, masked[0..cut], ' ') orelse 0;
-            }
-            const published = try a.dupe(u8, masked[0..cut]);
-            errdefer a.free(published);
-            const rest = std.mem.trimStart(u8, masked[cut..], " ");
-            try self.private_tail.ensureTotalCapacity(a, rest.len);
-            self.private_tail.clearRetainingCapacity();
-            self.private_tail.appendSliceAssumeCapacity(rest);
-            break :blk published;
+            break :blk try self.redactor.?.publish(a, &self.private_tail, final);
         };
         return .{ .confirmed_text = output, .tentative_text = pending, .audio_cursor_ms = @intCast(self.total_samples_seen / 16) };
     }
@@ -415,4 +401,28 @@ test "redacted stream holds fragments across updates" {
     const u = try session.flush();
     defer u.deinit(a);
     try std.testing.expectEqualStrings("[REDACTED:PHONE]", u.confirmed_text);
+}
+
+test "redacted stream retains raw partial cards and publishes continuous CJK" {
+    const a = std.testing.allocator;
+    const model: wm_mod.WhisperModel = undefined;
+    var session = StreamSession.init(a, &model, .{ .redact = &.{ .phone, .card, .url } });
+    defer session.deinit();
+    var confirmed: std.ArrayList(u8) = .empty;
+    defer confirmed.deinit(a);
+    for ([_][]const u8{ "411111111111", "1111", "one two three" }) |part| {
+        confirmed.clearRetainingCapacity();
+        try confirmed.appendSlice(a, part);
+        const u = try session.update(&confirmed, false);
+        defer u.deinit(a);
+        try std.testing.expectEqualStrings("", u.confirmed_text);
+    }
+    const u = try session.flush();
+    defer u.deinit(a);
+    try std.testing.expectEqualStrings("[REDACTED:CARD] one two three", u.confirmed_text);
+    confirmed.clearRetainingCapacity();
+    try confirmed.appendSlice(a, "一二三四五六七八");
+    const cjk = try session.update(&confirmed, false);
+    defer cjk.deinit(a);
+    try std.testing.expectEqualStrings("一二三四", cjk.confirmed_text);
 }

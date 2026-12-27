@@ -178,6 +178,40 @@ pub const Redactor = struct {
         return out.toOwnedSlice(a);
     }
 
+    /// Keep unpublished input verbatim so a later, longer match can supersede
+    /// an earlier one. Numeric patterns span at most four space-separated
+    /// fields. Non-ASCII scalars also terminate these fields, except in URLs.
+    pub fn publish(self: *const Redactor, a: std.mem.Allocator, tail: *std.ArrayList(u8), final: bool) ![]u8 {
+        const raw = tail.items;
+        var cut = raw.len;
+        if (!final) {
+            var boundaries: [4]usize = @splat(0);
+            var count: usize = 0;
+            var url = false;
+            for (raw, 0..) |c, i| {
+                if (c == 'h' and (std.mem.startsWith(u8, raw[i..], "http://") or std.mem.startsWith(u8, raw[i..], "https://"))) url = true;
+                if (std.ascii.isWhitespace(c) or c == '<' or c == '>' or c == '"' or c == ')') url = false;
+                if (c == ' ' or (!url and c >= 0xc0)) {
+                    boundaries[count % 4] = i;
+                    count += 1;
+                }
+            }
+            cut = boundaries[count % 4];
+            if (cut == 0) return a.dupe(u8, "");
+        }
+        const hits = try self.matches(a, raw);
+        defer a.free(hits);
+        for (hits) |hit| {
+            if (hit.start >= cut) break;
+            if (hit.end > cut) cut = hit.start;
+        }
+        const out = try render(a, raw, hits, 0, std.mem.trimEnd(u8, raw[0..cut], " ").len);
+        const rest = std.mem.trimStart(u8, raw[cut..], " ");
+        std.mem.copyForwards(u8, raw[0..rest.len], rest);
+        tail.items.len = rest.len;
+        return out;
+    }
+
     pub fn redact(self: *const Redactor, a: std.mem.Allocator, text: []const u8) ![]u8 {
         const hits = try self.matches(a, text);
         defer a.free(hits);
