@@ -596,9 +596,13 @@ fn actionStream(ctx: *cli.BaseCommand.ParseContext) !void {
         return error.MissingOption;
     };
     const sample_rate: u32 = if (ctx.getOption("rate")) |rs| try std.fmt.parseInt(u32, rs, 10) else 16_000;
-    const step_ms: u32 = if (ctx.getOption("step-ms")) |ss| std.fmt.parseInt(u32, ss, 10) catch 1000 else 1000;
-    const agreement_n: usize = if (ctx.getOption("agreement-n")) |an| std.fmt.parseInt(usize, an, 10) catch 2 else 2;
-    const silence_commit_ms: u32 = if (ctx.getOption("silence-commit-ms")) |sc| std.fmt.parseInt(u32, sc, 10) catch 1200 else 1200;
+    const step_ms: u32 = if (ctx.getOption("step-ms")) |ss| try std.fmt.parseInt(u32, ss, 10) else 1000;
+    const agreement_n: usize = if (ctx.getOption("agreement-n")) |an| try std.fmt.parseInt(usize, an, 10) else 2;
+    if (step_ms == 0 or step_ms > 24000 or agreement_n < 2 or agreement_n > 8) {
+        ctx.setDiagnostic("expected --step-ms 1..24000 and --agreement-n 2..8");
+        return error.InvalidArgument;
+    }
+    const silence_commit_ms: u32 = if (ctx.getOption("silence-commit-ms")) |sc| try std.fmt.parseInt(u32, sc, 10) else 1200;
     const threads: usize = if (ctx.getOption("threads")) |ts| std.fmt.parseInt(usize, ts, 10) catch 4 else 4;
     const redact_cats = try parseRedactList(a, ctx);
     defer a.free(redact_cats);

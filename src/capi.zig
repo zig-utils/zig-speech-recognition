@@ -839,6 +839,7 @@ export fn zsr_stream_new_ex_v1(
     const out = out_stream orelse return mapError(error.InvalidArgument);
     const a = capiAllocator();
     speech.decode.decoder.validateLanguage(&h.model, if (language) |l| std.mem.span(l) else null, .transcribe) catch |err| return mapError(err);
+    if (agreement_n == 1 or agreement_n > 8 or step_ms > @min(@as(u32, h.model.hparams.n_audio_ctx) * 20, 24000)) return mapError(error.InvalidArgument);
     const sh = a.create(StreamHandle) catch return mapError(error.OutOfMemory);
     const lang_opt: ?[]const u8 = if (language) |l| blk: {
         const s = std.mem.span(l);
@@ -852,7 +853,7 @@ export fn zsr_stream_new_ex_v1(
         .owner = @constCast(h),
         .session = speech.StreamSession.init(a, &h.model, .{
             .step_ms = if (step_ms == 0) 1000 else step_ms,
-            .agreement_n = if (agreement_n < 2) 2 else @min(@as(usize, agreement_n), 8),
+            .agreement_n = if (agreement_n == 0) 2 else agreement_n,
             .silence_commit_ms = silence_commit_ms,
             .decode = .{
                 .language = lang_opt,

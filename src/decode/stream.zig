@@ -56,6 +56,8 @@ pub const StreamSession = struct {
     current_ids: std.ArrayList(u32) = .empty,
     combined: std.ArrayList(u32) = .empty,
     samples_since_decode: usize = 0,
+    activity_samples: usize = 0,
+    voiced_since_decode: bool = false,
     trailing_silence_samples: usize = 0,
     total_samples_seen: u64 = 0,
     prev_hypothesis: []u8 = &.{},
@@ -102,6 +104,8 @@ pub const StreamSession = struct {
         self.samples_since_decode = 0;
         self.trailing_silence_samples = 0;
         self.total_samples_seen = 0;
+        self.activity_samples = 0;
+        self.voiced_since_decode = false;
         if (self.prev_hypothesis.len > 0) {
             self.allocator.free(self.prev_hypothesis);
             self.prev_hypothesis = &.{};
@@ -134,28 +138,41 @@ pub const StreamSession = struct {
 
     fn consume(self: *StreamSession, samples: []const f32, committed: *std.ArrayList(u8)) !void {
         const a = self.allocator;
+        if (self.opts.agreement_n < 2 or self.opts.agreement_n > 8 or self.opts.step_ms == 0) return error.InvalidArgument;
+        if (samples.len == 0) return;
         const window = @min(@as(usize, self.model.hparams.n_audio_ctx) * 320, @max(800, @as(usize, self.opts.max_window_ms) * 16));
-        const step = @min(window, @max(3200, @as(usize, self.opts.step_ms) * 16));
+        const step = @as(usize, self.opts.step_ms) * 16;
+        if (step > window) return error.InvalidArgument;
+        const target = @as(usize, self.opts.silence_commit_ms) * 16;
         try @import("../audio/ingest.zig").validateSamples(samples);
         var remaining = samples;
         while (remaining.len != 0) {
-            const take = @min(remaining.len, step - self.samples_since_decode, window - self.pcm_buf.items.len);
+            const frame = if (target == 0) 160 else @min(160, target - self.trailing_silence_samples);
+            const take = @min(remaining.len, frame - self.activity_samples, step - self.samples_since_decode, window - self.pcm_buf.items.len);
             try self.pcm_buf.appendSlice(a, remaining[0..take]);
             self.samples_since_decode += take;
             self.total_samples_seen += take;
             remaining = remaining[take..];
+            self.activity_samples += take;
+            if (self.activity_samples == frame) {
+                const tail = self.pcm_buf.items[self.pcm_buf.items.len - frame ..];
+                const quiet = bufferRms(tail) < self.opts.silence_rms_threshold;
+                self.voiced_since_decode = self.voiced_since_decode or !quiet;
+                self.trailing_silence_samples = if (quiet) self.trailing_silence_samples + frame else 0;
+                self.activity_samples = 0;
+            }
             const rotate = self.pcm_buf.items.len == window;
-            if (self.samples_since_decode < step and !rotate) break;
-            const tail = self.pcm_buf.items[self.pcm_buf.items.len - self.samples_since_decode ..];
-            const quiet = bufferRms(tail) < self.opts.silence_rms_threshold;
-            self.trailing_silence_samples = if (quiet) self.trailing_silence_samples + self.samples_since_decode else 0;
+            const endpoint = target != 0 and self.trailing_silence_samples >= target;
+            if (self.samples_since_decode < step and !rotate and !endpoint) continue;
+            const voiced = self.voiced_since_decode or (self.activity_samples > 0 and bufferRms(self.pcm_buf.items[self.pcm_buf.items.len - self.activity_samples ..]) >= self.opts.silence_rms_threshold);
+            self.voiced_since_decode = false;
             self.samples_since_decode = 0;
-            if (quiet and self.prev_hypothesis.len == 0 and bufferRms(self.pcm_buf.items[self.context_samples..]) < self.opts.silence_rms_threshold) {
-                self.keepContext(@min(16000, window / 2));
+            if (!voiced and self.prev_hypothesis.len == 0 and bufferRms(self.pcm_buf.items[self.context_samples..]) < self.opts.silence_rms_threshold) {
+                if (endpoint) self.trailing_silence_samples = 0;
+                if (endpoint or self.pcm_buf.items.len >= 320) self.keepContext(if (endpoint) 0 else @min(16000, window / 2));
                 continue;
             }
-            const endpoint = quiet and self.opts.silence_commit_ms != 0 and self.trailing_silence_samples >= @as(usize, self.opts.silence_commit_ms) * 16;
-            if (!endpoint or self.prev_hypothesis.len == 0) try self.observe(try self.decodeCurrentBuffer(), committed);
+            if (!endpoint or voiced or self.prev_hypothesis.len == 0) try self.observe(try self.decodeCurrentBuffer(), committed);
             if (endpoint or rotate) {
                 try self.commitTail(committed);
                 self.keepContext(if (endpoint) 0 else @min(16000, window / 2));
@@ -168,6 +185,7 @@ pub const StreamSession = struct {
         std.mem.copyForwards(f32, self.pcm_buf.items[0..n], self.pcm_buf.items[self.pcm_buf.items.len - n ..]);
         self.pcm_buf.items.len = n;
         self.context_samples = n;
+        self.activity_samples = @min(self.activity_samples, n);
     }
 
     fn observe(self: *StreamSession, raw: []u8, committed: *std.ArrayList(u8)) !void {
@@ -514,4 +532,29 @@ test "stream combines original token IDs with the initial prompt and clears loop
     try session.capture(&.{ 4, 4, 4 }, true, 99);
     try session.commitTail(&out);
     try std.testing.expectEqualSlices(u32, &.{7}, try session.prompt());
+}
+
+test "stream checks agreement and honors 75 ms cadence and sub-step endpoints" {
+    const a = std.testing.allocator;
+    var m: wm_mod.WhisperModel = undefined;
+    m.hparams.n_audio_ctx = 1500;
+    var session = StreamSession.init(a, &m, .{ .step_ms = 75, .agreement_n = 1, .silence_commit_ms = 125 });
+    defer session.deinit();
+    const pcm: [2000]f32 = @splat(0);
+    try std.testing.expectError(error.InvalidArgument, session.pushPcm(&pcm));
+    session.opts.agreement_n = 9;
+    try std.testing.expectError(error.InvalidArgument, session.pushPcm(&pcm));
+    session.opts.agreement_n = 8;
+    const first = try session.pushPcm(pcm[0..1201]);
+    defer first.deinit(a);
+    try std.testing.expectEqual(1, session.samples_since_decode);
+    const last = try session.pushPcm(pcm[1201..]);
+    defer last.deinit(a);
+    try std.testing.expectEqual(0, session.pcm_buf.items.len);
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(a);
+    for (0..8) |i| {
+        try session.observe(try a.dupe(u8, "hello"), &out);
+        try std.testing.expectEqual(if (i == 7) @as(usize, 5) else 0, out.items.len);
+    }
 }

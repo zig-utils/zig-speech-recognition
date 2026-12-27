@@ -122,6 +122,7 @@ zsr_status_t zsr_detect_language_bytes_v1(const zsr_model_t *model, const uint8_
 void zsr_result_free_v1(zsr_result_v1 *result);
 
 /* Real-time LocalAgreement-N streaming sessions (16 kHz mono float32 PCM chunks).
+ * step_ms is 1..24000 (0 selects 1000), agreement_n is 2..8 (0 selects 2).
  * Each successful stream creation retains its model until stream_free.
  * The caller can release its own reference before the last stream ends.
  * Serialize access to each stream and do not mutate an active model. */
