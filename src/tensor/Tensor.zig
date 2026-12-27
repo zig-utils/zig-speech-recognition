@@ -92,6 +92,7 @@ pub const WeightMatrix = struct {
     bytes: []const u8 = &.{},
     owned: bool = true,
     lora: ?LoraAdapter = null,
+    gpu: ?*@import("metal.zig").Storage = null,
 
     pub fn initEmpty(allocator: std.mem.Allocator, rows: usize, cols: usize, qtype: QuantType) !WeightMatrix {
         const total_bytes = rows * qtype.rowBytes(cols);
@@ -107,6 +108,7 @@ pub const WeightMatrix = struct {
     }
 
     pub fn deinit(self: *WeightMatrix, allocator: std.mem.Allocator) void {
+        if (self.gpu) |gpu| gpu.destroy(allocator);
         if (self.owned and self.bytes.len > 0) allocator.free(@constCast(self.bytes));
         if (self.lora) |*l| l.deinit(allocator);
         self.* = .{};

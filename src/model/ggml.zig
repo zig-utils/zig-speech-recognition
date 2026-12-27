@@ -218,11 +218,14 @@ fn loadMatrix(allocator: std.mem.Allocator, qtype: quant.QuantType, rows: usize,
         .f16, .bf16 => @alignOf(f16),
         else => 1,
     };
+    const gpu = try @import("../tensor/metal.zig").Storage.create(allocator);
+    errdefer if (gpu) |g| g.destroy(allocator);
     if (borrow and ((@intFromPtr(payload.ptr) & (req_align - 1)) == 0)) {
         return .{
             .rows = rows,
             .cols = cols,
             .qtype = qtype,
+            .gpu = gpu,
             .bytes = payload,
             .owned = false,
         };
@@ -232,6 +235,7 @@ fn loadMatrix(allocator: std.mem.Allocator, qtype: quant.QuantType, rows: usize,
         .rows = rows,
         .cols = cols,
         .qtype = qtype,
+        .gpu = gpu,
         .bytes = buf,
         .owned = true,
     };

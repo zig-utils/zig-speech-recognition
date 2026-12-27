@@ -1,7 +1,7 @@
 //! Optional native Apple Metal GPU compute backend (`-Dmetal=true` on macOS).
 //! Compiles embedded vectorized MSL compute shaders (`matmul_f32`, `matmul_f16`, `matmul_q8_0`,
 //! `matmul_q4_0`, `matmul_q5_0`, `matmul_q5_1`) at runtime via Objective-C runtime (`objc_msgSend`)
-//! with persistent GPU weight/bias `MTLBuffer` caching and zero-allocation reusable unified-memory
+//! with model-owned GPU weight `MTLBuffer` caching and zero-allocation reusable unified-memory
 //! scratch buffers. Zero Xcode or C++ dependencies!
 const std = @import("std");
 const builtin = @import("builtin");
@@ -766,42 +766,33 @@ const Impl = if (enabled) struct {
     var pso_gemv_q6_k: id = null;
     var dummy_bias_buf: id = null;
 
-    // Persistent reusable unified-memory activation & output scratch buffers (zero per-call alloc!)
-    var scratch_x_buf: id = null;
-    var scratch_x_cap: usize = 0;
-    var scratch_y_buf: id = null;
-    var scratch_y_cap: usize = 0;
-
-    /// O(1) Fibonacci open-addressed GPU weight/bias MTLBuffer cache (2048 slots covers large-v3!).
-    const CacheEntry = struct {
-        ptr: usize = 0,
-        len: usize = 0,
-        buf: id = null,
+    // Independent leases let one caller encode while another waits for the GPU.
+    const Scratch = struct {
+        lock: std.Io.Mutex = .init,
+        x: Buffer = .{},
+        y: Buffer = .{},
+        weights: Buffer = .{},
+        bias: Buffer = .{},
     };
-    const CacheSize: usize = 2048;
-    const CacheMask: usize = CacheSize - 1;
-    var weight_cache: [CacheSize]CacheEntry = @splat(.{});
-
-    fn getOrCreateStaticBufLocked(ptr: *const anyopaque, len: usize) id {
-        const key_ptr = @intFromPtr(ptr);
-        const h: usize = @truncate(((key_ptr >> 4) ^ (len << 7)) *% 0x9e37_79b9_7f4a_7c15);
-        const base = h & CacheMask;
-        var empty_slot: ?usize = null;
-        for (0..8) |probe| {
-            const idx = (base + probe) & CacheMask;
-            const entry = weight_cache[idx];
-            if (entry.buf != null) {
-                if (entry.ptr == key_ptr and entry.len == len) return entry.buf;
-            } else if (empty_slot == null) {
-                empty_slot = idx;
-            }
+    const Buffer = struct {
+        buf: id = null,
+        cap: usize = 0,
+        fn upload(self: *Buffer, bytes: []const u8) id {
+            const buf = ensureScratchLocked(&self.buf, &self.cap, bytes.len) orelse return null;
+            const dst: [*]u8 = @ptrCast(send0(buf, sel_registerName("contents")) orelse return null);
+            @memcpy(dst[0..bytes.len], bytes);
+            return buf;
         }
-        const new_buf = sendNewBufBytes(device, sel_registerName("newBufferWithBytes:length:options:"), ptr, len, 0);
-        if (new_buf == null) return null;
-        const target = empty_slot orelse base;
-        if (weight_cache[target].buf != null) send1Void(weight_cache[target].buf, sel_registerName("release"));
-        weight_cache[target] = .{ .ptr = key_ptr, .len = len, .buf = new_buf };
-        return new_buf;
+    };
+    var lanes: [2]Scratch = @splat(.{});
+    var next_lane = std.atomic.Value(usize).init(0);
+
+    fn frozenBuffer(storage: *Storage, bytes: []const u8) id {
+        const io = std.Io.Threaded.global_single_threaded.io();
+        storage.lock.lockUncancelable(io);
+        defer storage.lock.unlock(io);
+        if (storage.buf == null) storage.buf = sendNewBufBytes(device, sel_registerName("newBufferWithBytes:length:options:"), bytes.ptr, bytes.len, 0);
+        return storage.buf;
     }
 
     fn ensureScratchLocked(buf: *id, cap: *usize, needed: usize) id {
@@ -870,6 +861,7 @@ const Impl = if (enabled) struct {
     }
 
     fn dispatchMatmul(
+        storage: ?*Storage,
         qtype: quant.QuantType,
         m: usize,
         n: usize,
@@ -906,23 +898,16 @@ const Impl = if (enabled) struct {
             else => return false,
         };
 
-        state_lock.lockUncancelable(std.Io.Threaded.global_single_threaded.io());
-        defer state_lock.unlock(std.Io.Threaded.global_single_threaded.io());
+        const lane = &lanes[next_lane.fetchAdd(1, .monotonic) % lanes.len];
+        const io = std.Io.Threaded.global_single_threaded.io();
+        lane.lock.lockUncancelable(io);
+        defer lane.lock.unlock(io);
 
-        const x_bytes_len = x.len * 4;
-        const y_bytes_len = y.len * 4;
-        const x_buf = ensureScratchLocked(&scratch_x_buf, &scratch_x_cap, x_bytes_len) orelse return false;
-        const y_buf = ensureScratchLocked(&scratch_y_buf, &scratch_y_cap, y_bytes_len) orelse return false;
-        const w_buf = getOrCreateStaticBufLocked(w_bytes.ptr, w_bytes.len) orelse return false;
-        const b_buf = if (bias) |b|
-            getOrCreateStaticBufLocked(b.ptr, b.len * 4) orelse return false
-        else
-            dummy_bias_buf;
-
+        const x_buf = lane.x.upload(std.mem.sliceAsBytes(x)) orelse return false;
+        const y_buf = ensureScratchLocked(&lane.y.buf, &lane.y.cap, y.len * 4) orelse return false;
+        const w_buf = (if (storage) |st| frozenBuffer(st, w_bytes) else lane.weights.upload(w_bytes)) orelse return false;
+        const b_buf = if (bias) |b| lane.bias.upload(std.mem.sliceAsBytes(b)) orelse return false else dummy_bias_buf;
         const sel_contents = sel_registerName("contents");
-        const x_dst_raw = send0(x_buf, sel_contents) orelse return false;
-        const x_dst: [*]f32 = @ptrCast(@alignCast(x_dst_raw));
-        @memcpy(x_dst[0..x.len], x);
 
         const cmd = send0(queue, sel_registerName("commandBuffer"));
         if (cmd == null) return false;
@@ -965,6 +950,9 @@ const Impl = if (enabled) struct {
         send1Void(cmd, sel_registerName("commit"));
         send1Void(cmd, sel_registerName("waitUntilCompleted"));
 
+        const StatusFn = *const fn (id, SEL) callconv(.c) usize;
+        const completed = 4; // MTLCommandBufferStatusCompleted
+        if (@as(StatusFn, @ptrCast(&objc_msgSend))(cmd, sel_registerName("status")) != completed) return false;
         const contents = send0(y_buf, sel_contents) orelse return false;
         const src_ptr: [*]const f32 = @ptrCast(@alignCast(contents));
         @memcpy(y, src_ptr[0..y.len]);
@@ -997,6 +985,27 @@ pub fn isAvailable() bool {
     return Impl.ensureInit();
 }
 
+/// One immutable checkpoint matrix owns one GPU buffer for its lifetime.
+/// Arbitrary caller buffers are uploaded afresh into the dispatch lease.
+pub const Storage = struct {
+    lock: std.Io.Mutex = .init,
+    buf: ?*anyopaque = null,
+
+    pub fn create(a: std.mem.Allocator) !?*Storage {
+        if (!enabled) return null;
+        const storage = try a.create(Storage);
+        storage.* = .{};
+        return storage;
+    }
+
+    pub fn destroy(self: *Storage, a: std.mem.Allocator) void {
+        if (comptime enabled) {
+            if (self.buf != null) Impl.send1Void(self.buf, Impl.sel_registerName("release"));
+        }
+        a.destroy(self);
+    }
+};
+
 pub fn matmul(
     qtype: quant.QuantType,
     m: usize,
@@ -1007,6 +1016,26 @@ pub fn matmul(
     bias: ?[]const f32,
     y: []f32,
 ) bool {
+    return matmulStored(null, qtype, m, n, k, x, w_bytes, bias, y);
+}
+
+pub fn matmulStored(
+    storage: ?*Storage,
+    qtype: quant.QuantType,
+    m: usize,
+    n: usize,
+    k: usize,
+    x: []const f32,
+    w_bytes: []const u8,
+    bias: ?[]const f32,
+    y: []f32,
+) bool {
+    if (comptime !enabled) return false;
+    if (!eligible(qtype, m, n, k)) return false;
+    return Impl.dispatchMatmul(storage, qtype, m, n, k, x, w_bytes, bias, y);
+}
+
+pub fn eligible(qtype: quant.QuantType, m: usize, n: usize, k: usize) bool {
     if (!enabled) return false;
     // Dispatch huge large-model M=1 Q8_0 vocab heads via SIMDgroup-cooperative GEMV, and large
     // encoder/prefill GEMMs via 2D Metal shaders; keep tiny M=1 hidden layers on zero-latency CPU!
@@ -1015,5 +1044,27 @@ pub fn matmul(
     } else if (m < 8 or m * n * k < 524_288) {
         return false;
     }
-    return Impl.dispatchMatmul(qtype, m, n, k, x, w_bytes, bias, y);
+    return switch (qtype) {
+        .f32, .f16, .bf16 => true,
+        .q8_0, .q4_0, .q4_1, .q5_0, .q5_1 => k % 32 == 0,
+        .q4_k, .q6_k => k % 256 == 0,
+        else => false,
+    };
+}
+
+test "a reused matrix address must reflect the new contents" {
+    const a = std.testing.allocator;
+    const x = try a.alloc(f32, 64 * 128);
+    defer a.free(x);
+    const y = try a.alloc(f32, 64 * 128);
+    defer a.free(y);
+    const w = try a.alloc(f32, 128 * 128);
+    defer a.free(w);
+    @memset(x, 1);
+    for ([_]f32{ 1, 2 }) |value| {
+        @memset(w, value);
+        if (!matmul(.f32, 64, 128, 128, x, std.mem.sliceAsBytes(w), null, y)) return error.SkipZigTest;
+
+        try std.testing.expectEqual(value * 128, y[0]);
+    }
 }

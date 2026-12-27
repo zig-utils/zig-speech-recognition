@@ -356,7 +356,7 @@ pub fn linearForwardEx(
     const full_range = (row_start == 0 and row_end == n);
 
     // Tier 3: Optional Apple Metal GPU dispatch (full matrix only)
-    if (full_range and metal.matmul(w.qtype, m, n, k, x, w.bytes, bias, y)) {
+    if (full_range and metal.matmulStored(w.gpu, w.qtype, m, n, k, x, w.bytes, bias, y)) {
         applyLoraResidual(m, w, x, y);
         return;
     }
@@ -602,9 +602,13 @@ pub fn linearForwardMultiEx(
 
     // Check if every target can share the quantized CPU fused path (no Metal / AMX override)
     const k = targets[0].w.cols;
-    var all_quant_same = !metal.enabled;
+    var all_quant_same = true;
     var use_q8_act = (k % 32 == 0) and (k <= 8192);
     for (targets) |t| {
+        if (metal.eligible(t.w.qtype, m, t.w.rows, t.w.cols)) all_quant_same = false;
+        if (comptime build_options.use_accelerate and builtin.os.tag == .macos) {
+            if (m >= 32 and m * t.w.rows * t.w.cols >= 262_144) all_quant_same = false;
+        }
         if (t.w.cols != k or t.w.qtype == .f32) all_quant_same = false;
         switch (t.w.qtype) {
             .q8_0, .q4_0, .q4_1, .q5_0, .q5_1 => {},
@@ -613,9 +617,6 @@ pub fn linearForwardMultiEx(
             },
             else => use_q8_act = false,
         }
-    }
-    if (comptime build_options.use_accelerate and builtin.os.tag == .macos) {
-        if (m >= 32) all_quant_same = false;
     }
     if (!all_quant_same) {
         for (targets) |t| linearForwardEx(m, t.w, x, t.bias, t.y, 0, t.w.rows, q8_scratch, n_threads);
