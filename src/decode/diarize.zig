@@ -340,6 +340,9 @@ fn cosineSim(a: *const [EMBED_DIM]f32, b: *const [EMBED_DIM]f32) f32 {
     return dot;
 }
 
+pub const unknown_speaker = std.math.maxInt(u32);
+
+/// Unvoiced spans receive unknown_speaker. Only evidence can claim a cluster.
 /// Assign speaker cluster IDs (`0, 1, 2, ...` ordered by first appearance) to each transcript segment.
 pub fn diarizeSegments(
     allocator: std.mem.Allocator,
@@ -351,10 +354,6 @@ pub fn diarizeSegments(
     const labels = try allocator.alloc(u32, n);
     errdefer allocator.free(labels);
     if (n == 0) return labels;
-    if (n == 1) {
-        labels[0] = 0;
-        return labels;
-    }
 
     const tables = &diarize_tables;
 
@@ -392,8 +391,74 @@ pub fn diarizeSegments(
     var work = Work{ .tables = tables, .samples = pcm_16k, .spans = segments, .out = embeds, .scratch = ffts[0..n_workers] };
     pool.parallelFor(n_workers, 1, n_workers, &work, Work.run);
 
-    try cluster(allocator, embeds, labels, opts);
+    const positions = try allocator.alloc(usize, n);
+    defer allocator.free(positions);
+    var count: usize = 0;
+    for (embeds, 0..) |*embedding, i| {
+        if (!(cosineSim(embedding, embedding) > 0)) continue;
+        positions[count] = i;
+        embeds[count] = embedding.*;
+        count += 1;
+    }
+    @memset(labels, unknown_speaker);
+    if (count == 0) return labels;
+    const valid = try allocator.alloc(u32, count);
+    defer allocator.free(valid);
+    try clusterWindows(allocator, embeds[0..count], valid, opts);
+    for (positions[0..count], valid) |i, id| labels[i] = id;
     return labels;
+}
+
+// Bound the quadratic linkage matrix to 8 MiB for long recordings.
+// Cluster a uniform time sample, then assign every other window to its
+// highest average cosine-similarity group (the linkage criterion).
+fn clusterWindows(a: std.mem.Allocator, embeds: []const [EMBED_DIM]f32, labels: []u32, opts: DiarizeOptions) !void {
+    const limit = @max(2048, opts.num_speakers);
+    if (embeds.len <= limit) return cluster(a, embeds, labels, opts);
+    const sample = try a.alloc([EMBED_DIM]f32, limit);
+    defer a.free(sample);
+    const ids = try a.alloc(u32, limit);
+    defer a.free(ids);
+    for (sample, 0..) |*v, i| v.* = embeds[i * (embeds.len - 1) / (limit - 1)];
+    try cluster(a, sample, ids, opts);
+    const groups = @as(usize, std.mem.max(u32, ids)) + 1;
+    const means = try a.alloc([EMBED_DIM]f32, groups);
+    defer a.free(means);
+    @memset(means, @splat(0));
+    const counts = try a.alloc(usize, groups);
+    defer a.free(counts);
+    @memset(counts, 0);
+    for (sample, ids) |*v, id| {
+        counts[id] += 1;
+        for (&means[id], v) |*m, x| m.* += x;
+    }
+    for (means, counts) |*mean, count| for (mean) |*m| {
+        m.* /= @as(f32, @floatFromInt(count));
+    };
+    @memset(counts, groups);
+    var next: usize = 0;
+    var index: usize = 0;
+    for (embeds, labels, 0..) |*v, *label, i| {
+        var best: usize = 0;
+        if (index < limit and i == index * (embeds.len - 1) / (limit - 1)) {
+            best = ids[index];
+            index += 1;
+        } else {
+            var score: f32 = -math.inf(f32);
+            for (means, 0..) |*mean, g| {
+                const sim = cosineSim(mean, v);
+                if (sim > score) {
+                    best = g;
+                    score = sim;
+                }
+            }
+        }
+        if (counts[best] == groups) {
+            counts[best] = next;
+            next += 1;
+        }
+        label.* = @intCast(counts[best]);
+    }
 }
 
 fn pair(i: usize, j: usize) usize {
@@ -562,4 +627,12 @@ test "diarizeSegments separates distinct pitch/timbre speakers cleanly" {
     for (0..4) |i| try std.testing.expectEqual(labels8[0], labels8[i]);
     for (4..8) |i| try std.testing.expectEqual(labels8[4], labels8[i]);
     try std.testing.expect(labels8[0] != labels8[4]);
+}
+
+test "diarization reserves no speaker for silence or short fillers" {
+    const a = std.testing.allocator;
+    const pcm: [16000]f32 = @splat(0);
+    const ids = try diarizeSegments(a, &pcm, &.{ .{ .start_ms = 0, .end_ms = 10 }, .{ .start_ms = 10, .end_ms = 1000 } }, .{ .num_speakers = 2 });
+    defer a.free(ids);
+    try std.testing.expectEqualSlices(u32, &.{ unknown_speaker, unknown_speaker }, ids);
 }
