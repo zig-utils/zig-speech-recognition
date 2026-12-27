@@ -67,6 +67,23 @@ async function serve() {
 try {
   using fixture = SpeechModel.synthetic()
   fixture.save(model, 'f32')
+  const recording = join(dir, 'repeat.wav')
+  const manifest = join(dir, 'repeat.tsv')
+  const report = join(dir, 'scores.jsonl')
+  await Bun.write(recording, wav)
+  await Bun.write(manifest, (recording + '\t"hello"\n').repeat(2))
+  const evaluation = cli(['eval', '-m', model, '--manifest', manifest, '--report', report, '--beam-size', '2', '--no-vad', '--json'])
+  assert.equal(evaluation.code, 0, evaluation.err)
+  assert.equal(JSON.parse(evaluation.out).files, 2)
+  const rows = (await Bun.file(report).text()).trim().split('\n').map(line => JSON.parse(line))
+  assert.deepEqual(rows.map(row => row.line), [1, 2])
+  assert.equal(rows[0].reference, '"hello"')
+  assert.equal(rows[0].settings.beam_size, 2)
+  assert.equal(rows[0].settings.use_vad, false)
+  assert.equal(rows[0].model, model)
+  assert.equal(typeof rows[0].timings.decode_ms, 'number')
+  assert.deepEqual(rows[0].score, rows[1].score)
+
   const args = ['stream', '-m', model, '--json']
   for (const input of [Buffer.alloc(0), Buffer.alloc(8000), pcm]) {
     const result = cli(args, input)
