@@ -48,6 +48,7 @@ const symbols = {
   zsr_last_error_v1: { args: [], returns: FFIType.ptr },
   zsr_model_load_file_v1: { args: [FFIType.ptr, FFIType.u64, FFIType.ptr], returns: FFIType.i32 },
   zsr_model_load_bytes_v1: { args: [FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.u64, FFIType.ptr], returns: FFIType.i32 },
+  zsr_model_load_bytes_with_vocab_v1: { args: [FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.u64, FFIType.ptr], returns: FFIType.i32 },
   zsr_model_new_synthetic_v1: { args: [FFIType.ptr], returns: FFIType.i32 },
   zsr_model_attach_lora_file_v1: { args: [FFIType.ptr, FFIType.ptr, FFIType.u64, FFIType.ptr], returns: FFIType.i32 },
   zsr_model_info_v1: { args: [FFIType.ptr, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
@@ -238,9 +239,26 @@ export interface StreamUpdate {
   audioCursorMs: number
 }
 
+function integer(name: string, value: number, min = 0, max = 0xffffffff): number {
+  if (!Number.isInteger(value) || value < min || value > max)
+    throw new RangeError(name + ' must be an integer from ' + min + ' through ' + max)
+  return value
+}
+
+function float(name: string, value: number): number {
+  if (!Number.isFinite(value) || !Number.isFinite(Math.fround(value)) || value < 0)
+    throw new RangeError(name + ' must be a finite nonnegative float32')
+  return value
+}
+
+function checkAudio(sampleRate: number, channels: number) {
+  integer('sampleRate', sampleRate, 1)
+  integer('channels', channels, 1, 255)
+}
+
 // Layout of zsr_transcribe_options_v1 on 64-bit platforms (96 bytes):
 // 0:  u32 size (96)
-// 4:  u8 task, beam_size, use_vad, dynamic_audio_ctx, word_timestamps, diarize, temperature_fallback, _pad0
+// 4:  u8 task, beam_size, use_vad, dynamic_audio_ctx, word_timestamps, diarize, temperature_fallback, without_timestamps
 // 12: f32 temperature
 // 16: u32 threads
 // 24: ptr language
@@ -248,7 +266,11 @@ export interface StreamUpdate {
 // 40: ptr hotwords
 // 48: ptr redact
 // 56: ptr draft_model
-// 64..96: u64 _reserved[4]
+// 64: u32 speakers, best_of
+// 72: f32 repetition_penalty
+// 76: u8 highpass, normalize, no_condition_on_prev, padding
+// 80: f32 patience, hotword_boost
+// 88: u32 vad_min_silence_ms, vad_speech_pad_ms
 function packOptions(opts?: TranscribeOptions): { buf: Uint8Array, refs: Uint8Array[] } {
   const buf = new Uint8Array(96)
   const view = new DataView(buf.buffer)
@@ -256,15 +278,17 @@ function packOptions(opts?: TranscribeOptions): { buf: Uint8Array, refs: Uint8Ar
 
   view.setUint32(0, 96, true)
   buf[4] = opts?.task === 'translate' ? 1 : 0
-  buf[5] = opts?.beamSize ?? 1
+  integer('maxLineWidth', opts?.maxLineWidth ?? 42)
+  integer('maxWordsPerCue', opts?.maxWordsPerCue ?? 0)
+  buf[5] = integer('beamSize', opts?.beamSize ?? 1, 1, 255)
   buf[6] = (opts?.useVad ?? true) ? 1 : 0
   buf[7] = (opts?.dynamicAudioCtx ?? true) ? 1 : 0
-  buf[8] = (opts?.wordTimestamps ?? false) ? 1 : 0
+  buf[8] = (opts?.wordTimestamps ?? (opts?.format === 'ass' || !!opts?.maxWordsPerCue)) ? 1 : 0
   buf[9] = (opts?.diarize ?? false) ? 1 : 0
   buf[10] = (opts?.temperatureFallback ?? true) ? 1 : 0
   buf[11] = (opts?.withoutTimestamps ?? false) ? 1 : 0
-  view.setFloat32(12, opts?.temperature ?? 0.0, true)
-  view.setUint32(16, opts?.threads ?? 4, true)
+  view.setFloat32(12, float('temperature', opts?.temperature ?? 0.0), true)
+  view.setUint32(16, integer('threads', opts?.threads ?? 4, 1), true)
 
   const setCStr = (offset: number, s?: string) => {
     if (!s) return
@@ -280,16 +304,16 @@ function packOptions(opts?: TranscribeOptions): { buf: Uint8Array, refs: Uint8Ar
   if (opts?.draftModel) {
     view.setBigUint64(56, opts.draftModel.rawHandle, true)
   }
-  view.setUint32(64, opts?.speakers ?? 0, true)
-  view.setUint32(68, opts?.bestOf ?? 1, true)
-  view.setFloat32(72, opts?.repetitionPenalty ?? 1.0, true)
+  view.setUint32(64, integer('speakers', opts?.speakers ?? 0), true)
+  view.setUint32(68, integer('bestOf', opts?.bestOf ?? 1, 1), true)
+  view.setFloat32(72, float('repetitionPenalty', opts?.repetitionPenalty ?? 1.0), true)
   buf[76] = (opts?.highpass ?? false) ? 1 : 0
   buf[77] = (opts?.normalize ?? false) ? 1 : 0
   buf[78] = (opts?.conditionOnPreviousText ?? true) ? 0 : 1
-  view.setFloat32(80, opts?.patience ?? 0.0, true)
-  view.setFloat32(84, opts?.hotwordBoost ?? 0.0, true)
-  view.setUint32(88, opts?.vadMinSilenceMs ?? 0, true)
-  view.setUint32(92, opts?.vadSpeechPadMs ?? 0, true)
+  view.setFloat32(80, float('patience', opts?.patience ?? 0.0), true)
+  view.setFloat32(84, float('hotwordBoost', opts?.hotwordBoost ?? 0.0), true)
+  view.setUint32(88, integer('vadMinSilenceMs', opts?.vadMinSilenceMs ?? 0), true)
+  view.setUint32(92, integer('vadSpeechPadMs', opts?.vadSpeechPadMs ?? 0), true)
   return { buf, refs }
 }
 
@@ -368,10 +392,13 @@ export class SpeechModel {
   }
 
   /** Load a Whisper model from an in-memory buffer. */
-  static loadBytes(bytes: Uint8Array, pathHint = 'model.bin'): SpeechModel {
+  static loadBytes(bytes: Uint8Array, pathHint = 'model.bin', vocabJson?: Uint8Array): SpeechModel {
     const hintBytes = encoder.encode(pathHint)
     const out = new BigUint64Array(1)
-    checkStatus(lib.symbols.zsr_model_load_bytes_v1(ptr(bytes), bytes.byteLength, ptr(hintBytes), hintBytes.byteLength, ptr(out)))
+    if (vocabJson)
+      checkStatus(lib.symbols.zsr_model_load_bytes_with_vocab_v1(ptr(bytes), bytes.byteLength, ptr(hintBytes), hintBytes.byteLength, ptr(vocabJson), vocabJson.byteLength, ptr(out)))
+    else
+      checkStatus(lib.symbols.zsr_model_load_bytes_v1(ptr(bytes), bytes.byteLength, ptr(hintBytes), hintBytes.byteLength, ptr(out)))
     return new SpeechModel(out[0]!)
   }
 
@@ -426,6 +453,7 @@ export class SpeechModel {
 
   /** Transcribe raw float32 PCM samples at arbitrary sample rate and channel count. */
   transcribePcm(samples: Float32Array, sampleRate = 16000, channels = 1, opts?: TranscribeOptions): Transcript {
+    checkAudio(sampleRate, channels)
     const { buf, refs } = packOptions(opts)
     const out = new BigUint64Array(1)
     checkStatus(lib.symbols.zsr_transcribe_pcm_f32_v1(Number(this.rawHandle) as any, ptr(samples), samples.length, sampleRate, channels, ptr(buf), ptr(out)))
@@ -435,6 +463,7 @@ export class SpeechModel {
 
   /** Transcribe raw 16-bit signed little-endian PCM (`Int16Array`) directly via SIMD ingest. */
   transcribePcmS16(samples: Int16Array, sampleRate = 16000, channels = 1, opts?: TranscribeOptions): Transcript {
+    checkAudio(sampleRate, channels)
     const { buf, refs } = packOptions(opts)
     const out = new BigUint64Array(1)
     checkStatus(lib.symbols.zsr_transcribe_pcm_s16le_v1(Number(this.rawHandle) as any, ptr(samples), samples.length, sampleRate, channels, ptr(buf), ptr(out)))
@@ -455,17 +484,17 @@ export class SpeechModel {
   createStream(stepMsOrOpts: number | StreamOptions = 1000): StreamSession {
     const out = new BigUint64Array(1)
     if (typeof stepMsOrOpts === 'number') {
-      checkStatus(lib.symbols.zsr_stream_new_v1(Number(this.rawHandle) as any, stepMsOrOpts, ptr(out)))
+      checkStatus(lib.symbols.zsr_stream_new_v1(Number(this.rawHandle) as any, integer('stepMs', stepMsOrOpts, 1), ptr(out)))
     }
     else {
       const langBytes = stepMsOrOpts.language ? encoder.encode(`${stepMsOrOpts.language}\0`) : null
       checkStatus(
         lib.symbols.zsr_stream_new_ex_v1(
           Number(this.rawHandle) as any,
-          stepMsOrOpts.stepMs ?? 1000,
-          stepMsOrOpts.agreementN ?? 2,
-          stepMsOrOpts.silenceCommitMs ?? 1200,
-          stepMsOrOpts.threads ?? 4,
+          integer('stepMs', stepMsOrOpts.stepMs ?? 1000, 1),
+          integer('agreementN', stepMsOrOpts.agreementN ?? 2, 2, 8),
+          integer('silenceCommitMs', stepMsOrOpts.silenceCommitMs ?? 1200),
+          integer('threads', stepMsOrOpts.threads ?? 4, 1),
           langBytes ? ptr(langBytes) : 0,
           ptr(out),
         ),
@@ -503,6 +532,7 @@ export class StreamSession {
 
   /** Push raw 16-bit signed little-endian PCM (`Int16Array`) at any sample rate/channel count via SIMD ingest. */
   pushPcmS16(samples: Int16Array, sampleRate = 16000, channels = 1): StreamUpdate {
+    checkAudio(sampleRate, channels)
     if (this.handle === 0n) throw new Error('StreamSession has already been freed')
     const out = new BigUint64Array(1)
     checkStatus(lib.symbols.zsr_stream_push_pcm_s16le_v1(Number(this.handle) as any, ptr(samples), samples.length, sampleRate, channels, ptr(out)))

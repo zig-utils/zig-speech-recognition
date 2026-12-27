@@ -51,3 +51,15 @@ test('stream retains its model beyond the owner disposal scope', () => {
   expect(stream.pushPcm(new Float32Array(3200).fill(0.1)).audioCursorMs).toBe(200)
   expect(stream.flush().audioCursorMs).toBe(200)
 })
+
+test('rejects narrowing and preserves verbose translation metadata', () => {
+  using model = SpeechModel.synthetic()
+  const pcm = new Float32Array(4000).fill(0.1)
+  for (const opts of [{ beamSize: 256 }, { threads: -1 }, { speakers: 1.5 }, { hotwordBoost: Infinity }, { temperature: NaN }])
+    expect(() => model.transcribePcm(pcm, 16000, 1, opts)).toThrow(RangeError)
+  expect(() => model.createStream({ agreementN: 9 })).toThrow(RangeError)
+  expect(() => model.transcribePcm(pcm, 16000, 256)).toThrow(RangeError)
+  const tr = model.transcribePcm(pcm, 16000, 1, { task: 'translate', useVad: false, threads: 1, format: 'verbose_json' })
+  const { formatted, ...original } = tr
+  expect(JSON.parse(formatted!)).toEqual(original)
+})
