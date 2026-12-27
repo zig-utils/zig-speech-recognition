@@ -364,7 +364,7 @@ pub fn linearForwardEx(
     // Tier 2: FP32 fast path (uses Apple Accelerate AMX when enabled, else multi-threaded 4x4 SIMD SGEMM!)
     if (full_range and w.qtype == .f32) {
         const wf = w.asF32().?;
-        const f32_workers = @min(@max(n_threads, 1), thread_pool.MaxWorkers);
+        const f32_workers: usize = @min(@max(n_threads, 1), thread_pool.MaxWorkers);
         const use_amx = (comptime build_options.use_accelerate and builtin.os.tag == .macos) and (m * n * k >= 16_384);
         if (!use_amx and f32_workers > 1 and m >= 8 and m * n * k >= 262_144) {
             const tile_m: usize = 8;
@@ -509,7 +509,7 @@ pub fn linearForwardEx(
     // Scale thread count proportionally to compute volume so tiny M=1 decoder projections
     // (e.g. 384x384 = 147k MACs, ~6 us on 1 core with ARM64 SDOT) run inline with ZERO
     // cross-core barrier overhead, while big encoder GEMMs & 51,865-row vocab head use all cores!
-    const eff_workers = @min(max_workers, work_macs / 786_432 + 1);
+    const eff_workers: usize = @min(max_workers, work_macs / 786_432 + 1);
     if (eff_workers <= 1) {
         linearQuantSlice(row_start, row_end, m, w, x, x_q8_all, q_row_bytes, bias, y);
     } else {
@@ -668,7 +668,7 @@ pub fn linearForwardMultiEx(
     const total_tiles = prefix_tiles[n_targs];
 
     const total_macs = m * total_tiles * tile_rows * k;
-    const eff_workers = @min(workers, total_macs / 786_432 + 1);
+    const eff_workers: usize = @min(workers, total_macs / 786_432 + 1);
     if (eff_workers <= 1) {
         for (targets[0..n_targs]) |t| {
             linearQuantSlice(0, t.w.rows, m, t.w, x, x_q8_all, q_row_bytes, t.bias, t.y);
@@ -967,4 +967,28 @@ test "Apple backend parity against scalar matrix products" {
         for (out, ref) |got, want| try std.testing.expectApproxEqAbs(want, got, 1e-5);
         std.debug.print("Metal F32 parity passed\n", .{});
     }
+}
+
+test "worker scheduling preserves full-width arithmetic for parallel projections" {
+    const a = std.testing.allocator;
+    const k = 256;
+    const n = 256;
+    const m = 48;
+    const x = try a.alloc(f32, m * k);
+    defer a.free(x);
+    @memset(x, 1);
+    const y = try a.alloc(f32, 2 * m * n);
+    defer a.free(y);
+    var w = try WeightMatrix.initEmpty(a, n, k, .f16);
+    defer w.deinit(a);
+    var dense = try WeightMatrix.initEmpty(a, n, k, .f32);
+    defer dense.deinit(a);
+    @memset(y, 42);
+    linearForward(4, &dense, x[0 .. 4 * k], null, y[0 .. 4 * n], 4);
+    for (y[0 .. 4 * n]) |v| try std.testing.expectEqual(0, v);
+    linearForward(m, &w, x, null, y[0 .. m * n], 4);
+    for (y[0 .. m * n]) |v| try std.testing.expectEqual(0, v);
+    @memset(y, 42);
+    linearForwardMulti(m, x, &.{ .{ .w = &w, .bias = null, .y = y[0 .. m * n] }, .{ .w = &w, .bias = null, .y = y[m * n ..] } }, 8);
+    for (y) |v| try std.testing.expectEqual(0, v);
 }
