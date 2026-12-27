@@ -230,7 +230,13 @@ pub const StreamSession = struct {
                 if (endpoint or self.pcm_buf.items.len >= 320) self.keepContext(if (endpoint) 0 else @min(16000, window / 2));
                 continue;
             }
-            if (!endpoint or voiced or self.prev_hypothesis.len == 0) try self.observe(try self.decodeCurrentBuffer(!endpoint and !rotate), committed);
+            if (!endpoint or voiced or self.prev_hypothesis.len == 0) {
+                const hyp = self.decodeCurrentBuffer(!endpoint and !rotate) catch |err| switch (err) {
+                    error.NeedMoreAudio => continue,
+                    else => return err,
+                };
+                try self.observe(hyp, committed);
+            }
             if (endpoint or rotate) {
                 try self.commitTail(committed);
                 self.keepContext(if (endpoint) 0 else @min(16000, window / 2));
@@ -360,12 +366,17 @@ pub const StreamSession = struct {
         defer committed.deinit(self.allocator);
         try self.consume(tail, &committed);
         const active = self.pcm_buf.items[self.context_samples..];
-        if (self.samples_since_decode != 0 and active.len >= 400 and self.pendingVoice())
+        if (active.len >= 400 and self.pendingVoice())
             try self.observe(try self.decodeCurrentBuffer(false), &committed);
         try appendText(self.allocator, &committed, self.prev_hypothesis[self.confirmed_prefix_len..]);
         const result = try self.update(&committed, true);
         self.reset();
         return result;
+    }
+
+    fn nextPage(tokens: []const u32, probabilities: []const f32) bool {
+        // A page boundary alone cannot authorize consuming any of the PCM.
+        return tokens.len != 0 and probabilities.len == tokens.len;
     }
 
     fn decodeCurrentBuffer(self: *StreamSession, slide: bool) ![]u8 {
@@ -393,11 +404,26 @@ pub const StreamSession = struct {
 
         var dec_opts = self.opts.decode;
         dec_opts.prompt_tokens = try self.prompt();
+        dec_opts.on_page = nextPage;
 
         const dur_ms: u32 = @intCast((self.pcm_buf.items.len - self.context_samples) / 16);
-        const res = try decoder.decodeWithScratch(self.allocator, self.model, cross_kv, dur_ms, dec_opts, &self.dec_scratch);
+        var res = try decoder.decodeWithScratch(self.allocator, self.model, cross_kv, dur_ms, dec_opts, &self.dec_scratch);
         defer res.deinit(self.allocator);
-        try self.capture(res.tokens, res.fallback_triggered, self.model.tokenizer.special.eot);
+        if ((res.incomplete() or res.text.len == 0) and self.prompt_tokens.items.len != 0) {
+            self.prompt_tokens.clearRetainingCapacity();
+            dec_opts.prompt_tokens = try self.prompt();
+            const fresh = try decoder.decodeWithScratch(self.allocator, self.model, cross_kv, dur_ms, dec_opts, &self.dec_scratch);
+            res.deinit(self.allocator);
+            res = fresh;
+        }
+        if (res.incomplete()) {
+            if (slide) {
+                self.voiced_since_decode = true;
+                return error.NeedMoreAudio;
+            }
+            return if (res.stopped_on_loop) error.RepetitionLoop else error.TokenBudgetExceeded;
+        }
+        try self.capture(res.tokens, res.discardHistory(), self.model.tokenizer.special.eot);
         const trimmed = std.mem.trim(u8, res.text, " \t\r\n");
         const prefix = self.prev_hypothesis[0..self.confirmed_prefix_len];
         if (slide and dur_ms >= 6000 and prefix.len != 0 and !res.fallback_triggered and std.ascii.startsWithIgnoreCase(trimmed, prefix)) {

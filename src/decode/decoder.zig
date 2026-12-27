@@ -59,6 +59,9 @@ pub const DecodeOptions = struct {
     without_timestamps: bool = false,
     max_initial_timestamp_ms: u32 = 1000,
     max_tokens: usize = 224,
+    /// A caller can explicitly request the next page of a greedy or sampled
+    /// decode, retaining the same attention state. The model context is hard.
+    on_page: ?*const fn ([]const u32, []const f32) bool = null,
     prompt_tokens: []const u32 = &.{},
     hotwords: ?*const hotwords_mod.HotwordTrie = null,
     /// Optional fast draft model (e.g. `tiny.en`) for lossless speculative decoding!
@@ -624,10 +627,11 @@ fn decodeOnce(
     const rng = prng.random();
     var sum_logprob: f64 = 0.0;
     var ended = false;
-    const max_steps = @min(opts.max_tokens, h.n_text_ctx -| prompt.len);
+    const capacity = h.n_text_ctx -| prompt.len;
+    var page_end = @min(opts.max_tokens, capacity);
 
     var hw_state: usize = 0;
-    for (0..max_steps) |_| {
+    while (tokens.items.len < page_end) {
         try opts.checkCancelled();
         applyRules(model, logits, tokens.items, opts, audio_duration_ms, hw_state);
         const picked = pickToken(logits, temp, rng);
@@ -644,7 +648,12 @@ fn decodeOnce(
 
         // Real-time repetition guard aborts looping hallucinations early
         if (hasRepetitionLoop(tokens.items)) break;
-        if (tokens.items.len == max_steps or self_kv.len + 1 >= h.n_text_ctx) break;
+        if (tokens.items.len == page_end) {
+            if (page_end == capacity) break;
+            const more = opts.on_page orelse break;
+            if (!more(tokens.items, probs.items)) break;
+            page_end += @min(capacity - page_end, opts.max_tokens);
+        }
 
         // Prune suppressed rows of the 51,865-row vocab head before computing `d_te`
         const vr = computeVocabRange(model, tokens.items, opts, audio_duration_ms);
@@ -664,7 +673,7 @@ fn decodeOnce(
         .language = lang_code,
         .language_prob = lang_prob,
         .avg_logprob = avg_lp,
-        .reached_limit = !ended and owned_tokens.len == max_steps,
+        .reached_limit = !ended and owned_tokens.len == page_end,
         .stopped_on_loop = hasRepetitionLoop(owned_tokens),
         .no_speech_prob = no_speech_prob,
         .compression_ratio = comp_ratio,
