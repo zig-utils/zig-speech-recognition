@@ -69,7 +69,7 @@ The decoder closes the handle on success, errors and cancellation. Zig callers
 can set `temp_dir` on a file or pipe source. Cancellation flags are checked
 between reads and packets. Use cancellable I/O to interrupt a blocked read.
 
-The [pinned zig-audio reader](https://github.com/zig-utils/zig-audio/tree/da9958b788d56fc691f62871af5100948f726385)
+The [pinned zig-audio reader](https://github.com/zig-utils/zig-audio/tree/6a51317ac9d2affdc132779f81c79fc58f9d402b)
 limits each Ogg packet, MP4 access unit and MP4 movie or fragment index to
 16 MiB. Each WebM track entry and Opus block is limited to 1 MiB. These bounds
 apply to individual records. A truncated final packet can cause an error
