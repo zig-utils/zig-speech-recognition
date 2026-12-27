@@ -325,7 +325,10 @@ fn handleRequest(context: *anyopaque, ctx: *http.Ctx, req: *const http.Request, 
     };
 
     const kind: JobKind = if (is_detect) .detect else if (is_translate) .translate else .transcribe;
-    const raw_q = extractRawAudioQuery(req.query);
+    const raw_q = extractRawAudioQuery(req.query) catch {
+        writeJsonError(res, 400, "Invalid audio query option");
+        return;
+    };
 
     // Admit bounded requests before any audio expansion.
     // and SSE (`stream=true`) can flush chunks live over the socket!
@@ -400,7 +403,20 @@ const RawAudioQuery = struct {
     max_words_per_cue: usize = 0,
 };
 
-fn extractRawAudioQuery(query: anytype) RawAudioQuery {
+fn boolean(s: []const u8) !bool {
+    if (std.ascii.eqlIgnoreCase(s, "true") or std.mem.eql(u8, s, "1")) return true;
+    if (std.ascii.eqlIgnoreCase(s, "false") or std.mem.eql(u8, s, "0")) return false;
+    return error.InvalidBoolean;
+}
+
+fn bounded(comptime T: type, s: []const u8, min: T, max: T) !T {
+    const value = if (T == f32) try std.fmt.parseFloat(T, s) else try std.fmt.parseInt(T, s, 10);
+    if (T == f32 and !std.math.isFinite(value)) return error.InvalidNumber;
+    if (value < min or value > max) return error.OutOfRange;
+    return value;
+}
+
+fn extractRawAudioQuery(query: anytype) !RawAudioQuery {
     var out = RawAudioQuery{};
     for (query) |qp| {
         if (std.ascii.eqlIgnoreCase(qp.key, "response_format") or std.ascii.eqlIgnoreCase(qp.key, "format")) {
@@ -410,17 +426,17 @@ fn extractRawAudioQuery(query: anytype) RawAudioQuery {
         } else if (std.ascii.eqlIgnoreCase(qp.key, "redact")) {
             out.redact = qp.value;
         } else if (std.ascii.eqlIgnoreCase(qp.key, "rate") or std.ascii.eqlIgnoreCase(qp.key, "sample_rate")) {
-            out.sample_rate = std.fmt.parseInt(u32, qp.value, 10) catch 16_000;
+            out.sample_rate = try bounded(u32, qp.value, 8000, 384000);
         } else if (std.ascii.eqlIgnoreCase(qp.key, "channels")) {
-            out.channels = std.fmt.parseInt(u8, qp.value, 10) catch 1;
+            out.channels = try bounded(u8, qp.value, 1, 32);
         } else if (std.ascii.eqlIgnoreCase(qp.key, "max_line_width")) {
-            out.max_line_width = std.fmt.parseInt(usize, qp.value, 10) catch 42;
+            out.max_line_width = try bounded(usize, qp.value, 1, 4096);
         } else if (std.ascii.eqlIgnoreCase(qp.key, "max_words_per_cue")) {
-            out.max_words_per_cue = std.fmt.parseInt(usize, qp.value, 10) catch 0;
+            out.max_words_per_cue = try bounded(usize, qp.value, 0, 4096);
         } else if (std.ascii.eqlIgnoreCase(qp.key, "diarize")) {
-            out.diarize = std.ascii.eqlIgnoreCase(qp.value, "true") or std.mem.eql(u8, qp.value, "1");
+            out.diarize = try boolean(qp.value);
         } else if (std.ascii.eqlIgnoreCase(qp.key, "word_timestamps")) {
-            out.word_timestamps = std.ascii.eqlIgnoreCase(qp.value, "true") or std.mem.eql(u8, qp.value, "1");
+            out.word_timestamps = try boolean(qp.value);
         }
     }
     return out;
@@ -674,6 +690,10 @@ fn executeTranscription(
         };
         const is_raw_pcm = containsIgnoreCase(content_type, "audio/pcm") or
             containsIgnoreCase(content_type, "audio/l16");
+        if (is_raw_pcm and body.len % (2 * @as(usize, raw_q.channels)) != 0) {
+            writeJsonError(res, 400, "Truncated PCM frame");
+            return false;
+        }
         const mono = if (is_raw_pcm)
             speech.audio.ingest.fromRawS16Le(a, body, raw_q.sample_rate, raw_q.channels, .{ .remove_dc = true }) catch {
                 writeJsonError(res, 400, "Failed to decode raw s16le PCM body");
@@ -759,46 +779,96 @@ fn executeTranscription(
         return false;
     };
 
-    const want_stream = if (form.getText("stream")) |s|
-        std.ascii.eqlIgnoreCase(s, "true") or std.mem.eql(u8, s, "1")
-    else
-        false;
-
-    const want_diarize = if (form.getText("diarize")) |s|
-        std.ascii.eqlIgnoreCase(s, "true") or std.mem.eql(u8, s, "1")
-    else
-        false;
-
-    const temperature: f32 = if (form.getText("temperature")) |t|
-        std.fmt.parseFloat(f32, t) catch 0.0
-    else
-        0.0;
-    const repetition_penalty: f32 = if (form.getText("repetition_penalty")) |rp|
-        std.fmt.parseFloat(f32, rp) catch 1.0
-    else
-        1.0;
-    const want_highpass = if (form.getText("highpass")) |s|
-        std.ascii.eqlIgnoreCase(s, "true") or std.mem.eql(u8, s, "1")
-    else
-        false;
-    const want_normalize = if (form.getText("normalize")) |s|
-        std.ascii.eqlIgnoreCase(s, "true") or std.mem.eql(u8, s, "1")
-    else
-        false;
-    const cond_prev = if (form.getText("condition_on_previous_text")) |s|
-        !(std.ascii.eqlIgnoreCase(s, "false") or std.mem.eql(u8, s, "0"))
-    else
-        true;
-    const dyn_ctx = if (form.getText("dynamic_audio_ctx")) |s|
-        !(std.ascii.eqlIgnoreCase(s, "false") or std.mem.eql(u8, s, "0"))
-    else
-        true;
-
+    const want_stream = if (form.getText("stream")) |v| boolean(v) catch {
+        writeJsonError(res, 400, "Invalid stream");
+        return false;
+    } else false;
+    const want_diarize = if (form.getText("diarize")) |v| boolean(v) catch {
+        writeJsonError(res, 400, "Invalid diarize");
+        return false;
+    } else false;
+    const want_highpass = if (form.getText("highpass")) |v| boolean(v) catch {
+        writeJsonError(res, 400, "Invalid highpass");
+        return false;
+    } else false;
+    const want_normalize = if (form.getText("normalize")) |v| boolean(v) catch {
+        writeJsonError(res, 400, "Invalid normalize");
+        return false;
+    } else false;
+    const cond_prev = if (form.getText("condition_on_previous_text")) |v| boolean(v) catch {
+        writeJsonError(res, 400, "Invalid condition_on_previous_text");
+        return false;
+    } else true;
+    const dyn_ctx = if (form.getText("dynamic_audio_ctx")) |v| boolean(v) catch {
+        writeJsonError(res, 400, "Invalid dynamic_audio_ctx");
+        return false;
+    } else true;
+    const without_ts = if (form.getText("without_timestamps")) |v| boolean(v) catch {
+        writeJsonError(res, 400, "Invalid without_timestamps");
+        return false;
+    } else false;
+    const disable_vad = if (form.getText("no_vad")) |v| boolean(v) catch {
+        writeJsonError(res, 400, "Invalid no_vad");
+        return false;
+    } else false;
+    const vad_filter = if (form.getText("vad_filter")) |v| boolean(v) catch {
+        writeJsonError(res, 400, "Invalid vad_filter");
+        return false;
+    } else true;
+    const no_vad = disable_vad or !vad_filter;
+    var vad_opts = speech.audio.vad.VadOptions{};
+    const temperature: f32 = if (form.getText("temperature")) |v| bounded(f32, v, 0, 2) catch {
+        writeJsonError(res, 400, "Invalid temperature");
+        return false;
+    } else 0;
+    const repetition_penalty: f32 = if (form.getText("repetition_penalty")) |v| bounded(f32, v, 0, 10) catch {
+        writeJsonError(res, 400, "Invalid repetition_penalty");
+        return false;
+    } else 1;
+    const hotword_boost: f32 = if (form.getText("hotword_boost")) |v| bounded(f32, v, 0, 100) catch {
+        writeJsonError(res, 400, "Invalid hotword_boost");
+        return false;
+    } else 2.5;
+    const num_speakers: usize = if (form.getText("speakers")) |v| bounded(usize, v, 0, 1024) catch {
+        writeJsonError(res, 400, "Invalid speakers");
+        return false;
+    } else 0;
+    const beam_size: usize = if (form.getText("beam_size")) |v| bounded(usize, v, 1, 32) catch {
+        writeJsonError(res, 400, "Invalid beam_size");
+        return false;
+    } else 1;
+    const best_of: usize = if (form.getText("best_of")) |v| bounded(usize, v, 1, 32) catch {
+        writeJsonError(res, 400, "Invalid best_of");
+        return false;
+    } else 1;
+    const patience: f32 = if (form.getText("patience")) |v| bounded(f32, v, 0.01, 10) catch {
+        writeJsonError(res, 400, "Invalid patience");
+        return false;
+    } else 1;
+    const max_line_width: usize = if (form.getText("max_line_width")) |v| bounded(usize, v, 1, 4096) catch {
+        writeJsonError(res, 400, "Invalid max_line_width");
+        return false;
+    } else 42;
+    const max_words_per_cue: usize = if (form.getText("max_words_per_cue")) |v| bounded(usize, v, 0, 4096) catch {
+        writeJsonError(res, 400, "Invalid max_words_per_cue");
+        return false;
+    } else 0;
+    if (form.getText("vad_min_silence_ms")) |v| vad_opts.min_silence_ms = bounded(u32, v, 0, 60000) catch {
+        writeJsonError(res, 400, "Invalid vad_min_silence_ms");
+        return false;
+    };
+    if (form.getText("vad_speech_pad_ms")) |v| vad_opts.speech_pad_ms = bounded(u32, v, 0, 60000) catch {
+        writeJsonError(res, 400, "Invalid vad_speech_pad_ms");
+        return false;
+    };
     var want_words = (out_fmt == .ass);
     if (form.getAll(a, "timestamp_granularities[]")) |grans| {
         defer a.free(grans);
         for (grans) |g| {
-            if (std.ascii.eqlIgnoreCase(g, "word")) want_words = true;
+            if (std.ascii.eqlIgnoreCase(g, "word")) want_words = true else if (!std.ascii.eqlIgnoreCase(g, "segment")) {
+                writeJsonError(res, 400, "Invalid timestamp granularity");
+                return false;
+            }
         }
     } else |_| {}
 
@@ -808,7 +878,10 @@ fn executeTranscription(
         var it = std.mem.tokenizeAny(u8, hw, ",;\n");
         while (it.next()) |w| {
             const trimmed = std.mem.trim(u8, w, " \t\r");
-            if (trimmed.len > 0) hotwords.append(a, trimmed) catch {};
+            if (trimmed.len > 0) hotwords.append(a, trimmed) catch {
+                writeJsonError(res, 500, "Out of memory");
+                return false;
+            };
         }
     }
 
@@ -821,55 +894,7 @@ fn executeTranscription(
         a.alloc(speech.decode.redact.RedactCategory, 0) catch unreachable;
     defer a.free(redact_cats);
 
-    const hotword_boost: f32 = if (form.getText("hotword_boost")) |hb|
-        std.fmt.parseFloat(f32, hb) catch 2.5
-    else
-        2.5;
-    var vad_opts = speech.audio.vad.VadOptions{};
-    if (form.getText("vad_min_silence_ms")) |ms| {
-        vad_opts.min_silence_ms = std.fmt.parseInt(u32, ms, 10) catch vad_opts.min_silence_ms;
-    }
-    if (form.getText("vad_speech_pad_ms")) |ms| {
-        vad_opts.speech_pad_ms = std.fmt.parseInt(u32, ms, 10) catch vad_opts.speech_pad_ms;
-    }
-
-    const num_speakers: usize = if (form.getText("speakers")) |sp_s|
-        std.fmt.parseInt(usize, sp_s, 10) catch 0
-    else
-        0;
-    const beam_size: usize = if (form.getText("beam_size")) |bs|
-        std.fmt.parseInt(usize, bs, 10) catch 1
-    else
-        1;
-    const best_of: usize = if (form.getText("best_of")) |bo|
-        std.fmt.parseInt(usize, bo, 10) catch 1
-    else
-        1;
-    const patience: f32 = if (form.getText("patience")) |pt|
-        std.fmt.parseFloat(f32, pt) catch 1.0
-    else
-        1.0;
-    const max_line_width: usize = if (form.getText("max_line_width")) |mlw|
-        std.fmt.parseInt(usize, mlw, 10) catch 42
-    else
-        42;
-    const max_words_per_cue: usize = if (form.getText("max_words_per_cue")) |mwc|
-        std.fmt.parseInt(usize, mwc, 10) catch 0
-    else
-        0;
     if (max_words_per_cue > 0) want_words = true;
-    const without_ts = if (form.getText("without_timestamps")) |s|
-        std.ascii.eqlIgnoreCase(s, "true") or std.mem.eql(u8, s, "1")
-    else
-        false;
-    const no_vad = (if (form.getText("no_vad")) |s|
-        std.ascii.eqlIgnoreCase(s, "true") or std.mem.eql(u8, s, "1")
-    else
-        false) or (if (form.getText("vad_filter")) |s|
-        std.ascii.eqlIgnoreCase(s, "false") or std.mem.eql(u8, s, "0")
-    else
-        false);
-
     const mono = speech.audio.ingest.loadMono16kFromBytes(a, file_field.data, .{
         .remove_dc = true,
         .highpass_80hz = want_highpass,
@@ -976,4 +1001,10 @@ test "parseHostIpv4 parses localhost and dotted-quad IPv4" {
     try std.testing.expectEqual([4]u8{ 127, 0, 0, 1 }, try parseHostIpv4("localhost"));
     try std.testing.expectEqual([4]u8{ 0, 0, 0, 0 }, try parseHostIpv4("0.0.0.0"));
     try std.testing.expectError(error.InvalidHost, parseHostIpv4("not-an-ip"));
+}
+
+test "reject malformed and nonfinite HTTP options" {
+    try std.testing.expectError(error.InvalidBoolean, boolean("yes"));
+    try std.testing.expectError(error.InvalidNumber, bounded(f32, "nan", 0, 2));
+    try std.testing.expectError(error.OutOfRange, bounded(usize, "33", 1, 32));
 }
