@@ -128,3 +128,28 @@ test "bounded windows cover uninterrupted speech once across arbitrary packet sp
         try std.testing.expectEqual(probe.next, w.position());
     }
 }
+
+test "onsets across VAD boundaries survive lookahead and EOF exactly once" {
+    const Probe = struct {
+        regions: usize = 0,
+        pub fn region(self: *@This(), pcm: []const f32, start: usize) !void {
+            const onset = 32000 * (self.regions + 1) - 800;
+            try std.testing.expect(start <= onset and start + pcm.len >= onset + 4800);
+            self.regions += 1;
+        }
+    };
+    const a = std.testing.allocator;
+    var w = Windows{ .a = a, .context = 32000, .options = .{ .max_chunk_ms = 2000, .merge_gap_ms = 200 } };
+    defer w.deinit();
+    const input = try a.alloc(f32, 69000);
+    defer a.free(input);
+    @memset(input, 0);
+    for ([_]usize{ 31200, 63200 }) |start| {
+        for (input[start..][0..4800], 0..) |*v, i| v.* = 0.25 * @sin(@as(f32, @floatFromInt(i)) * 0.137);
+    }
+    var probe = Probe{};
+    try w.push(input, &probe);
+    try std.testing.expectEqual(1, probe.regions);
+    try w.finish(&probe);
+    try std.testing.expectEqual(2, probe.regions);
+}

@@ -871,3 +871,35 @@ test "inference advances before EOF and closes with absolute time and bounded PC
     try std.testing.expectError(error.SessionClosed, session.push(&.{}));
     try std.testing.expectError(error.SessionClosed, session.finish());
 }
+
+test "callback-only publication bounds sensitive text and masks both sides of the cut" {
+    const a = std.testing.allocator;
+    var m = try wm_mod.initSynthetic(a, .{ .n_vocab = 64, .n_audio_ctx = 128, .n_audio_state = 16, .n_audio_head = 2, .n_audio_layer = 1, .n_text_ctx = 16, .n_text_state = 16, .n_text_head = 2, .n_text_layer = 1, .n_mels = 80 });
+    defer m.deinit(a);
+    const Probe = struct {
+        seen: usize = 0,
+        valid: bool = true,
+        fn emit(ctx: *anyopaque, seg: *const Segment) void {
+            const self: *@This() = @ptrCast(@alignCast(ctx));
+            self.valid = self.valid and seg.id == self.seen and std.mem.eql(u8, seg.text, if (seg.id == 15 or seg.id == 16) "[REDACTED:PHONE]" else "ok");
+            self.seen += 1;
+        }
+    };
+    var probe = Probe{};
+    var session = try Session.init(a, &m, .{ .callback_only = true, .redact = &.{.phone}, .segment_cb = .{ .ctx = &probe, .on_segment = Probe.emit } });
+    defer session.deinit();
+    for (0..100) |i| {
+        const text: []const u8 = if (i == 15) "555 867" else if (i == 16) "5309" else "ok";
+        try session.segments.append(a, .{ .id = @intCast(i), .start_ms = 0, .end_ms = 100, .text = try a.dupe(u8, text) });
+        session.segment_count += 1;
+        try session.publish(false);
+        try std.testing.expect(session.segments.items.len < 32);
+    }
+    try std.testing.expect(probe.seen > 0);
+    const summary = try session.finish();
+    defer summary.deinit(a);
+    try std.testing.expectEqual(100, summary.segment_count);
+    try std.testing.expectEqual(0, summary.segments.len);
+    try std.testing.expectEqual(100, probe.seen);
+    try std.testing.expect(probe.valid);
+}
