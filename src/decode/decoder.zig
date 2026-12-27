@@ -749,7 +749,7 @@ fn decodeBeamSearch(
     const max_finished: usize = @max(B, @as(usize, @intFromFloat(@ceil(@as(f32, @floatFromInt(B)) * @max(opts.patience, 1.0)))));
 
     const Beam = struct {
-        kv: SelfKVCache,
+        kv: ?SelfKVCache = null,
         tokens: std.ArrayList(u32) = .empty,
         probs: std.ArrayList(f32) = .empty,
         score: f64 = 0.0,
@@ -761,28 +761,12 @@ fn decodeBeamSearch(
         norm_score: f64,
     };
 
-    var beams = try allocator.alloc(Beam, B);
-    var init_b: usize = 0;
-    errdefer {
-        for (beams[0..init_b]) |*bm| {
-            bm.kv.deinit(allocator);
-            bm.tokens.deinit(allocator);
-            bm.probs.deinit(allocator);
-        }
-        allocator.free(beams);
-    }
-    for (0..B) |i| {
-        beams[i] = .{ .kv = try SelfKVCache.init(allocator, h.n_text_layer, h.n_text_ctx, h.n_text_state) };
-        init_b += 1;
-    }
-    defer {
-        for (beams) |*bm| {
-            bm.kv.deinit(allocator);
-            bm.tokens.deinit(allocator);
-            bm.probs.deinit(allocator);
-        }
-        allocator.free(beams);
-    }
+    var beams: [8]Beam = @splat(.{});
+    defer for (&beams) |*bm| {
+        if (bm.kv) |*kv| kv.deinit(allocator);
+        bm.tokens.deinit(allocator);
+        bm.probs.deinit(allocator);
+    };
 
     var finished: std.ArrayList(FinishedBeam) = .empty;
     defer {
@@ -798,21 +782,12 @@ fn decodeBeamSearch(
     var ws: engine.DecodeWorkspace = .{};
     defer ws.deinit(allocator);
 
-    // Pre-allocate scratch KV caches and token/prob buffers ONCE across all beam steps!
-    const scratch_kvs = try allocator.alloc(SelfKVCache, B);
-    var sk_init: usize = 0;
-    errdefer {
-        for (scratch_kvs[0..sk_init]) |*sk| sk.deinit(allocator);
-        allocator.free(scratch_kvs);
-    }
-    for (0..B) |i| {
-        scratch_kvs[i] = try SelfKVCache.init(allocator, h.n_text_layer, h.n_text_ctx, h.n_text_state);
-        sk_init += 1;
-    }
-    defer {
-        for (scratch_kvs) |*sk| sk.deinit(allocator);
-        allocator.free(scratch_kvs);
-    }
+    // Allocate a suffix only for a live beam, and scratch only on a fork.
+    const capacity = @min(h.n_text_ctx, prompt.len +| opts.max_tokens);
+    var scratch_kvs: [8]?SelfKVCache = @splat(null);
+    defer for (&scratch_kvs) |*slot| {
+        if (slot.*) |*kv| kv.deinit(allocator);
+    };
 
     var scratch_toks: [8]std.ArrayList(u32) = @splat(.empty);
     var scratch_probs: [8]std.ArrayList(f32) = @splat(.empty);
@@ -823,7 +798,6 @@ fn decodeBeamSearch(
         }
     }
 
-    beams[0].kv.copyPrefixFrom(&scratch.kv.?);
     @memcpy(logits, scratch.scores[0..h.n_vocab]);
     const no_speech_prob = scratch.silence;
     applyLogitRules(model, logits, &.{}, opts, audio_duration_ms);
@@ -841,7 +815,6 @@ fn decodeBeamSearch(
                 .norm_score = top_lps[i],
             });
         } else {
-            if (active_beams > 0) beams[active_beams].kv.copyPrefixFrom(&beams[0].kv);
             try beams[active_beams].tokens.append(allocator, top_ids[i]);
             try beams[active_beams].probs.append(allocator, @exp(top_lps[i]));
             beams[active_beams].score = top_lps[i];
@@ -859,12 +832,20 @@ fn decodeBeamSearch(
         cands.clearRetainingCapacity();
 
         for (0..active_beams) |bi| {
-            if (beams[bi].kv.len + 1 >= h.n_text_ctx or hasRepetitionLoop(beams[bi].tokens.items)) {
+            if (beams[bi].kv == null) {
+                beams[bi].kv = try SelfKVCache.init(allocator, h.n_text_layer, capacity, h.n_text_state);
+                beams[bi].kv.?.copyPrefixFrom(&scratch.kv.?);
+            }
+            if (beams[bi].kv.?.len + 1 >= h.n_text_ctx or hasRepetitionLoop(beams[bi].tokens.items)) {
                 const len_f: f64 = @floatFromInt(@max(beams[bi].tokens.items.len, 1));
                 const norm = beams[bi].score / math.pow(f64, len_f, @as(f64, opts.length_penalty));
-                try finished.append(allocator, .{
-                    .tokens = try allocator.dupe(u32, beams[bi].tokens.items),
-                    .probs = try allocator.dupe(f32, beams[bi].probs.items),
+                try finished.ensureUnusedCapacity(allocator, 1);
+                const toks = try allocator.dupe(u32, beams[bi].tokens.items);
+                errdefer allocator.free(toks);
+                const ps = try allocator.dupe(f32, beams[bi].probs.items);
+                finished.appendAssumeCapacity(.{
+                    .tokens = toks,
+                    .probs = ps,
                     .score = beams[bi].score,
                     .norm_score = norm,
                 });
@@ -872,7 +853,7 @@ fn decodeBeamSearch(
             }
             const last_t = beams[bi].tokens.items[beams[bi].tokens.items.len - 1];
             const bvr = computeVocabRange(model, beams[bi].tokens.items, opts, audio_duration_ms);
-            try engine.decodeTokensRangeWithWorkspace(allocator, &ws, model, &.{last_t}, cross_kv, &beams[bi].kv, logits, false, bvr.start, bvr.end, null, opts.n_threads);
+            try engine.decodeTokensRangeWithWorkspace(allocator, &ws, model, &.{last_t}, cross_kv, &beams[bi].kv.?, logits, false, bvr.start, bvr.end, null, opts.n_threads);
             applyLogitRules(model, logits, beams[bi].tokens.items, opts, audio_duration_ms);
             const kk = topKLogProbs(logits, B, &top_ids, &top_lps);
             const next_len_f: f64 = @floatFromInt(beams[bi].tokens.items.len + 1);
@@ -909,9 +890,13 @@ fn decodeBeamSearch(
                 if (finished.items.len < max_finished) {
                     const len_f: f64 = @floatFromInt(@max(p.tokens.items.len, 1));
                     const norm = cand.total_score / math.pow(f64, len_f, @as(f64, opts.length_penalty));
-                    try finished.append(allocator, .{
-                        .tokens = try allocator.dupe(u32, p.tokens.items),
-                        .probs = try allocator.dupe(f32, p.probs.items),
+                    try finished.ensureUnusedCapacity(allocator, 1);
+                    const toks = try allocator.dupe(u32, p.tokens.items);
+                    errdefer allocator.free(toks);
+                    const ps = try allocator.dupe(f32, p.probs.items);
+                    finished.appendAssumeCapacity(.{
+                        .tokens = toks,
+                        .probs = ps,
                         .score = cand.total_score,
                         .norm_score = norm,
                     });
@@ -930,11 +915,12 @@ fn decodeBeamSearch(
             const p = &beams[cand.parent];
             parent_uses[cand.parent] -= 1;
             if (parent_uses[cand.parent] == 0) {
-                std.mem.swap(SelfKVCache, &scratch_kvs[i], &p.kv);
+                std.mem.swap(?SelfKVCache, &scratch_kvs[i], &p.kv);
                 std.mem.swap(std.ArrayList(u32), &scratch_toks[i], &p.tokens);
                 std.mem.swap(std.ArrayList(f32), &scratch_probs[i], &p.probs);
             } else {
-                scratch_kvs[i].copyPrefixFrom(&p.kv);
+                if (scratch_kvs[i] == null) scratch_kvs[i] = try SelfKVCache.init(allocator, h.n_text_layer, capacity, h.n_text_state);
+                scratch_kvs[i].?.copyPrefixFrom(&p.kv.?);
                 scratch_toks[i].clearRetainingCapacity();
                 try scratch_toks[i].appendSlice(allocator, p.tokens.items);
                 scratch_probs[i].clearRetainingCapacity();
@@ -944,7 +930,7 @@ fn decodeBeamSearch(
 
         for (0..next_b) |i| {
             const cand = sel_cands[i];
-            std.mem.swap(SelfKVCache, &beams[i].kv, &scratch_kvs[i]);
+            std.mem.swap(?SelfKVCache, &beams[i].kv, &scratch_kvs[i]);
             std.mem.swap(std.ArrayList(u32), &beams[i].tokens, &scratch_toks[i]);
             std.mem.swap(std.ArrayList(f32), &beams[i].probs, &scratch_probs[i]);
             try beams[i].tokens.append(allocator, cand.tok);
@@ -989,8 +975,10 @@ fn decodeBeamSearch(
     else
         0.0;
 
+    const owned = try allocator.dupe(u32, best_toks);
+    errdefer allocator.free(owned);
     return .{
-        .tokens = try allocator.dupe(u32, best_toks),
+        .tokens = owned,
         .token_probs = try allocator.dupe(f32, best_probs),
         .text = text,
         .language = lang_code,
@@ -1258,4 +1246,22 @@ test "draft and greedy agree on budgets, log probabilities and loop rollback" {
         try std.testing.expectEqual(hasRepetitionLoop(greedy.tokens), greedy.fallback_triggered);
         try std.testing.expectEqual(greedy.fallback_triggered, spec.fallback_triggered);
     }
+}
+
+test "beam allocations are released once at every failure point" {
+    const a = std.testing.allocator;
+    var m = try wm_mod.initSynthetic(a, .{ .n_vocab = 64, .n_audio_ctx = 8, .n_audio_state = 16, .n_audio_head = 2, .n_audio_layer = 1, .n_text_ctx = 16, .n_text_state = 16, .n_text_head = 2, .n_text_layer = 1, .n_mels = 80 });
+    defer m.deinit(a);
+    var cross = try CrossKVCache.init(a, 1, 8, 16);
+    defer cross.deinit(a);
+    @memset(cross.k, 0);
+    @memset(cross.v, 0);
+    cross.enc_len = 8;
+    const Case = struct {
+        fn run(alloc: std.mem.Allocator, model: *const WhisperModel, kv: *const CrossKVCache) !void {
+            const result = try decodeChunk(alloc, model, kv, 100, .{ .n_threads = 1, .beam_size = 3, .max_tokens = 4, .temperature_fallback = false, .without_timestamps = true });
+            result.deinit(alloc);
+        }
+    };
+    try std.testing.checkAllAllocationFailures(a, Case.run, .{ &m, &cross });
 }
