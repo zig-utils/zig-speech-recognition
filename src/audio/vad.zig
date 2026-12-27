@@ -7,6 +7,7 @@ const math = std.math;
 pub const VadOptions = struct {
     /// Frame energy threshold above adaptive noise floor (dB).
     snr_threshold_db: f32 = 8.0,
+    silero_threshold: f32 = 0.5,
     /// Minimum absolute RMS energy to count as speech (avoids triggering on digital silence).
     min_rms: f32 = 0.0001,
     /// Minimum duration of a speech region to keep (ms).
@@ -47,6 +48,7 @@ pub fn detectSpeechSpans(
 
     const frame_len: usize = 480; // 30 ms at 16 kHz
     const hop: usize = 160; // 10 ms at 16 kHz
+    if (pcm_16k.len < @as(usize, opts.min_speech_ms) * 16) return allocator.alloc(SpeechSpan, 0);
     if (pcm_16k.len < frame_len) {
         var rms_acc: f64 = 0;
         for (pcm_16k) |s| rms_acc += @as(f64, s) * @as(f64, s);
@@ -62,11 +64,49 @@ pub fn detectSpeechSpans(
     const n_frames = (pcm_16k.len - frame_len) / hop + 1;
     const frame_rms = try allocator.alloc(f32, n_frames);
     defer allocator.free(frame_rms);
-    const frame_db = try allocator.alloc(f32, n_frames);
-    defer allocator.free(frame_db);
     const speech_flags = try allocator.alloc(bool, n_frames);
     defer allocator.free(speech_flags);
 
+    var state = Noise{};
+    score(&state, pcm_16k, frame_rms, speech_flags, opts);
+    return regions(allocator, pcm_16k.len, frame_rms, speech_flags, opts);
+}
+
+// A causal rolling histogram gives each frame a single, packet-independent
+// decision. A later loud speaker cannot change a previous onset.
+pub const Noise = struct {
+    bins: [121]u16 = @splat(0),
+    history: [300]u8 = undefined,
+    cursor: usize = 0,
+    count: usize = 0,
+
+    fn threshold(self: *Noise, db: f32, margin: f32) f32 {
+        const bin: u8 = @intFromFloat(std.math.clamp(db + 120, 0, 120));
+        if (self.count == self.history.len) self.bins[self.history[self.cursor]] -= 1 else self.count += 1;
+        self.history[self.cursor] = bin;
+        self.cursor = (self.cursor + 1) % self.history.len;
+        self.bins[bin] += 1;
+        var low: f32 = -120;
+        var high: f32 = -120;
+        var total: usize = 0;
+        for (self.bins, 0..) |n, i| {
+            const level = @as(f32, @floatFromInt(i)) - 120;
+            if (total <= self.count * 15 / 100) low = level;
+            total += n;
+            if (total > self.count * 95 / 100) {
+                high = level;
+                break;
+            }
+        }
+        return if (high - low < 4 and high < -42) low + margin else @min(low + margin, high - 12);
+    }
+};
+
+pub fn score(noise: *Noise, pcm_16k: []const f32, frame_rms: []f32, speech_flags: []bool, opts: VadOptions) void {
+    const frame_len: usize = 480;
+    const hop: usize = 160;
+    const n_frames = frame_rms.len;
+    if (n_frames == 0) return;
     // 1. Sliding 10ms hop-block SIMD RMS, log-energy (dB), and ZCR:
     //    Each 30ms frame (`frame_len = 3 * hop`) sums 3 consecutive non-overlapping 10ms hop blocks,
     //    scanning every audio sample ONCE instead of 3x (~3x faster VAD on hour-long recordings!).
@@ -109,60 +149,22 @@ pub fn detectSpeechSpans(
 
         const rms: f32 = @floatCast(@sqrt(sq * inv_frame_f64));
         frame_rms[fi] = rms;
-        frame_db[fi] = 20.0 * @log10(@max(rms, 1e-6));
+        const db = 20.0 * @log10(@max(rms, 1e-6));
+        const threshold = noise.threshold(db, opts.snr_threshold_db);
         const zcr = @as(f32, @floatFromInt(zc)) * inv_frame_f32;
         // Human speech typically has ZCR in [0.005, 0.45]; pure ultra-high hiss > 0.55 is non-speech
-        speech_flags[fi] = rms > 0 and rms >= opts.min_rms and zcr <= 0.55;
+        speech_flags[fi] = rms > 0 and rms >= opts.min_rms and zcr <= 0.55 and db >= threshold;
 
         h0 = h1;
         h1 = h2;
     }
+}
 
-    // 2. Estimate noise floor (15th percentile) & speech peak (95th percentile) via zero-alloc
-    //    O(N) 256-bin histogram over [-120 dB, 0 dB] (eliminates O(N log N) sort & multi-MB dupe!)
-    var hist: [256]usize = @splat(0);
-    const db_min: f32 = -120.0;
-    const db_span: f32 = 120.0;
-    const inv_bin: f32 = 255.0 / db_span;
-    for (frame_db) |db| {
-        const clamped = std.math.clamp(db, db_min, 0.0);
-        const bin: usize = @intFromFloat((clamped - db_min) * inv_bin);
-        hist[@min(bin, 255)] += 1;
-    }
-    const target_p15 = n_frames * 15 / 100;
-    const target_p95 = n_frames * 95 / 100;
-    var p15_db: f32 = db_min;
-    var p95_db: f32 = 0.0;
-    var cum: usize = 0;
-    var found_p15 = false;
-    for (hist, 0..) |cnt, b| {
-        cum += cnt;
-        const bin_db = db_min + (@as(f32, @floatFromInt(b)) + 0.5) * (db_span / 256.0);
-        if (!found_p15 and cum > target_p15) {
-            p15_db = bin_db;
-            found_p15 = true;
-        }
-        if (cum > target_p95) {
-            p95_db = bin_db;
-            break;
-        }
-    }
-
-    // Adaptive threshold: stays well above noise floor without discarding quiet speech
-    // Low-gain stationary backgrounds lack speech dynamics. Do not lower
-    // the noise threshold below their measured floor.
-    const dynamic_thresh_db = if (p95_db - p15_db < 4 and p95_db < -42)
-        p15_db + opts.snr_threshold_db
-    else
-        @min(p15_db + opts.snr_threshold_db, p95_db - 12.0);
-    for (0..n_frames) |fi| {
-        if (speech_flags[fi]) {
-            speech_flags[fi] = frame_db[fi] >= dynamic_thresh_db;
-        }
-    }
-
-    // 3. Hysteresis state machine with hangover & minimum duration filtering
-    const min_speech_frames = std.math.divCeil(u32, opts.min_speech_ms, 10) catch unreachable;
+pub fn regions(allocator: std.mem.Allocator, length: usize, frame_rms: []const f32, speech_flags: []const bool, opts: VadOptions) ![]SpeechSpan {
+    const hop: usize = 160;
+    const frame_len: usize = 480;
+    const n_frames = frame_rms.len;
+    const minimum = @as(usize, opts.min_speech_ms) * 16;
     const min_silence_frames = std.math.divCeil(u32, opts.min_silence_ms, 10) catch unreachable;
     const pad_samples: usize = (@as(usize, opts.speech_pad_ms) * 16_000) / 1000;
 
@@ -184,9 +186,9 @@ pub fn detectSpeechSpans(
             silence_run += 1;
             if (silence_run >= min_silence_frames) {
                 const end_f = fi - silence_run + 1;
-                if (end_f - start_f >= min_speech_frames) {
+                if ((end_f - start_f - 1) * hop + frame_len >= minimum) {
                     const s = if (start_f * hop > pad_samples) start_f * hop - pad_samples else 0;
-                    const e = @min(pcm_16k.len, end_f * hop + frame_len + pad_samples);
+                    const e = @min(length, (end_f - 1) * hop + frame_len + pad_samples);
                     try raw_spans.append(allocator, .{ .start_sample = s, .end_sample = e });
                 }
                 in_speech = false;
@@ -196,9 +198,9 @@ pub fn detectSpeechSpans(
     }
     if (in_speech) {
         const end_f = n_frames - silence_run;
-        if (end_f > start_f and end_f - start_f >= min_speech_frames) {
+        if (end_f > start_f and (end_f - start_f - 1) * hop + frame_len >= minimum) {
             const s = if (start_f * hop > pad_samples) start_f * hop - pad_samples else 0;
-            const e = @min(pcm_16k.len, end_f * hop + frame_len + pad_samples);
+            const e = @min(length, (end_f - 1) * hop + frame_len + pad_samples);
             try raw_spans.append(allocator, .{ .start_sample = s, .end_sample = e });
         }
     }
@@ -212,7 +214,7 @@ pub fn validate(pcm: []const f32, opts: VadOptions) !void {
 }
 
 fn validateOptions(opts: VadOptions) !void {
-    if (opts.max_chunk_ms < 32 or !math.isFinite(opts.min_rms) or opts.min_rms < 0 or !math.isFinite(opts.snr_threshold_db)) return error.InvalidVadOptions;
+    if (!(opts.silero_threshold > 0 and opts.silero_threshold <= 1) or opts.max_chunk_ms < 32 or !math.isFinite(opts.min_rms) or opts.min_rms < 0 or !math.isFinite(opts.snr_threshold_db)) return error.InvalidVadOptions;
 }
 
 /// Both VAD engines use the same non-overlapping, capacity-bounded partitions.
@@ -247,7 +249,7 @@ pub fn mergeAndSplit(allocator: std.mem.Allocator, raw: []const SpeechSpan, fram
             var best_f = f_hi;
             var best_e: f32 = math.inf(f32);
             for (f_lo..f_hi + 1) |fi| {
-                if (frame_rms[fi] < best_e) {
+                if (frame_rms[fi] <= best_e) {
                     best_e = frame_rms[fi];
                     best_f = fi;
                 }
@@ -309,4 +311,14 @@ test "adaptive VAD tracks gain, rejects stationary low noise and bounds padded s
     defer a.free(quiet);
     try std.testing.expectEqual(0, quiet.len);
     try std.testing.expectError(error.InvalidVadOptions, detectSpeechSpans(a, &pcm, .{ .max_chunk_ms = 0 }));
+}
+
+test "minimum speech is measured across the full support of each frame" {
+    const a = std.testing.allocator;
+    const pcm: [4320]f32 = @splat(0.1);
+    for ([_]usize{ 479, 480, 3999, 4000, 4320 }) |len| {
+        const spans = try detectSpeechSpans(a, pcm[0..len], .{});
+        defer a.free(spans);
+        try std.testing.expectEqual(@as(usize, @intFromBool(len >= 4000)), spans.len);
+    }
 }

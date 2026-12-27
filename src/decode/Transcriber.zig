@@ -203,7 +203,10 @@ pub const Session = struct {
             vad_opts.speech_pad_ms = @min(vad_opts.speech_pad_ms, 120);
         }
 
-        if (opts.use_vad) try vad_mod.validate(&.{}, vad_opts);
+        if (opts.use_vad) {
+            try vad_mod.validate(&.{}, vad_opts);
+            if (@max(vad_opts.min_speech_ms, vad_opts.min_silence_ms, vad_opts.speech_pad_ms, vad_opts.merge_gap_ms) > context_ms) return error.InvalidVadOptions;
+        }
         var self = Session{
             .allocator = allocator,
             .model = model,

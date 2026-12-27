@@ -14,6 +14,8 @@ pub const Windows = struct {
     recurrent: Silero.State = .{},
     fft: ?audio.FFT = null,
     scores: std.ArrayList(f32) = .empty,
+    flags: std.ArrayList(bool) = .empty,
+    noise: vad.Noise = .{},
     pcm: std.ArrayList(f32) = .empty,
     base: usize = 0,
     committed: usize = 0,
@@ -22,6 +24,7 @@ pub const Windows = struct {
     pub fn deinit(self: *Windows) void {
         self.pcm.deinit(self.a);
         self.scores.deinit(self.a);
+        self.flags.deinit(self.a);
         if (self.fft) |*fft| fft.deinit();
     }
 
@@ -35,7 +38,7 @@ pub const Windows = struct {
         while (rest.len != 0) {
             // A fixed cut needs one complete feature frame of lookahead
             // to avoid stranding a sub-frame tail at EOF.
-            const need = if (self.options != null) self.context - self.added else self.context + 400 - self.pcm.items.len;
+            const need = if (self.options != null) @min(self.context, 8000) - self.added else self.context + 400 - self.pcm.items.len;
             const n = @min(rest.len, need);
             try self.pcm.appendSlice(self.a, rest[0..n]);
             self.added += n;
@@ -48,9 +51,9 @@ pub const Windows = struct {
         if (self.pcm.items.len != 0) try self.process(true, receiver);
     }
 
-    fn drop(list: *std.ArrayList(f32), n: usize) void {
+    fn drop(list: anytype, n: usize) void {
         const tail = list.items[n..];
-        std.mem.copyForwards(f32, list.items[0..tail.len], tail);
+        std.mem.copyForwards(@TypeOf(tail[0]), list.items[0..tail.len], tail);
         list.items.len = tail.len;
     }
 
@@ -58,7 +61,7 @@ pub const Windows = struct {
         self.added = 0;
         const pcm = self.pcm.items;
         const opts = self.options orelse {
-            const first = if (!final) self.context else if (pcm.len > self.context) pcm.len / 2 else pcm.len;
+            const first = if (!final) self.context else if (pcm.len > self.context) pcm.len - 400 else pcm.len;
             try receiver.region(pcm[0..first], self.base);
             if (final and first < pcm.len) try receiver.region(pcm[first..], self.base + first);
             const used = if (final) pcm.len else first;
@@ -74,8 +77,15 @@ pub const Windows = struct {
             const start = self.scores.items.len;
             const fresh = try self.scores.addManyAsSlice(self.a, (len + 511) / 512 - start);
             sv.score(pcm[start * 512 .. len], fresh, &self.recurrent, &self.fft.?);
-            break :blk try Silero.spansFromScores(self.a, self.scores.items, len, 0.5, opts);
-        } else try vad.detectSpeechSpans(self.a, pcm[0..len], opts);
+            break :blk try Silero.spansFromScores(self.a, self.scores.items, len, opts.silero_threshold, opts);
+        } else if (len < 480) try vad.detectSpeechSpans(self.a, pcm[0..len], opts) else blk: {
+            const start = self.scores.items.len;
+            const count = (len - 480) / hop + 1;
+            try self.scores.resize(self.a, count);
+            try self.flags.resize(self.a, count);
+            vad.score(&self.noise, pcm[start * hop .. len], self.scores.items[start..], self.flags.items[start..], opts);
+            break :blk try vad.regions(self.a, len, self.scores.items, self.flags.items, opts);
+        };
         defer self.a.free(spans);
 
         // Keep an unconfirmed onset, the VAD hangover, and padding. A last
@@ -95,7 +105,9 @@ pub const Windows = struct {
             self.committed = self.base + span.end_sample;
         }
         const used = if (final) len else @max(keep, self.committed - self.base) / hop * hop;
-        if (self.neural != null) drop(&self.scores, if (final) self.scores.items.len else used / 512);
+        const frames = if (final) self.scores.items.len else @min(self.scores.items.len, used / hop);
+        drop(&self.scores, frames);
+        if (self.neural == null) drop(&self.flags, frames);
         self.base += used;
         self.committed = @max(self.committed, self.base);
         drop(&self.pcm, used);
