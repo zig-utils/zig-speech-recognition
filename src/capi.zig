@@ -142,7 +142,7 @@ fn mapError(err: anyerror) Status {
         error.InvalidAudio, error.AudioTooShort => .invalid_audio,
         error.InvalidModel, error.InvalidGgml, error.InvalidGguf, error.InvalidSafetensors => .invalid_model,
         error.UnsupportedFormat, error.UnsupportedQuantType => .unsupported,
-        error.InvalidArgument => .invalid_argument,
+        error.InvalidRedactionCategory, error.InvalidArgument => .invalid_argument,
         else => .io_error,
     };
 }
@@ -354,7 +354,7 @@ fn parseCOpts(
     opts_ptr: ?*const TranscribeOptionsC,
     hotwords_out: *std.ArrayList([]const u8),
     redact_out: *std.ArrayList(speech.decode.redact.RedactCategory),
-) speech.TranscribeOptions {
+) !speech.TranscribeOptions {
     var out = speech.TranscribeOptions{};
     const c = opts_ptr orelse return out;
     out.task = if (c.task == 1) .translate else .transcribe;
@@ -387,15 +387,14 @@ fn parseCOpts(
         var it = std.mem.tokenizeAny(u8, std.mem.span(hw), ",;\n");
         while (it.next()) |tok| {
             const tr = std.mem.trim(u8, tok, " \t\r");
-            if (tr.len > 0) hotwords_out.append(a, tr) catch {};
+            if (tr.len > 0) try hotwords_out.append(a, tr);
         }
         out.hotwords = hotwords_out.items;
     }
     if (c.redact) |rc| {
-        if (speech.decode.redact.RedactCategory.parseList(a, std.mem.span(rc))) |parsed| {
-            defer a.free(parsed);
-            redact_out.appendSlice(a, parsed) catch {};
-        } else |_| {}
+        const parsed = try speech.decode.redact.RedactCategory.parseList(a, std.mem.span(rc));
+        defer a.free(parsed);
+        try redact_out.appendSlice(a, parsed);
         out.redact = redact_out.items;
     }
     if (c.draft_model) |dm| out.draft_model = &dm.model;
@@ -520,7 +519,7 @@ export fn zsr_transcribe_pcm_f32_v1(
     defer hw.deinit(a);
     var rc: std.ArrayList(speech.decode.redact.RedactCategory) = .empty;
     defer rc.deinit(a);
-    const t_opts = parseCOpts(a, opts, &hw, &rc);
+    const t_opts = parseCOpts(a, opts, &hw, &rc) catch |err| return mapError(err);
 
     const tr = speech.decode.Transcriber.transcribePcm16k(a, &h.model, mono.samples, t_opts) catch |err| return mapError(err);
     defer tr.deinit(a);
@@ -554,7 +553,7 @@ export fn zsr_transcribe_pcm_s16le_v1(
     defer hw.deinit(a);
     var rc: std.ArrayList(speech.decode.redact.RedactCategory) = .empty;
     defer rc.deinit(a);
-    const t_opts = parseCOpts(a, opts, &hw, &rc);
+    const t_opts = parseCOpts(a, opts, &hw, &rc) catch |err| return mapError(err);
 
     const tr = speech.decode.Transcriber.transcribePcm16k(a, &h.model, mono.samples, t_opts) catch |err| return mapError(err);
     defer tr.deinit(a);
@@ -659,7 +658,7 @@ export fn zsr_transcribe_bytes_v1(
     defer hw.deinit(a);
     var rc: std.ArrayList(speech.decode.redact.RedactCategory) = .empty;
     defer rc.deinit(a);
-    const t_opts = parseCOpts(a, opts, &hw, &rc);
+    const t_opts = parseCOpts(a, opts, &hw, &rc) catch |err| return mapError(err);
 
     const tr = speech.decode.Transcriber.transcribePcm16k(a, &h.model, mono.samples, t_opts) catch |err| return mapError(err);
     defer tr.deinit(a);
@@ -693,7 +692,7 @@ export fn zsr_transcribe_file_v1(
     defer hw.deinit(a);
     var rc: std.ArrayList(speech.decode.redact.RedactCategory) = .empty;
     defer rc.deinit(a);
-    const t_opts = parseCOpts(a, opts, &hw, &rc);
+    const t_opts = parseCOpts(a, opts, &hw, &rc) catch |err| return mapError(err);
 
     const tr = speech.decode.Transcriber.transcribePcm16k(a, &h.model, mono.samples, t_opts) catch |err| return mapError(err);
     defer tr.deinit(a);

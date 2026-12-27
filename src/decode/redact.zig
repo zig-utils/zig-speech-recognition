@@ -44,7 +44,7 @@ pub const RedactCategory = enum {
                 if (std.mem.indexOfScalar(RedactCategory, out.items, c) == null) {
                     try out.append(allocator, c);
                 }
-            }
+            } else if (tok.len != 0) return error.InvalidRedactionCategory;
         }
         return out.toOwnedSlice(allocator);
     }
@@ -297,4 +297,12 @@ test "redact all overlapping and adjacent identifiers in text and aligned words"
     }
     try r.redactWords(a, &words);
     try std.testing.expectEqualStrings("[REDACTED:EMAIL],[REDACTED:EMAIL]", words[0].text);
+}
+
+test "unknown redaction settings fail before output" {
+    const a = std.testing.allocator;
+    try std.testing.expectError(error.InvalidRedactionCategory, RedactCategory.parseList(a, "email,phoen"));
+    const cats = try RedactCategory.parseList(a, "link,url;credit_card,card");
+    defer a.free(cats);
+    try std.testing.expectEqualSlices(RedactCategory, &.{ .url, .card }, cats);
 }

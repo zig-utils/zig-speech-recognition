@@ -410,6 +410,10 @@ fn maybeRunMoonshineTranscribe(
     const a = app.allocator;
     var ms = (try speech.model.MoonshineModel.loadFromFile(a, app.io, model_path)) orelse return false;
     defer ms.deinit(a);
+    const cats = try parseRedactList(a, ctx.getOption("redact"));
+    defer a.free(cats);
+    var redactor = try speech.decode.redact.Redactor.init(a, cats);
+    defer redactor.deinit();
 
     const threads: usize = if (ctx.getOption("threads")) |ts| std.fmt.parseInt(usize, ts, 10) catch 4 else 4;
     const max_line_width: usize = if (ctx.getOption("max-line-width")) |mlw| std.fmt.parseInt(usize, mlw, 10) catch 42 else 42;
@@ -431,7 +435,9 @@ fn maybeRunMoonshineTranscribe(
         defer mono.deinit(a);
 
         const t0 = std.Io.Clock.awake.now(app.io).nanoseconds;
-        const text = try ms.transcribeGreedy(a, mono.samples, 1, 2, 256, threads);
+        const raw = try ms.transcribeGreedy(a, mono.samples, 1, 2, 256, threads);
+        defer a.free(raw);
+        const text = try redactor.redact(a, raw);
         defer a.free(text);
         const proc_ms: u32 = @intCast(@min(@as(i64, std.math.maxInt(u32)), @max(0, @divTrunc(std.Io.Clock.awake.now(app.io).nanoseconds - t0, 1_000_000))));
         const dur_ms = mono.durationMs();

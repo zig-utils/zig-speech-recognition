@@ -288,9 +288,24 @@ fn handleRequest(context: *anyopaque, ctx: *http.Ctx, req: *const http.Request, 
             return;
         };
         const q_copy = RawAudioQuery{
-            .response_format = if (raw_q.response_format) |rf| later.allocator().dupe(u8, rf) catch null else null,
-            .language = if (raw_q.language) |l| later.allocator().dupe(u8, l) catch null else null,
-            .redact = if (raw_q.redact) |rc| later.allocator().dupe(u8, rc) catch null else null,
+            .response_format = if (raw_q.response_format) |rf| later.allocator().dupe(u8, rf) catch {
+                state.allocator.destroy(job);
+                writeJsonError(&later.res, 500, "Out of memory");
+                later.finish();
+                return;
+            } else null,
+            .language = if (raw_q.language) |l| later.allocator().dupe(u8, l) catch {
+                state.allocator.destroy(job);
+                writeJsonError(&later.res, 500, "Out of memory");
+                later.finish();
+                return;
+            } else null,
+            .redact = if (raw_q.redact) |rc| later.allocator().dupe(u8, rc) catch {
+                state.allocator.destroy(job);
+                writeJsonError(&later.res, 500, "Out of memory");
+                later.finish();
+                return;
+            } else null,
             .sample_rate = raw_q.sample_rate,
             .channels = raw_q.channels,
             .diarize = raw_q.diarize,
@@ -516,7 +531,10 @@ fn executeTranscription(
         defer mono.deinit(a);
 
         const raw_redact = if (raw_q.redact) |rc|
-            speech.decode.redact.RedactCategory.parseList(a, rc) catch a.alloc(speech.decode.redact.RedactCategory, 0) catch unreachable
+            speech.decode.redact.RedactCategory.parseList(a, rc) catch |err| {
+                writeJsonError(res, if (err == error.OutOfMemory) 500 else 400, @errorName(err));
+                return false;
+            }
         else
             a.alloc(speech.decode.redact.RedactCategory, 0) catch unreachable;
         defer a.free(raw_redact);
@@ -642,7 +660,10 @@ fn executeTranscription(
     }
 
     const redact_cats = if (form.getText("redact")) |rc|
-        speech.decode.redact.RedactCategory.parseList(a, rc) catch a.alloc(speech.decode.redact.RedactCategory, 0) catch unreachable
+        speech.decode.redact.RedactCategory.parseList(a, rc) catch |err| {
+            writeJsonError(res, if (err == error.OutOfMemory) 500 else 400, @errorName(err));
+            return false;
+        }
     else
         a.alloc(speech.decode.redact.RedactCategory, 0) catch unreachable;
     defer a.free(redact_cats);
