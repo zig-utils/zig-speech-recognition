@@ -31,7 +31,8 @@ pub const AppState = struct {
     draft_model: ?*const speech.WhisperModel = null,
     silero_vad: ?*const speech.audio.silero_vad.SileroVad = null,
     opts: ServerOptions,
-    /// Guard concurrent heavy inference calls to avoid oversubscribing RAM/CPU cores.
+    queue: JobQueue = .{},
+    /// At most one job may expand a body and run inference at a time.
     infer_mutex: http.io.Mutex = .{},
     started_ns: u64 = 0,
     requests_total: std.atomic.Value(u64) = .init(0),
@@ -39,6 +40,56 @@ pub const AppState = struct {
     transcriptions_ok: std.atomic.Value(u64) = .init(0),
     audio_ms_total: std.atomic.Value(u64) = .init(0),
     processing_ms_total: std.atomic.Value(u64) = .init(0),
+};
+
+const JobQueue = struct {
+    mutex: http.io.Mutex = .{},
+    ready: http.io.Condition = .{},
+    pending: [6]*InferenceJob = undefined,
+    len: usize = 0,
+    closing: bool = false,
+    workers: [3]std.Thread = undefined,
+    started: usize = 0,
+
+    fn start(self: *JobQueue) !void {
+        for (&self.workers) |*thread| {
+            thread.* = try std.Thread.spawn(.{}, work, .{self});
+            self.started += 1;
+        }
+    }
+
+    fn submit(self: *JobQueue, job: *InferenceJob) bool {
+        self.mutex.lock();
+        defer self.mutex.unlock();
+        if (self.closing or self.len == self.pending.len) return false;
+        self.pending[self.len] = job;
+        self.len += 1;
+        self.ready.broadcast();
+        return true;
+    }
+
+    fn take(self: *JobQueue) ?*InferenceJob {
+        self.mutex.lock();
+        defer self.mutex.unlock();
+        while (self.len == 0 and !self.closing) self.ready.wait(&self.mutex);
+        if (self.len == 0) return null;
+        const job = self.pending[0];
+        self.len -= 1;
+        std.mem.copyForwards(*InferenceJob, self.pending[0..self.len], self.pending[1..][0..self.len]);
+        return job;
+    }
+
+    fn work(self: *JobQueue) void {
+        while (self.take()) |job| runInferenceJob(job);
+    }
+
+    fn stop(self: *JobQueue) void {
+        self.mutex.lock();
+        self.closing = true;
+        self.ready.broadcast();
+        self.mutex.unlock();
+        for (self.workers[0..self.started]) |thread| thread.join();
+    }
 };
 
 fn monotonicNs() u64 {
@@ -77,6 +128,8 @@ pub const ServerHandle = struct {
             .context = state,
             .handle = handleRequest,
         });
+        errdefer state.queue.stop();
+        try state.queue.start();
         try srv.start();
         return .{ .http_server = srv, .state = state };
     }
@@ -86,6 +139,7 @@ pub const ServerHandle = struct {
     }
 
     pub fn stop(self: *ServerHandle) void {
+        self.state.queue.stop();
         self.http_server.stop();
         self.state.allocator.destroy(self.state);
     }
@@ -273,7 +327,7 @@ fn handleRequest(context: *anyopaque, ctx: *http.Ctx, req: *const http.Request, 
     const kind: JobKind = if (is_detect) .detect else if (is_translate) .translate else .transcribe;
     const raw_q = extractRawAudioQuery(req.query);
 
-    // Offload heavy inference onto a detached worker thread via `ctx.later()` so HTTP workers stay responsive
+    // Admit bounded requests before any audio expansion.
     // and SSE (`stream=true`) can flush chunks live over the socket!
     if (ctx.later()) |later| {
         const job = state.allocator.create(InferenceJob) catch {
@@ -322,21 +376,14 @@ fn handleRequest(context: *anyopaque, ctx: *http.Ctx, req: *const http.Request, 
             .query = q_copy,
             .req_id = req_id,
         };
-        const th = std.Thread.spawn(.{}, runInferenceJob, .{job}) catch {
-            // Fallback to running synchronously on this thread if thread creation fails
-            runInferenceJob(job);
-            return;
-        };
-        th.detach();
+        if (!state.queue.submit(job)) {
+            state.allocator.destroy(job);
+            writeJsonError(&later.res, 503, "Inference queue is full");
+            later.finish();
+        }
         return;
     }
-
-    // Synchronous fallback when called outside a worker (e.g. unit tests)
-    if (kind == .detect) {
-        executeDetect(state, content_type, req.body, res);
-    } else {
-        _ = executeTranscription(state, content_type, req.body, raw_q, if (kind == .translate) .translate else .transcribe, res, null);
-    }
+    writeJsonError(res, 503, "Inference worker unavailable");
 }
 
 const JobKind = enum { transcribe, translate, detect };
@@ -404,12 +451,15 @@ fn runInferenceJob(job: *InferenceJob) void {
 
     addHeaderFmt(&later.res, "X-Request-Id: zsr-{d}", .{req_id});
 
+    state.infer_mutex.lock();
     if (kind == .detect) {
         executeDetect(state, ct, body, &later.res);
+        state.infer_mutex.unlock();
         later.finish();
         return;
     }
     const streamed = executeTranscription(state, ct, body, q, if (kind == .translate) .translate else .transcribe, &later.res, later);
+    state.infer_mutex.unlock();
     if (streamed) {
         later.finishStream();
     } else {
@@ -437,9 +487,6 @@ fn executeDetect(state: *AppState, content_type: []const u8, body: []const u8, r
         return;
     };
     defer mono.deinit(a);
-
-    state.infer_mutex.lock();
-    defer state.infer_mutex.unlock();
 
     const h = state.model.hparams;
     // Dynamic audio_ctx: encode only active audio duration + margin (5-9x faster on short clips!)
@@ -539,7 +586,6 @@ fn executeTranscription(
             a.alloc(speech.decode.redact.RedactCategory, 0) catch unreachable;
         defer a.free(raw_redact);
 
-        state.infer_mutex.lock();
         const transcript = speech.decode.Transcriber.transcribePcm16k(a, state.model, mono.samples, .{
             .task = task,
             .language = raw_q.language,
@@ -550,13 +596,11 @@ fn executeTranscription(
             .draft_model = state.draft_model,
             .n_threads = state.opts.inference_threads,
         }) catch |err| {
-            state.infer_mutex.unlock();
             var msg_buf: [128]u8 = undefined;
             const msg = std.fmt.bufPrint(&msg_buf, "Transcription failed: {s}", .{@errorName(err)}) catch "Transcription failed";
             writeJsonError(res, 500, msg);
             return false;
         };
-        state.infer_mutex.unlock();
         defer transcript.deinit(a);
 
         _ = state.transcriptions_ok.fetchAdd(1, .monotonic);
@@ -792,16 +836,13 @@ fn executeTranscription(
         .n_threads = state.opts.inference_threads,
     };
 
-    state.infer_mutex.lock();
     const transcript = speech.decode.Transcriber.transcribePcm16k(a, state.model, mono.samples, t_opts) catch |err| {
-        state.infer_mutex.unlock();
         if (sse_started) return true;
         var msg_buf: [128]u8 = undefined;
         const msg = std.fmt.bufPrint(&msg_buf, "Transcription failed: {s}", .{@errorName(err)}) catch "Transcription failed";
         writeJsonError(res, 500, msg);
         return false;
     };
-    state.infer_mutex.unlock();
     defer transcript.deinit(a);
 
     _ = state.transcriptions_ok.fetchAdd(1, .monotonic);
