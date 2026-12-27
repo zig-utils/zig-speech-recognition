@@ -107,6 +107,9 @@ pub const StreamHandle = struct {
 
 const OwnedResult = struct {
     c_res: ResultC,
+    task: []const u8,
+    timings: speech.decode.Transcriber.StageTimings,
+    compression: []f32,
     text_z: [:0]u8,
     lang_z: [:0]u8,
     json_z: [:0]u8,
@@ -430,11 +433,23 @@ fn buildOwnedResult(a: std.mem.Allocator, tr: speech.Transcript) !*OwnedResult {
     const word_strs = try a.alloc([:0]u8, total_words);
     errdefer a.free(word_strs);
 
+    const compression = try a.alloc(f32, tr.segments.len);
+    errdefer a.free(compression);
     var wi_global: usize = 0;
+    var started: usize = 0;
+    errdefer {
+        for (word_strs[0..wi_global]) |str| a.free(str);
+        for (seg_words[0..started]) |words| a.free(words);
+        for (seg_strs[0..started]) |str| a.free(str);
+    }
     for (tr.segments, 0..) |s, si| {
+        compression[si] = s.compression_ratio;
         seg_strs[si] = try dupeZ(a, s.text);
+        seg_words[si] = &.{};
+        started += 1;
         if (s.words.len > 0) {
             const w_arr = try a.alloc(WordC, s.words.len);
+            seg_words[si] = w_arr;
             for (s.words, 0..) |w, wi| {
                 word_strs[wi_global] = try dupeZ(a, w.text);
                 w_arr[wi] = .{
@@ -446,9 +461,6 @@ fn buildOwnedResult(a: std.mem.Allocator, tr: speech.Transcript) !*OwnedResult {
                 };
                 wi_global += 1;
             }
-            seg_words[si] = w_arr;
-        } else {
-            seg_words[si] = &.{};
         }
 
         segments[si] = .{
@@ -466,6 +478,9 @@ fn buildOwnedResult(a: std.mem.Allocator, tr: speech.Transcript) !*OwnedResult {
     }
 
     owned.* = .{
+        .task = tr.task,
+        .timings = tr.timings,
+        .compression = compression,
         .c_res = .{
             .text = text_z.ptr,
             .text_len = text_z.len,
@@ -612,6 +627,7 @@ export fn zsr_result_format_v1(
             .end_ms = cs.end_ms,
             .text = owned.seg_strs[si],
             .speaker = if (cs.speaker >= 0) @intCast(cs.speaker) else null,
+            .compression_ratio = owned.compression[si],
             .avg_logprob = cs.avg_logprob,
             .no_speech_prob = cs.no_speech_prob,
             .words = words_flat[w_off .. w_off + w_len],
@@ -620,6 +636,8 @@ export fn zsr_result_format_v1(
     }
 
     const tr_view = speech.Transcript{
+        .task = owned.task,
+        .timings = owned.timings,
         .text = owned.text_z,
         .language = owned.lang_z,
         .language_prob = r.language_prob,
@@ -753,8 +771,12 @@ export fn zsr_detect_language_bytes_v1(
 
 export fn zsr_result_free_v1(result: ?*ResultC) void {
     const r = result orelse return;
-    const a = capiAllocator();
     const owned: *OwnedResult = @fieldParentPtr("c_res", r);
+    freeOwnedResult(capiAllocator(), owned);
+}
+
+fn freeOwnedResult(a: std.mem.Allocator, owned: *OwnedResult) void {
+    a.free(owned.compression);
     a.free(owned.text_z);
     a.free(owned.lang_z);
     a.free(owned.json_z);
@@ -970,4 +992,17 @@ test "C ABI version, synthetic model, transcribe PCM, and stream lifecycle" {
 
     // Unsupported quant type check on zsr_model_save_v1
     try std.testing.expectEqual(Status.unsupported, zsr_model_save_v1(model, "out.gguf", 8, "bad_q", 5));
+}
+
+test "partial nested C results release every initialized word and segment" {
+    const Check = struct {
+        fn run(a: std.mem.Allocator) !void {
+            var words = [_]speech.decode.align_mod.WordTiming{.{ .text = @constCast("one"), .start_ms = 0, .end_ms = 10, .probability = 1 }};
+            const seg = speech.Segment{ .id = 0, .text = @constCast("one"), .start_ms = 0, .end_ms = 10, .words = &words };
+            var segs = [_]speech.Segment{ seg, seg };
+            const owned = try buildOwnedResult(a, .{ .text = @constCast("one one"), .language = @constCast("en"), .language_prob = 1, .duration_ms = 20, .processing_ms = 1, .rtf = 0.05, .segments = &segs });
+            freeOwnedResult(a, owned);
+        }
+    };
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, Check.run, .{});
 }
