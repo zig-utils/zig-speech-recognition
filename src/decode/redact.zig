@@ -184,6 +184,63 @@ pub const Redactor = struct {
     /// Keep unpublished input verbatim so a later, longer match can supersede
     /// an earlier one. A card may arrive one digit per update. Retain the
     /// numeric suffix until it can no longer extend into a card number.
+    const max_private_bytes = 16 * 1024;
+
+    // Return the first byte whose interpretation could change after a join.
+    // Never truncate an open identifier in order to meet the memory budget.
+    fn unsafeStart(self: *const Redactor, text: []const u8) usize {
+        var cut = text.len;
+        for (self.compiled) |entry| switch (entry.category) {
+            .card, .phone, .ip, .dob, .ssn => {
+                var pos = text.len;
+                while (pos > 0) {
+                    const c = text[pos - 1];
+                    if (!std.ascii.isDigit(c) and std.mem.indexOfScalar(u8, " +-./()", c) == null) break;
+                    pos -= 1;
+                }
+                cut = @min(cut, pos);
+            },
+            .email => {
+                var pos = text.len;
+                while (pos > 0 and localPart(text[pos - 1])) pos -= 1;
+                cut = @min(cut, pos);
+                if (std.mem.lastIndexOfScalar(u8, text, '@')) |at| {
+                    var possible = true;
+                    for (text[at + 1 ..], at + 1..) |c, i| {
+                        if (std.ascii.isAlphanumeric(c) or c == '.' or c == '-') continue;
+                        if (c == ' ' and (i == at + 1 or i + 1 == text.len or text[i - 1] == '.' or text[i + 1] == '.')) continue;
+                        possible = false;
+                        break;
+                    }
+                    if (possible) {
+                        var start = at;
+                        if (start > 0 and text[start - 1] == ' ') start -= 1;
+                        while (start > 0 and localPart(text[start - 1])) start -= 1;
+                        cut = @min(cut, start);
+                    }
+                }
+            },
+            .url => {
+                for ([_][]const u8{ "http://", "https://" }) |scheme| {
+                    var pos = text.len -| scheme.len;
+                    while (pos < text.len) : (pos += 1) if (std.mem.startsWith(u8, scheme, text[pos..])) {
+                        cut = @min(cut, pos);
+                        break;
+                    };
+                    if (std.mem.lastIndexOf(u8, text, scheme)) |start| {
+                        const rest = std.mem.trimStart(u8, text[start + scheme.len ..], " ");
+                        if (std.mem.indexOfAny(u8, rest, " \r\n\t<>\")") == null) cut = @min(cut, start);
+                    }
+                }
+            },
+        };
+        return cut;
+    }
+
+    fn localPart(c: u8) bool {
+        return std.ascii.isAlphanumeric(c) or std.mem.indexOfScalar(u8, "._%+-", c) != null;
+    }
+
     pub fn publish(self: *const Redactor, a: std.mem.Allocator, tail: *std.ArrayList(u8), final: bool) ![]u8 {
         const raw = tail.items;
         var cut = raw.len;
@@ -212,6 +269,8 @@ pub const Redactor = struct {
                 if (digits > 0) cut = @min(cut, start);
                 break;
             }
+            cut = @min(cut, self.unsafeStart(raw));
+            if (raw.len - cut > max_private_bytes) return error.RedactionLimitExceeded;
             if (cut == 0) return a.dupe(u8, "");
         }
         const hits = try self.matches(a, raw);
@@ -220,6 +279,7 @@ pub const Redactor = struct {
             if (hit.start >= cut) break;
             if (hit.end > cut) cut = hit.start;
         }
+        if (raw.len - cut > max_private_bytes) return error.RedactionLimitExceeded;
         const out = try render(a, raw, hits, 0, std.mem.trimEnd(u8, raw[0..cut], " ").len);
         const rest = std.mem.trimStart(u8, raw[cut..], " ");
         std.mem.copyForwards(u8, raw[0..rest.len], rest);
@@ -279,9 +339,7 @@ pub const Redactor = struct {
     /// spaces is a 16-digit card. Mask both sides of a crossing match before
     /// publishing its prefix, leaving unrelated suffix matches for later.
     pub fn redactReady(self: *const Redactor, a: std.mem.Allocator, segments: anytype, final: bool) !usize {
-        const ready = if (final) segments.len else segments.len -| 16;
-        if (ready == 0) return 0;
-        var boundary: usize = 0;
+        if (segments.len == 0) return 0;
         var joined: std.ArrayList(u8) = .empty;
         defer joined.deinit(a);
         var count: usize = 0;
@@ -291,12 +349,24 @@ pub const Redactor = struct {
             if (unicode.joinAfter(unicode.lastScalar(joined.items), seg.text)) try joined.append(a, ' ');
             starts[i] = joined.items.len;
             try joined.appendSlice(a, seg.text);
-            if (i + 1 == ready) boundary = joined.items.len;
             count += seg.words.len;
         }
         const text = joined.items;
         const all = try self.matches(a, text);
         defer a.free(all);
+        var ready = segments.len;
+        var boundary = if (final) text.len else self.unsafeStart(text);
+        // Snap to a segment boundary, then walk overlapping hits backwards.
+        var idx = all.len;
+        while (true) {
+            while (ready > 0 and starts[ready - 1] + segments[ready - 1].text.len > boundary) ready -= 1;
+            boundary = if (ready == 0) 0 else starts[ready - 1] + segments[ready - 1].text.len;
+            while (idx > 0 and all[idx - 1].start >= boundary) idx -= 1;
+            if (idx == 0 or all[idx - 1].end <= boundary) break;
+            boundary = all[idx - 1].start;
+        }
+        if (text.len - boundary > max_private_bytes or segments.len - ready > 256) return error.RedactionLimitExceeded;
+        if (ready == 0) return 0;
         var n: usize = 0;
         while (n < all.len and all[n].start < boundary) n += 1;
         const hits = all[0..n];
@@ -485,4 +555,16 @@ test "mask ASR separators and every supported card length" {
     const out = try r.redact(a, "alice @example.com or john@example .com and https:// example.org");
     defer a.free(out);
     try std.testing.expectEqualStrings("[REDACTED:EMAIL] or [REDACTED:EMAIL] and [REDACTED:URL]", out);
+}
+
+test "unbounded email local parts fail closed and plain speech advances" {
+    const a = std.testing.allocator;
+    var r = try Redactor.init(a, &.{ .email, .url });
+    defer r.deinit();
+    try std.testing.expectEqual(6, r.unsafeStart("plain speech"));
+    try std.testing.expectEqual(0, r.unsafeStart("alice @ foo ."));
+    var tail: std.ArrayList(u8) = .empty;
+    defer tail.deinit(a);
+    try tail.appendNTimes(a, 'x', Redactor.max_private_bytes + 1);
+    try std.testing.expectError(error.RedactionLimitExceeded, r.publish(a, &tail, false));
 }

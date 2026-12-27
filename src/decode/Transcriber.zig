@@ -90,7 +90,6 @@ pub fn publishSegments(a: std.mem.Allocator, list: *std.ArrayList(Segment), publ
     const items = list.items;
     var end = items.len;
     if (output.redactor) |redactor| {
-        if (!final and items.len - published < 32) return published;
         end = published + try redactor.redactReady(a, items[published..], final);
     }
     if (output.callback) |cb| for (items[published..end]) |*seg| {
@@ -919,7 +918,8 @@ test "callback-only publication bounds sensitive text and masks both sides of th
         try session.segments.append(a, .{ .id = @intCast(i), .start_ms = 0, .end_ms = 100, .text = try a.dupe(u8, text) });
         session.segment_count += 1;
         try session.publish(false);
-        try std.testing.expect(session.segments.items.len < 32);
+        try std.testing.expect(session.segments.items.len <= 2);
+        if (i == 0) try std.testing.expectEqual(1, probe.seen);
     }
     try std.testing.expect(probe.seen > 0);
     const summary = try session.finish();
