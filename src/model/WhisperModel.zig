@@ -279,6 +279,23 @@ pub const WhisperModel = struct {
 
     pub fn modelPresetName(self: *const WhisperModel) []const u8 {
         const h = self.hparams;
+        const width: u32 = switch (h.n_audio_layer) {
+            4 => 384,
+            6 => 512,
+            12 => 768,
+            24 => 1024,
+            32 => 1280,
+            else => return "custom",
+        };
+        if (h.n_audio_state != width or h.n_text_state != width or h.n_audio_head != width / 64 or h.n_text_head != width / 64 or h.n_audio_ctx != 1500 or h.n_text_ctx != 448) return "custom";
+        if (h.n_audio_layer == 32) {
+            if (h.n_mels == 128) {
+                if (h.n_vocab != 51866) return "custom";
+            } else if (h.n_mels != 80 or h.n_vocab != 51865 or h.n_text_layer == 4) return "custom";
+        } else {
+            if (h.n_mels != 80 or (h.n_vocab != 51864 and h.n_vocab != 51865)) return "custom";
+            if (h.n_text_layer != h.n_audio_layer and h.n_vocab != 51864) return "custom";
+        }
         if (h.n_audio_layer == 4 and h.n_text_layer == 4) return if (h.n_vocab == 51_864) "tiny.en" else "tiny";
         if (h.n_audio_layer == 6 and h.n_text_layer == 6) return if (h.n_vocab == 51_864) "base.en" else "base";
         if (h.n_audio_layer == 12 and h.n_text_layer == 4) return "distil-small.en";
