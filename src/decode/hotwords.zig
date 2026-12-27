@@ -6,10 +6,12 @@ const std = @import("std");
 const tok_mod = @import("../model/tokenizer.zig");
 
 pub const HotwordTrie = struct {
+    const Set = std.AutoHashMapUnmanaged(u32, void);
     sequences: [][]u32,
-    /// Deduplicated starting tokens across all hotword sequences (prevents Nx over-boosting
-    /// when multiple hotwords share a prefix token!).
-    init_tokens: []u32,
+    // Keys borrow bytes from sequences. Every set includes the continuations
+    // of its proper suffixes, so decoding only needs the longest match.
+    prefixes: std.StringHashMap(Set),
+    max_prefix: usize,
     boost: f32 = 2.5,
 
     pub fn init(
@@ -27,15 +29,10 @@ pub const HotwordTrie = struct {
         const addUnique = struct {
             fn push(a: std.mem.Allocator, list: *std.ArrayList([]u32), tok: *const tok_mod.Tokenizer, s: []const u8) !void {
                 const enc = try tok.encode(a, s);
+                errdefer a.free(enc);
                 if (enc.len == 0) {
                     a.free(enc);
                     return;
-                }
-                for (list.items) |existing| {
-                    if (std.mem.eql(u32, existing, enc)) {
-                        a.free(enc);
-                        return;
-                    }
                 }
                 try list.append(a, enc);
             }
@@ -74,86 +71,59 @@ pub const HotwordTrie = struct {
             }
         }
 
-        // Build sorted deduplicated starting-token table
-        var init_toks: std.ArrayList(u32) = .empty;
-        errdefer init_toks.deinit(allocator);
+        var index = std.StringHashMap(Set).init(allocator);
+        errdefer freeIndex(allocator, &index);
+        var longest: usize = 0;
         for (seqs.items) |seq| {
-            if (seq.len == 0) continue;
-            var dup = false;
-            for (init_toks.items) |t| {
-                if (t == seq[0]) {
-                    dup = true;
-                    break;
-                }
+            longest = @max(longest, seq.len - 1);
+            for (seq, 0..) |id, i| {
+                const slot = try index.getOrPut(std.mem.sliceAsBytes(seq[0..i]));
+                if (!slot.found_existing) slot.value_ptr.* = .empty;
+                try slot.value_ptr.put(allocator, id, {});
             }
-            if (!dup) try init_toks.append(allocator, seq[0]);
         }
+        var it = index.iterator();
+        while (it.next()) |entry| {
+            const key = entry.key_ptr.*;
+            var skip: usize = @sizeOf(u32);
+            while (skip < key.len) : (skip += @sizeOf(u32)) {
+                const suffix = index.get(key[skip..]) orelse continue;
+                var tokens = suffix.keyIterator();
+                while (tokens.next()) |tok| try entry.value_ptr.put(allocator, tok.*, {});
+            }
+        }
+        return .{ .sequences = try seqs.toOwnedSlice(allocator), .prefixes = index, .max_prefix = longest, .boost = boost };
+    }
 
-        return .{
-            .sequences = try seqs.toOwnedSlice(allocator),
-            .init_tokens = try init_toks.toOwnedSlice(allocator),
-            .boost = boost,
-        };
+    fn freeIndex(a: std.mem.Allocator, index: *std.StringHashMap(Set)) void {
+        var it = index.valueIterator();
+        while (it.next()) |set| set.deinit(a);
+        index.deinit();
     }
 
     pub fn deinit(self: *HotwordTrie, allocator: std.mem.Allocator) void {
+        freeIndex(allocator, &self.prefixes);
         for (self.sequences) |s| allocator.free(s);
         allocator.free(self.sequences);
-        allocator.free(self.init_tokens);
         self.* = undefined;
     }
 
-    /// Apply deduplicated additive logit boosts for every hotword sequence whose prefix matches
-    /// the tail of `history` (each unique token boosted ONCE — max of initial 0.5x or continuation 1.0x!).
     pub fn applyBias(self: *const HotwordTrie, history: []const u32, logits: []f32) void {
-        if (self.sequences.len == 0 or self.boost == 0.0) return;
-
-        // Track boosted continuation tokens (full 1.0x boost, deduplicated!)
-        var cont_toks: [128]u32 = undefined;
-        var n_cont: usize = 0;
-
-        if (history.len > 0) {
-            for (self.sequences) |seq| {
-                if (seq.len < 2) continue;
-                const max_prefix = @min(history.len, seq.len - 1);
-                var matched_len: usize = 1;
-                while (matched_len <= max_prefix) : (matched_len += 1) {
-                    const tail = history[history.len - matched_len ..];
-                    if (std.mem.eql(u32, tail, seq[0..matched_len])) {
-                        const next_tok = seq[matched_len];
-                        if (next_tok < logits.len) {
-                            var seen = false;
-                            for (cont_toks[0..n_cont]) |ct| {
-                                if (ct == next_tok) {
-                                    seen = true;
-                                    break;
-                                }
-                            }
-                            if (!seen) {
-                                logits[next_tok] += self.boost;
-                                if (n_cont < cont_toks.len) {
-                                    cont_toks[n_cont] = next_tok;
-                                    n_cont += 1;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+        if (self.boost == 0) return;
+        const initial = self.prefixes.get("") orelse return;
+        var continuations: Set = .empty;
+        var i = history.len -| self.max_prefix;
+        while (i < history.len) : (i += 1) {
+            continuations = self.prefixes.get(std.mem.sliceAsBytes(history[i..])) orelse continue;
+            break;
         }
-
-        // Apply modest 0.5x boost to each unique starting token (skipping tokens already boosted at 1.0x!)
-        const half_boost = self.boost * 0.5;
-        for (self.init_tokens) |tok| {
-            if (tok >= logits.len) continue;
-            var already = false;
-            for (cont_toks[0..n_cont]) |ct| {
-                if (ct == tok) {
-                    already = true;
-                    break;
-                }
-            }
-            if (!already) logits[tok] += half_boost;
+        var it = continuations.keyIterator();
+        while (it.next()) |id| {
+            if (id.* < logits.len) logits[id.*] += self.boost;
+        }
+        var starts = initial.keyIterator();
+        while (starts.next()) |id| {
+            if (id.* < logits.len and !continuations.contains(id.*)) logits[id.*] += self.boost * 0.5;
         }
     }
 };
@@ -174,4 +144,28 @@ test "HotwordTrie boosts initial and continuation BPE tokens without double-boos
     try std.testing.expectApproxEqAbs(@as(f32, 1.5), logits['Z'], 1e-4);
     try std.testing.expectApproxEqAbs(@as(f32, 3.0), logits['i'], 1e-4);
     try std.testing.expectApproxEqAbs(@as(f32, 3.0), logits['e'], 1e-4);
+}
+
+test "more than 128 hotword continuations receive exactly one boost" {
+    const a = std.testing.allocator;
+    const pieces = try a.alloc([]u8, 133);
+    var phrases: [130][]const u8 = undefined;
+    // Use alphabetic pieces so each continuation is one pre-tokenized word.
+    for (pieces[0..129], 0..) |*piece, i| {
+        piece.* = try a.dupe(u8, &.{ @intCast('a' + i / 26), @intCast('a' + i % 26) });
+        phrases[i] = try std.fmt.allocPrint(a, "!{s}", .{piece.*});
+    }
+    defer for (phrases[0..129]) |phrase| a.free(phrase);
+    phrases[129] = phrases[128];
+    pieces[129] = try a.dupe(u8, "!");
+    pieces[130] = try a.dupe(u8, " ");
+    pieces[131] = try a.dupe(u8, " !");
+    pieces[132] = try a.dupe(u8, "z");
+    var tok = try tok_mod.Tokenizer.initFromTokens(a, pieces, 256);
+    defer tok.deinit(a);
+    var trie = try HotwordTrie.init(a, &tok, &phrases, 3);
+    defer trie.deinit(a);
+    var logits: [256]f32 = @splat(0);
+    trie.applyBias(&.{129}, &logits);
+    for (logits[0..129]) |v| try std.testing.expectEqual(@as(f32, 3), v);
 }
