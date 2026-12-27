@@ -106,6 +106,41 @@ fn runTranscribeOrTranslate(ctx: *cli.BaseCommand.ParseContext, task: speech.dec
         return error.InvalidFormat;
     };
 
+    const jobs = if (ctx.getOption("jobs")) |value| try std.fmt.parseInt(usize, value, 10) else 1;
+    if (jobs == 0) return error.InvalidJobCount;
+    if (arg_count > 1 and ctx.getOption("output") != null) {
+        ctx.setDiagnostic("Multiple inputs require distinct destinations. Use --output-dir.");
+        return error.ConflictingOutputs;
+    }
+    if (arg_count > 1) {
+        var stems = std.StringHashMap(void).init(a);
+        defer {
+            var keys = stems.keyIterator();
+            while (keys.next()) |key| a.free(key.*);
+            stems.deinit();
+        }
+        var stdin_seen = false;
+        for (0..arg_count) |i| {
+            const path = ctx.getArgument(i) orelse return error.MissingArgument;
+            if (std.mem.eql(u8, path, "-")) {
+                if (jobs > 1 or stdin_seen) {
+                    ctx.setDiagnostic("Use stdin once in a serial batch");
+                    return error.InvalidStdinBatch;
+                }
+                stdin_seen = true;
+            }
+            if (ctx.getOption("output-dir") != null) {
+                const key = try std.ascii.allocLowerString(a, std.fs.path.stem(std.fs.path.basename(path)));
+                errdefer a.free(key);
+                if (stems.contains(key)) {
+                    ctx.setDiagnostic("Inputs with the same filename stem would overwrite one output");
+                    return error.ConflictingOutputs;
+                }
+                try stems.put(key, {});
+            }
+        }
+    }
+
     // Auto-detect Moonshine `.safetensors` checkpoints and dispatch directly to the variable-length
     // Moonshine waveform engine (no 30s padding overhead!).
     if (std.mem.endsWith(u8, model_path, ".safetensors")) {
@@ -213,10 +248,6 @@ fn runTranscribeOrTranslate(ctx: *cli.BaseCommand.ParseContext, task: speech.dec
         std.fmt.parseInt(usize, mwc, 10) catch 0
     else
         0;
-    const jobs: usize = if (ctx.getOption("jobs")) |js|
-        @max(@as(usize, 1), std.fmt.parseInt(usize, js, 10) catch 1)
-    else
-        1;
 
     const opts = speech.TranscribeOptions{
         .task = task,
@@ -272,6 +303,10 @@ fn runTranscribeOrTranslate(ctx: *cli.BaseCommand.ParseContext, task: speech.dec
         worker_opts.n_threads = @max(@as(usize, 1), threads / n_workers);
         worker_opts.segment_cb = null;
 
+        const Failure = struct { stage: []const u8, err: anyerror };
+        const failures = try a.alloc(?Failure, arg_count);
+        defer a.free(failures);
+        @memset(failures, null);
         const BatchCtx = struct {
             a: std.mem.Allocator,
             io: std.Io,
@@ -283,13 +318,14 @@ fn runTranscribeOrTranslate(ctx: *cli.BaseCommand.ParseContext, task: speech.dec
             pre_opts: speech.audio.ingest.PreprocessOptions,
             render_opts: speech.formats.RenderOptions,
             next_idx: std.atomic.Value(usize) = .init(0),
-            failed: std.atomic.Value(bool) = .init(false),
+            failures: []?Failure,
         };
         var bctx = BatchCtx{
             .a = std.heap.smp_allocator,
             .io = app.io,
             .model = &model,
             .paths = paths,
+            .failures = failures,
             .odir = odir,
             .out_fmt = out_fmt,
             .opts = worker_opts,
@@ -302,36 +338,35 @@ fn runTranscribeOrTranslate(ctx: *cli.BaseCommand.ParseContext, task: speech.dec
                     const idx = bc.next_idx.fetchAdd(1, .monotonic);
                     if (idx >= bc.paths.len) break;
                     const ap = bc.paths[idx];
-                    if (ap.len == 0 or std.mem.eql(u8, ap, "-")) continue;
-                    const mono = speech.audio.ingest.loadMono16kFromFile(bc.a, bc.io, ap, bc.pre_opts) catch {
-                        bc.failed.store(true, .release);
+                    const mono = speech.audio.ingest.loadMono16kFromFile(bc.a, bc.io, ap, bc.pre_opts) catch |err| {
+                        bc.failures[idx] = .{ .stage = "decode audio", .err = err };
                         continue;
                     };
                     defer mono.deinit(bc.a);
-                    const tr = speech.decode.Transcriber.transcribePcm16k(bc.a, bc.model, mono.samples, bc.opts) catch {
-                        bc.failed.store(true, .release);
+                    const tr = speech.decode.Transcriber.transcribePcm16k(bc.a, bc.model, mono.samples, bc.opts) catch |err| {
+                        bc.failures[idx] = .{ .stage = "transcribe", .err = err };
                         continue;
                     };
                     defer tr.deinit(bc.a);
-                    const rendered = speech.formats.renderWithOptions(bc.a, tr, bc.out_fmt, bc.render_opts) catch {
-                        bc.failed.store(true, .release);
+                    const rendered = speech.formats.renderWithOptions(bc.a, tr, bc.out_fmt, bc.render_opts) catch |err| {
+                        bc.failures[idx] = .{ .stage = "render", .err = err };
                         continue;
                     };
                     defer bc.a.free(rendered);
                     const base = std.fs.path.basename(ap);
                     const stem = std.fs.path.stem(base);
-                    const fname = std.fmt.allocPrint(bc.a, "{s}.{s}", .{ stem, bc.out_fmt.fileExtension() }) catch {
-                        bc.failed.store(true, .release);
+                    const fname = std.fmt.allocPrint(bc.a, "{s}.{s}", .{ stem, bc.out_fmt.fileExtension() }) catch |err| {
+                        bc.failures[idx] = .{ .stage = "build filename", .err = err };
                         continue;
                     };
                     defer bc.a.free(fname);
-                    const dest = std.fs.path.join(bc.a, &.{ bc.odir, fname }) catch {
-                        bc.failed.store(true, .release);
+                    const dest = std.fs.path.join(bc.a, &.{ bc.odir, fname }) catch |err| {
+                        bc.failures[idx] = .{ .stage = "build output path", .err = err };
                         continue;
                     };
                     defer bc.a.free(dest);
-                    std.Io.Dir.cwd().writeFile(bc.io, .{ .sub_path = dest, .data = rendered }) catch {
-                        bc.failed.store(true, .release);
+                    std.Io.Dir.cwd().writeFile(bc.io, .{ .sub_path = dest, .data = rendered }) catch |err| {
+                        bc.failures[idx] = .{ .stage = "write", .err = err };
                     };
                 }
             }
@@ -345,7 +380,14 @@ fn runTranscribeOrTranslate(ctx: *cli.BaseCommand.ParseContext, task: speech.dec
         for (handles[0 .. n_workers - 1]) |h_opt| {
             if (h_opt) |th| th.join();
         }
-        if (bctx.failed.load(.acquire)) return error.BatchFailed;
+        var failed = false;
+        for (failures, paths) |failure, path| {
+            if (failure) |f| {
+                failed = true;
+                try app.stderr.print("{s} ({s}) {s}\n", .{ path, f.stage, @errorName(f.err) });
+            }
+        }
+        if (failed) return error.BatchFailed;
         return;
     }
 
