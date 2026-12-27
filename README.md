@@ -26,12 +26,32 @@ Built with Zig `0.17.1` and zero Python, PyTorch, ONNX, or `ffmpeg` runtime depe
 
 ## Audio memory use
 
-Compressed files decode in blocks through `zig-audio`. The speech engine downmixes
-each block and keeps one sinc resampler active across packet boundaries. It
-retains the final 16 kHz mono recording (64,000 bytes per second) for inference.
-The encoded container stays available during decoding through a read-only file
-mapping where supported, or an input byte buffer. Codec scratch depends on
-the format and packet size.
+Inference decodes audio in blocks, downmixes it and keeps one sinc resampler
+active across packet boundaries. The 16 kHz waveform stays in rolling buffers
+whose size is independent of recording length. Whisper uses up to 30 seconds
+per model window plus bounded speech detection and boundary lookahead.
+Moonshine keeps up to 10 seconds plus 895 samples for its convolutional input.
+DC removal and optional level normalization use 30-second windows. The
+high-pass filter and Silero VAD carry state across windows. Speaker labels
+are matched to running centroids. Boundaries, text and speaker assignments
+can differ from a whole-recording analysis.
+
+Use `asr transcribe --live -m MODEL recording.flac` to release each segment
+after printing it. A WAV pipe (`asr transcribe --live -m MODEL -`) can produce
+output before EOF. For low-latency raw PCM, use `asr stream`. In Zig, call
+`speech.decode.Transcriber.transcribe` with a borrowed `speech.audio.ingest.Source`,
+or use `speech.decode.Transcriber.Session.init`, `push` preconditioned mono
+blocks, `finish` once and `deinit`. Set `segment_cb` and `callback_only = true`
+to receive borrowed segments and retain only summary metadata, including
+`segment_count`. Copy any segment data you need after the callback.
+
+Complete transcript APIs and the final SSE event retain text and segment
+metadata proportional to output size. The `loadMono16k*` helpers explicitly
+return an owned waveform. Encoded input has separate costs. Regular files
+use a read-only mapping, with positional reads for WAV and AIFF samples.
+Codecs can require random access to encoded bytes and format-specific scratch.
+Non-WAV stdin is buffered up to 256 MiB. HTTP buffers the request body up to
+its configured limit (128 MiB by default).
 
 ## Quick Start
 
@@ -92,7 +112,7 @@ Whisper Safetensors files need a sibling `vocab.json`. For in-memory loads, pass
 
 The recording language and probability come from the first chunk that yields a segment. Word alignment uses the language detected for each chunk.
 
-Redaction covers the selected patterns. Offline segment callbacks wait for cross-segment masking. Redacted live sessions suppress tentative text and hold back four whitespace-delimited fields before publishing confirmations. Review transcripts before sharing sensitive recordings.
+Redaction covers the selected patterns. With redaction enabled, transcription callbacks wait for cross-segment masking. The engine processes batches of at least 32 segments, keeps the last 16 for lookahead and flushes the remainder at EOF. Redacted live sessions suppress tentative text and hold back four whitespace-delimited fields before publishing confirmations. Review transcripts before sharing sensitive recordings.
 
 For multipart `stream=true`, concatenate each `transcript.text.delta` exactly as received. The terminal `transcript.text.done` includes segments and any requested speaker labels. An interrupted inference emits `transcript.text.error` if the connection remains writable. A full inference queue returns HTTP 503.
 
