@@ -142,7 +142,7 @@ fn capiAllocator() std.mem.Allocator {
 }
 
 fn mapError(err: anyerror) Status {
-    setLastError(@errorName(err));
+    if (err != error.InvalidRedactionCategory or last_err_buf[0] == 0) setLastError(@errorName(err));
     return switch (err) {
         error.OutOfMemory => .out_of_memory,
         error.InvalidAudio, error.AudioTooShort, error.InvalidAudioFormat, error.TruncatedPcmFrame, error.AudioTooLarge => .invalid_audio,
@@ -412,7 +412,11 @@ fn parseCOpts(
         out.hotwords = hotwords_out.items;
     }
     if (c.redact) |rc| {
-        const parsed = try speech.decode.redact.RedactCategory.parseList(a, std.mem.span(rc));
+        const parsed = speech.decode.redact.RedactCategory.parseList(a, std.mem.span(rc)) catch |err| {
+            var buf: [160]u8 = undefined;
+            setLastError(speech.decode.redact.RedactCategory.diagnostic(std.mem.span(rc), &buf, err));
+            return err;
+        };
         defer a.free(parsed);
         try redact_out.appendSlice(a, parsed);
         out.redact = redact_out.items;

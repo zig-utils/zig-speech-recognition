@@ -688,7 +688,8 @@ fn executeTranscription(
 
         const raw_redact = if (raw_q.redact) |rc|
             speech.decode.redact.RedactCategory.parseList(a, rc) catch |err| {
-                writeJsonError(res, if (err == error.OutOfMemory) 500 else 400, @errorName(err));
+                var diagnostic: [160]u8 = undefined;
+                writeJsonError(res, if (err == error.OutOfMemory) 500 else 400, speech.decode.redact.RedactCategory.diagnostic(rc, &diagnostic, err));
                 return false;
             }
         else
@@ -867,7 +868,8 @@ fn executeTranscription(
 
     const redact_cats = if (form.getText("redact")) |rc|
         speech.decode.redact.RedactCategory.parseList(a, rc) catch |err| {
-            writeJsonError(res, if (err == error.OutOfMemory) 500 else 400, @errorName(err));
+            var diagnostic: [160]u8 = undefined;
+            writeJsonError(res, if (err == error.OutOfMemory) 500 else 400, speech.decode.redact.RedactCategory.diagnostic(rc, &diagnostic, err));
             return false;
         }
     else

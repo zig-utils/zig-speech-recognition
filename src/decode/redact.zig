@@ -49,6 +49,19 @@ pub const RedactCategory = enum {
         return out.toOwnedSlice(allocator);
     }
 
+    /// Identify an invalid list entry without allocating on the error path.
+    pub fn diagnostic(spec: []const u8, buf: []u8, err: anyerror) []const u8 {
+        if (err == error.InvalidRedactionCategory) {
+            var it = std.mem.tokenizeAny(u8, spec, ",;");
+            while (it.next()) |raw| {
+                const name = std.mem.trim(u8, raw, " \t\r\n");
+                if (name.len == 0 or std.ascii.eqlIgnoreCase(name, "all") or fromName(name) != null) continue;
+                return std.fmt.bufPrint(buf, "Unknown redaction category '{s}'", .{name[0..@min(96, name.len)]}) catch @errorName(err);
+            }
+        }
+        return @errorName(err);
+    }
+
     pub fn pattern(self: RedactCategory) []const u8 {
         return switch (self) {
             .email => "[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}",
@@ -356,4 +369,9 @@ test "unknown redaction settings fail before output" {
     const cats = try RedactCategory.parseList(a, "link,url;credit_card,card");
     defer a.free(cats);
     try std.testing.expectEqualSlices(RedactCategory, &.{ .url, .card }, cats);
+}
+
+test "redaction diagnostics name the invalid entry after valid aliases" {
+    var buf: [160]u8 = undefined;
+    try std.testing.expectEqualStrings("Unknown redaction category 'phoen'", RedactCategory.diagnostic("link,email; phoen", &buf, error.InvalidRedactionCategory));
 }

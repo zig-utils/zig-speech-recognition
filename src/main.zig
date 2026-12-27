@@ -25,9 +25,13 @@ fn getApp(ctx: *cli.BaseCommand.ParseContext) *AppContext {
     return @ptrCast(@alignCast(ctx.user_data.?));
 }
 
-fn parseRedactList(a: std.mem.Allocator, spec: ?[]const u8) ![]speech.decode.redact.RedactCategory {
-    const s = spec orelse return a.alloc(speech.decode.redact.RedactCategory, 0);
-    return speech.decode.redact.RedactCategory.parseList(a, s);
+fn parseRedactList(a: std.mem.Allocator, ctx: *cli.BaseCommand.ParseContext) ![]speech.decode.redact.RedactCategory {
+    const s = ctx.getOption("redact") orelse return a.alloc(speech.decode.redact.RedactCategory, 0);
+    return speech.decode.redact.RedactCategory.parseList(a, s) catch |err| {
+        var buf: [160]u8 = undefined;
+        ctx.setDiagnostic(speech.decode.redact.RedactCategory.diagnostic(s, &buf, err));
+        return err;
+    };
 }
 
 fn parseHotwordList(a: std.mem.Allocator, values: []const []const u8) ![][]const u8 {
@@ -166,7 +170,7 @@ fn runTranscribeOrTranslate(ctx: *cli.BaseCommand.ParseContext, task: speech.dec
 
     const hotwords = try parseHotwordList(a, ctx.getOptionValues("hotword"));
     defer a.free(hotwords);
-    const redact_cats = try parseRedactList(a, ctx.getOption("redact"));
+    const redact_cats = try parseRedactList(a, ctx);
     defer a.free(redact_cats);
 
     const threads: usize = if (ctx.getOption("threads")) |ts|
@@ -456,7 +460,7 @@ fn maybeRunMoonshineTranscribe(
     const a = app.allocator;
     var ms = (try speech.model.MoonshineModel.loadFromFile(a, app.io, model_path)) orelse return false;
     defer ms.deinit(a);
-    const cats = try parseRedactList(a, ctx.getOption("redact"));
+    const cats = try parseRedactList(a, ctx);
     defer a.free(cats);
     var redactor = try speech.decode.redact.Redactor.init(a, cats);
     defer redactor.deinit();
@@ -596,7 +600,7 @@ fn actionStream(ctx: *cli.BaseCommand.ParseContext) !void {
     const agreement_n: usize = if (ctx.getOption("agreement-n")) |an| std.fmt.parseInt(usize, an, 10) catch 2 else 2;
     const silence_commit_ms: u32 = if (ctx.getOption("silence-commit-ms")) |sc| std.fmt.parseInt(u32, sc, 10) catch 1200 else 1200;
     const threads: usize = if (ctx.getOption("threads")) |ts| std.fmt.parseInt(usize, ts, 10) catch 4 else 4;
-    const redact_cats = try parseRedactList(a, ctx.getOption("redact"));
+    const redact_cats = try parseRedactList(a, ctx);
     defer a.free(redact_cats);
 
     var model = try loadModelWithOptionalLora(app, model_path, ctx.getOption("lora"));
