@@ -53,14 +53,23 @@ limit (128 MiB by default).
 ### Compressed files and stdin
 
 Files and stdin use a 32 KiB reader plus codec scratch. There is no total
-encoded byte limit for piped inference. The decoder reads only as inference
-advances and never spools audio to disk. WAV/RF64, AIFF/AIFC, MP3, FLAC,
-ADTS AAC, Ogg Vorbis, Ogg Opus and WebM with unlaced Opus blocks can be
-read in order. For MP4/M4A, a pipe needs a front-loaded index or
-forward-ordered fragments. A regular file, including one redirected to stdin,
-also supports an index after the media because the decoder can seek.
+encoded byte limit for piped inference. WAV/RF64, AIFF/AIFC, MP3, FLAC,
+ADTS AAC, Ogg Vorbis, Ogg Opus, WebM with unlaced Opus blocks, fast-start MP4
+and forward-ordered fragmented MP4 decode in order without temporary files.
+Regular MP4 files, including files redirected to stdin, can seek directly to
+a trailing index.
 
-The [pinned zig-audio reader](https://github.com/zig-utils/zig-audio/tree/c4dc73516d4d71ce7024d9ceaebc5887f064fa5b)
+**Only non-seekable MP4/M4A with media before the index uses temporary disk
+space.** The reader saves the encoded media payloads that precede the movie
+index. Decoding starts when the index arrives, which can be near EOF. Plan for
+free disk space up to the size of that media. The CLI uses `TMPDIR` when set,
+otherwise `/tmp` on POSIX or `TEMP` on Windows. The file is private and
+unlinked before writing on POSIX or marked for deletion on close on Windows.
+The decoder closes the handle on success, errors and cancellation. Zig callers
+can set `temp_dir` on a file or pipe source. Cancellation flags are checked
+between reads and packets. Use cancellable I/O to interrupt a blocked read.
+
+The [pinned zig-audio reader](https://github.com/zig-utils/zig-audio/tree/da9958b788d56fc691f62871af5100948f726385)
 limits each Ogg packet, MP4 access unit and MP4 movie or fragment index to
 16 MiB. Each WebM track entry and Opus block is limited to 1 MiB. These bounds
 apply to individual records. A truncated final packet can cause an error
