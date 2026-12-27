@@ -29,3 +29,20 @@ for cp in range(0x110000):
 data = pack("<II", len(rows), len(pool)) + rows + pool
 data += b"".join(pack("<III", *pair) for pair in sorted(pairs))
 (Path(__file__).resolve().parents[1] / "src" / "unicode.dat").write_bytes(data)
+
+# The caption renderer looks up each run of equal display widths.
+widths = bytearray()
+last = None
+for cp in range(0x110000):
+    ch = chr(cp)
+    category = u.category(ch)
+    if category in ("Mn", "Me", "Mc", "Cf", "Cc") or 0x1F3FB <= cp <= 0x1F3FF:
+        width = 0
+    elif category != "Cn" and u.east_asian_width(ch) in ("W", "F"):
+        width = 2
+    else:
+        width = 1
+    if width != last:
+        widths.extend(pack("<IB", cp, width))
+        last = width
+(Path(__file__).resolve().parents[1] / "src" / "display.dat").write_bytes(widths)

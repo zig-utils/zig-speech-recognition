@@ -428,6 +428,41 @@ fn formatTimestamp(buf: []u8, ms: u32, sep: u8) []const u8 {
     return std.fmt.bufPrint(buf, "{d:0>2}:{d:0>2}:{d:0>2}{c}{d:0>3}", .{ h, m, s, sep, rem }) catch "00:00:00,000";
 }
 
+// The generated ranges distinguish zero-width marks and wide/full-width
+// characters. Joined emoji and paired flags occupy a single display unit.
+fn cells(cp: u21) usize {
+    if (cp < 128) return if (cp < 32) 0 else 1;
+    const table = @embedFile("../display.dat");
+    var lo: usize = 0;
+    var hi: usize = table.len / 5;
+    while (lo + 1 < hi) {
+        const mid = lo + (hi - lo) / 2;
+        if (std.mem.readInt(u32, table[mid * 5 ..][0..4], .little) <= cp) lo = mid else hi = mid;
+    }
+    return table[lo * 5 + 4];
+}
+
+fn captionUnit(text: []const u8) !struct { bytes: usize, width: usize } {
+    var len: usize = 0;
+    var width: usize = 0;
+    var join = false;
+    var regional = false;
+    while (len < text.len) {
+        const n = try std.unicode.utf8ByteSequenceLength(text[len]);
+        if (n > text.len - len) return error.InvalidUtf8;
+        const cp = try std.unicode.utf8Decode(text[len..][0..n]);
+        const size = cells(cp);
+        const flag = cp >= 0x1f1e6 and cp <= 0x1f1ff;
+        if (len > 0 and size != 0 and !join and !(regional and flag)) break;
+        width = @max(width, size);
+        if (cp == 0xfe0f or cp == 0x20e3 or (regional and flag)) width = 2;
+        regional = flag and !regional;
+        join = cp == 0x200d;
+        len += n;
+    }
+    return .{ .bytes = len, .width = width };
+}
+
 fn appendWrappedCaption(a: std.mem.Allocator, out: *std.ArrayList(u8), text: []const u8, max_cols: usize) !void {
     if (text.len <= max_cols or max_cols == 0) {
         try out.appendSlice(a, text);
@@ -436,7 +471,13 @@ fn appendWrappedCaption(a: std.mem.Allocator, out: *std.ArrayList(u8), text: []c
     var col: usize = 0;
     var it = std.mem.tokenizeScalar(u8, text, ' ');
     while (it.next()) |word| {
-        const width = try std.unicode.utf8CountCodepoints(word);
+        var width: usize = 0;
+        var scan = word;
+        while (scan.len != 0) {
+            const unit = try captionUnit(scan);
+            width += unit.width;
+            scan = scan[unit.bytes..];
+        }
         if (col > 0) {
             if (col + 1 + width > max_cols) {
                 try out.append(a, '\n');
@@ -448,15 +489,14 @@ fn appendWrappedCaption(a: std.mem.Allocator, out: *std.ArrayList(u8), text: []c
         }
         var rest = word;
         while (rest.len > 0) {
-            const n = try std.unicode.utf8ByteSequenceLength(rest[0]);
-            const cp = try std.unicode.utf8Decode(rest[0..n]);
-            if (col >= max_cols and !unicode.isPunctuation(cp) and !(cp >= 0x300 and cp <= 0x36f)) {
+            const unit = try captionUnit(rest);
+            if (col != 0 and col + unit.width > max_cols) {
                 try out.append(a, '\n');
                 col = 0;
             }
-            try out.appendSlice(a, rest[0..n]);
-            rest = rest[n..];
-            col += 1;
+            try out.appendSlice(a, rest[0..unit.bytes]);
+            rest = rest[unit.bytes..];
+            col += unit.width;
         }
     }
 }
@@ -817,13 +857,21 @@ test "caption markup is escaped independently of renderer controls" {
     try std.testing.expectEqualStrings("\\{tag\\}\\\u{200b}N\\Nok", out.items);
 }
 
-test "caption width measures scalars and wraps continuous scripts" {
+test "caption width measures display cells and wraps continuous scripts" {
     const a = std.testing.allocator;
     var out: std.ArrayList(u8) = .empty;
     defer out.deinit(a);
     try appendWrappedCaption(a, &out, "café 你好世界", 4);
-    try std.testing.expectEqualStrings("café\n你好世界", out.items);
+    try std.testing.expectEqualStrings("café\n你好\n世界", out.items);
     out.clearRetainingCapacity();
     try appendWrappedCaption(a, &out, "こんにちは世界", 4);
-    try std.testing.expectEqualStrings("こんにち\nは世界", out.items);
+    try std.testing.expectEqualStrings("こん\nにち\nは世\n界", out.items);
+}
+
+test "caption wrapping preserves combining and joined emoji sequences" {
+    const a = std.testing.allocator;
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(a);
+    try appendWrappedCaption(a, &out, "e\u{301}e\u{301}👩🏽‍💻🇵🇹界", 2);
+    try std.testing.expectEqualStrings("e\u{301}e\u{301}\n👩🏽‍💻\n🇵🇹\n界", out.items);
 }
