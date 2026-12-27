@@ -109,121 +109,116 @@ pub const Redactor = struct {
         self.* = undefined;
     }
 
-    pub fn redact(self: *const Redactor, allocator: std.mem.Allocator, input: []const u8) ![]u8 {
-        var owned: ?[]u8 = null;
-        errdefer if (owned) |buf| allocator.free(buf);
-        var current: []const u8 = input;
-        for (self.compiled) |*entry| {
-            // Fast-path zero-allocation skip for clean speech segments (no PII present)
-            if (!(try entry.re.isMatch(current))) continue;
-            const next = try entry.re.replaceAll(allocator, current, entry.placeholder);
-            if (owned) |prev| allocator.free(prev);
-            owned = next;
-            current = next;
+    const Span = struct {
+        start: usize,
+        end: usize,
+        replacement: []const u8,
+
+        fn before(_: void, x: Span, y: Span) bool {
+            return x.start < y.start or (x.start == y.start and x.end > y.end);
         }
-        return owned orelse try allocator.dupe(u8, input);
+    };
+
+    // Find matches on the same immutable input, so a short phone match cannot
+    // obscure a longer card match. Cover the union even for partial overlaps.
+    fn matches(self: *const Redactor, a: std.mem.Allocator, text: []const u8) ![]Span {
+        var hits: std.ArrayList(Span) = .empty;
+        errdefer hits.deinit(a);
+        for (self.compiled) |*entry| {
+            var finder = entry.re.matcher();
+            defer finder.deinit();
+            var pos: usize = 0;
+            while (pos < text.len) {
+                const hit = try finder.findFrom(text, pos) orelse break;
+                try hits.append(a, .{ .start = hit.start, .end = hit.end, .replacement = entry.placeholder });
+                pos = @max(hit.end, pos + 1);
+            }
+        }
+        std.mem.sort(Span, hits.items, {}, Span.before);
+        var n: usize = 0;
+        for (hits.items) |hit| {
+            if (n != 0 and hit.start < hits.items[n - 1].end) {
+                const last = &hits.items[n - 1];
+                if (hit.end - hit.start > last.end - last.start) last.replacement = hit.replacement;
+                last.end = @max(last.end, hit.end);
+            } else {
+                hits.items[n] = hit;
+                n += 1;
+            }
+        }
+        hits.items.len = n;
+        return hits.toOwnedSlice(a);
     }
 
-    /// Redact BOTH single-word PII (`555-867-5309.`, `alice@example.com`) AND multi-word PII spans
-    /// (`555 867 5309`, `4111 1111 1111 1111`) directly across aligned `WordTiming` slices!
-    /// Uses `zig-regex`'s cached `Matcher` (reusing lazy-DFA/VM) and merges multi-word PII spans
-    /// into a single `[REDACTED:*]` word preserving `[first.start_ms, last.end_ms]` & punctuation.
-    pub fn redactWords(self: *const Redactor, allocator: std.mem.Allocator, words_ptr: *[]align_mod.WordTiming) !void {
-        if (self.compiled.len == 0 or words_ptr.*.len == 0) return;
-
-        var words: std.ArrayList(align_mod.WordTiming) = .empty;
-        errdefer {
-            for (words.items) |w| w.deinit(allocator);
-            words.deinit(allocator);
+    fn render(a: std.mem.Allocator, text: []const u8, hits: []const Span, start: usize, end: usize) ![]u8 {
+        var out: std.ArrayList(u8) = .empty;
+        errdefer out.deinit(a);
+        var pos = start;
+        for (hits) |hit| {
+            if (hit.start >= end) break;
+            if (hit.end <= start) continue;
+            if (hit.start > pos) try out.appendSlice(a, text[pos..hit.start]);
+            try out.appendSlice(a, hit.replacement);
+            pos = @min(end, hit.end);
         }
-        try words.appendSlice(allocator, words_ptr.*);
-        allocator.free(words_ptr.*);
-        words_ptr.* = &.{};
+        try out.appendSlice(a, text[pos..end]);
+        return out.toOwnedSlice(a);
+    }
 
-        var joined: std.ArrayList(u8) = .empty;
-        defer joined.deinit(allocator);
-        var starts: std.ArrayList(usize) = .empty;
-        defer starts.deinit(allocator);
-        var ends: std.ArrayList(usize) = .empty;
-        defer ends.deinit(allocator);
+    pub fn redact(self: *const Redactor, a: std.mem.Allocator, text: []const u8) ![]u8 {
+        const hits = try self.matches(a, text);
+        defer a.free(hits);
+        if (hits.len == 0) return a.dupe(u8, text);
+        return render(a, text, hits, 0, text.len);
+    }
 
-        for (self.compiled) |*entry| {
-            if (words.items.len == 0) break;
-            joined.clearRetainingCapacity();
-            starts.clearRetainingCapacity();
-            ends.clearRetainingCapacity();
-            for (words.items, 0..) |w, wi| {
-                if (wi > 0) try joined.append(allocator, ' ');
-                const s = joined.items.len;
-                try joined.appendSlice(allocator, w.text);
-                try starts.append(allocator, s);
-                try ends.append(allocator, joined.items.len);
-            }
-
-            var matcher = entry.re.matcher();
-            defer matcher.deinit();
-            if (!(try matcher.isMatch(joined.items))) continue;
-
-            // Collect all non-overlapping match spans for this category
-            const Span = struct { start: usize, end: usize };
-            var spans: std.ArrayList(Span) = .empty;
-            defer spans.deinit(allocator);
-            var pos: usize = 0;
-            while (pos <= joined.items.len) {
-                const hit = (try matcher.findFrom(joined.items, pos)) orelse break;
-                try spans.append(allocator, .{ .start = hit.start, .end = hit.end });
-                pos = if (hit.end > hit.start) hit.end else hit.end + 1;
-            }
-            if (spans.items.len == 0) continue;
-
-            // Rebuild words slice replacing any single- or multi-word span overlapping each match
-            var next_words: std.ArrayList(align_mod.WordTiming) = .empty;
-            errdefer {
-                for (next_words.items) |w| w.deinit(allocator);
-                next_words.deinit(allocator);
-            }
-            var wi: usize = 0;
-            var si: usize = 0;
-            while (wi < words.items.len) {
-                while (si < spans.items.len and spans.items[si].end <= starts.items[wi]) : (si += 1) {}
-                if (si < spans.items.len and spans.items[si].start < ends.items[wi]) {
-                    const sp = spans.items[si];
-                    const first_w = wi;
-                    var last_w = wi;
-                    while (last_w + 1 < words.items.len and starts.items[last_w + 1] < sp.end) : (last_w += 1) {}
-
-                    // Preserve non-matched prefix of first word and non-matched suffix (e.g. punctuation) of last word
-                    const prefix_len = sp.start -| starts.items[first_w];
-                    const prefix = words.items[first_w].text[0..@min(prefix_len, words.items[first_w].text.len)];
-                    const last_start = starts.items[last_w];
-                    const suffix_off = @min(sp.end -| last_start, words.items[last_w].text.len);
-                    const suffix = words.items[last_w].text[suffix_off..];
-
-                    const new_txt = try std.mem.concat(allocator, u8, &.{ prefix, entry.placeholder, suffix });
-                    errdefer allocator.free(new_txt);
-
-                    var min_prob: f32 = words.items[first_w].probability;
-                    for (words.items[first_w .. last_w + 1]) |w| {
-                        if (w.probability < min_prob) min_prob = w.probability;
-                    }
-                    try next_words.append(allocator, .{
-                        .text = new_txt,
-                        .start_ms = words.items[first_w].start_ms,
-                        .end_ms = words.items[last_w].end_ms,
-                        .probability = min_prob,
-                    });
-                    for (words.items[first_w .. last_w + 1]) |w| w.deinit(allocator);
-                    wi = last_w + 1;
-                } else {
-                    try next_words.append(allocator, words.items[wi]);
-                    wi += 1;
+    fn replaceWords(a: std.mem.Allocator, words_ptr: *[]align_mod.WordTiming, text: []const u8, offsets: []const usize, hits: []const Span) !void {
+        if (hits.len == 0) return;
+        const words = words_ptr.*;
+        var next: std.ArrayList(align_mod.WordTiming) = .empty;
+        errdefer {
+            for (next.items) |w| w.deinit(a);
+            next.deinit(a);
+        }
+        try next.ensureTotalCapacity(a, words.len);
+        var i: usize = 0;
+        var h: usize = 0;
+        while (i < words.len) {
+            const start = offsets[i];
+            var end = start + words[i].text.len;
+            var merged = words[i];
+            while (h < hits.len and hits[h].end <= start) h += 1;
+            var j = h;
+            while (j < hits.len and hits[j].start < end) : (j += 1) {
+                while (i + 1 < words.len and offsets[i + 1] < hits[j].end) {
+                    i += 1;
+                    end = offsets[i] + words[i].text.len;
+                    merged.end_ms = words[i].end_ms;
+                    merged.probability = @min(merged.probability, words[i].probability);
                 }
             }
-            words.deinit(allocator);
-            words = next_words;
+            merged.text = try render(a, text, hits[h..j], start, end);
+            next.appendAssumeCapacity(merged);
+            i += 1;
         }
+        words_ptr.* = try next.toOwnedSlice(a);
+        for (words) |w| w.deinit(a);
+        a.free(words);
+    }
 
-        words_ptr.* = try words.toOwnedSlice(allocator);
+    pub fn redactWords(self: *const Redactor, a: std.mem.Allocator, words_ptr: *[]align_mod.WordTiming) !void {
+        var joined: std.ArrayList(u8) = .empty;
+        defer joined.deinit(a);
+        const offsets = try a.alloc(usize, words_ptr.len);
+        defer a.free(offsets);
+        for (words_ptr.*, 0..) |w, i| {
+            if (i > 0) try joined.append(a, ' ');
+            offsets[i] = joined.items.len;
+            try joined.appendSlice(a, w.text);
+        }
+        const hits = try self.matches(a, joined.items);
+        defer a.free(hits);
+        try replaceWords(a, words_ptr, joined.items, offsets, hits);
     }
 };
 
@@ -281,4 +276,25 @@ test "redactText and Redactor redact emails, phones, SSNs, URLs, and DOBs via zi
     try std.testing.expectEqual(@as(u32, 900), raw_words[1].end_ms);
     try std.testing.expectEqualStrings("Email", raw_words[2].text);
     try std.testing.expectEqualStrings("[REDACTED:EMAIL]!", raw_words[3].text);
+}
+
+test "redact all overlapping and adjacent identifiers in text and aligned words" {
+    const a = std.testing.allocator;
+    for ([_][]const u8{ "all", "card,phone", "phone,card" }) |spec| {
+        const cats = try RedactCategory.parseList(a, spec);
+        defer a.free(cats);
+        const masked = try redactText(a, "4111111111111111", cats);
+        defer a.free(masked);
+        try std.testing.expectEqualStrings("[REDACTED:CARD]", masked);
+    }
+    var r = try Redactor.init(a, &.{.email});
+    defer r.deinit();
+    var words = try a.alloc(align_mod.WordTiming, 1);
+    words[0] = .{ .text = try a.dupe(u8, "bob@example.org,ann@example.com"), .start_ms = 0, .end_ms = 400, .probability = 1 };
+    defer {
+        for (words) |w| w.deinit(a);
+        a.free(words);
+    }
+    try r.redactWords(a, &words);
+    try std.testing.expectEqualStrings("[REDACTED:EMAIL],[REDACTED:EMAIL]", words[0].text);
 }
