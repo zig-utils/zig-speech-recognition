@@ -595,10 +595,49 @@ fn runInferenceJob(job: *InferenceJob) void {
 
 // Only model execution needs the shared inference pool. Request parsing,
 // audio conversion, serialization and socket writes run outside this lock.
-fn infer(state: *AppState, pcm: []const f32, opts: speech.TranscribeOptions) !speech.Transcript {
+const InferenceInput = struct {
+    state: *AppState,
+    session: *speech.decode.Transcriber.Session,
+    live: ?*LiveStream,
+
+    fn write(raw: *anyopaque, block: []const f32) !void {
+        const input: *InferenceInput = @ptrCast(@alignCast(raw));
+        if (input.live) |live| {
+            if (live.thread == null) {
+                live.thread = std.Thread.spawn(.{}, LiveStream.writer, .{live}) catch return error.WriterUnavailable;
+                live.later.beginSse(200, "*") catch {
+                    live.cancelled.store(true, .release);
+                    live.join();
+                    live.thread = null;
+                    return error.StreamUnavailable;
+                };
+            }
+        }
+        input.state.infer_mutex.lock();
+        defer input.state.infer_mutex.unlock();
+        try input.session.push(block);
+    }
+};
+
+fn infer(state: *AppState, source: speech.audio.ingest.Source, pre: speech.audio.ingest.PreprocessOptions, opts: speech.TranscribeOptions, live: ?*LiveStream) !speech.Transcript {
+    var session = try speech.decode.Transcriber.Session.init(state.allocator, state.model, opts);
+    defer session.deinit();
+    var input = InferenceInput{ .state = state, .session = &session, .live = live };
+    try source.conditioned(state.allocator, pre, .{ .ctx = &input, .write = InferenceInput.write });
     state.infer_mutex.lock();
     defer state.infer_mutex.unlock();
-    return speech.decode.Transcriber.transcribePcm16k(state.allocator, state.model, pcm, opts);
+    return session.finish();
+}
+
+fn inferenceError(res: *http.Response, err: anyerror) void {
+    const code: u16 = switch (err) {
+        error.InvalidAudio, error.InvalidAudioFormat, error.TruncatedPcmFrame, error.InvalidVadOptions, error.StreamTooLong => 400,
+        error.WriterUnavailable => 503,
+        else => 500,
+    };
+    var buf: [128]u8 = undefined;
+    const msg = std.fmt.bufPrint(&buf, "Transcription failed: {s}", .{@errorName(err)}) catch "Transcription failed";
+    writeJsonError(res, code, msg);
 }
 
 fn executeDetect(state: *AppState, content_type: []const u8, body: []const u8, res: *http.Response) void {
@@ -616,16 +655,17 @@ fn executeDetect(state: *AppState, content_type: []const u8, body: []const u8, r
         writeJsonError(res, 400, "Missing required multipart field 'file'");
         return;
     };
-    const mono = speech.audio.ingest.loadMono16kFromBytes(a, file_field.data, .{}) catch {
+    const source = speech.audio.ingest.Source{ .bytes = file_field.data };
+    const head = source.prefix(a, 30 * 16000) catch {
         writeJsonError(res, 400, "Failed to decode audio file");
         return;
     };
-    defer mono.deinit(a);
+    defer a.free(head);
 
     const detected = blk: {
         state.infer_mutex.lock();
         defer state.infer_mutex.unlock();
-        break :blk speech.model.Engine.detectLanguagePcm(a, state.model, mono.samples, state.opts.inference_threads);
+        break :blk speech.model.Engine.detectLanguagePcm(a, state.model, head, state.opts.inference_threads);
     };
     const probs = detected catch {
         writeJsonError(res, 500, "Language detection failed");
@@ -684,17 +724,10 @@ fn executeTranscription(
             writeJsonError(res, 400, "Truncated PCM frame");
             return false;
         }
-        const mono = if (is_raw_pcm)
-            speech.audio.ingest.fromRawS16Le(a, body, raw_q.sample_rate, raw_q.channels, .{ .remove_dc = true }) catch {
-                writeJsonError(res, 400, "Failed to decode raw s16le PCM body");
-                return false;
-            }
+        const source: speech.audio.ingest.Source = if (is_raw_pcm)
+            .{ .s16le = .{ .bytes = body, .rate = raw_q.sample_rate, .channels = raw_q.channels } }
         else
-            speech.audio.ingest.loadMono16kFromBytes(a, body, .{ .remove_dc = true }) catch {
-                writeJsonError(res, 400, "Failed to decode raw audio body");
-                return false;
-            };
-        defer mono.deinit(a);
+            .{ .bytes = body };
 
         const raw_redact = if (raw_q.redact) |rc|
             speech.decode.redact.RedactCategory.parseList(a, rc) catch |err| {
@@ -710,7 +743,7 @@ fn executeTranscription(
             writeJsonError(res, 400, @errorName(err));
             return false;
         };
-        const transcript = infer(state, mono.samples, .{
+        const transcript = infer(state, source, .{}, .{
             .task = task,
             .language = raw_q.language,
             .word_timestamps = raw_q.word_timestamps or out_fmt == .ass or raw_q.max_words_per_cue > 0,
@@ -719,10 +752,8 @@ fn executeTranscription(
             .silero_vad = state.silero_vad,
             .draft_model = state.draft_model,
             .n_threads = state.opts.inference_threads,
-        }) catch |err| {
-            var msg_buf: [128]u8 = undefined;
-            const msg = std.fmt.bufPrint(&msg_buf, "Transcription failed: {s}", .{@errorName(err)}) catch "Transcription failed";
-            writeJsonError(res, 500, msg);
+        }, null) catch |err| {
+            inferenceError(res, err);
             return false;
         };
         defer transcript.deinit(a);
@@ -891,33 +922,12 @@ fn executeTranscription(
     defer a.free(redact_cats);
 
     if (max_words_per_cue > 0) want_words = true;
-    const mono = speech.audio.ingest.loadMono16kFromBytes(a, file_field.data, .{
-        .remove_dc = true,
-        .highpass_80hz = want_highpass,
-        .normalize_rms = want_normalize,
-    }) catch {
-        writeJsonError(res, 400, "Failed to decode audio file (supported: wav, flac, mp3, ogg, opus, m4a, aac, webm, aiff)");
-        return false;
-    };
-    defer mono.deinit(a);
+    const pre = speech.audio.ingest.PreprocessOptions{ .remove_dc = true, .highpass_80hz = want_highpass, .normalize_rms = want_normalize };
 
     speech.decode.decoder.validateLanguage(state.model, form.getText("language"), task) catch |err| {
         writeJsonError(res, 400, @errorName(err));
         return false;
     };
-    if (want_stream) {
-        live.thread = std.Thread.spawn(.{}, LiveStream.writer, .{live}) catch {
-            writeJsonError(res, 503, "Stream writer unavailable");
-            return false;
-        };
-        live.later.beginSse(200, "*") catch {
-            live.cancelled.store(true, .release);
-            live.join();
-            writeJsonError(res, 500, "Could not start event stream");
-            return false;
-        };
-    }
-
     const t_opts = speech.TranscribeOptions{
         .task = task,
         .language = form.getText("language"),
@@ -945,11 +955,9 @@ fn executeTranscription(
         .n_threads = state.opts.inference_threads,
     };
 
-    const transcript = infer(state, mono.samples, t_opts) catch |err| {
-        if (want_stream) return true;
-        var msg_buf: [128]u8 = undefined;
-        const msg = std.fmt.bufPrint(&msg_buf, "Transcription failed: {s}", .{@errorName(err)}) catch "Transcription failed";
-        writeJsonError(res, 500, msg);
+    const transcript = infer(state, .{ .bytes = file_field.data }, pre, t_opts, if (want_stream) live else null) catch |err| {
+        if (live.thread != null) return true;
+        inferenceError(res, err);
         return false;
     };
     defer transcript.deinit(a);
