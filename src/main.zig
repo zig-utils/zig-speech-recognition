@@ -748,6 +748,7 @@ fn actionServe(ctx: *cli.BaseCommand.ParseContext) !void {
         if (draft_opt) |*dm| dm else null,
         if (silero_opt) |*sv| sv else null,
         .{
+            .io = app.io,
             .host = host_ip,
             .port = port,
             .http_threads = http_threads,

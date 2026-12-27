@@ -22,6 +22,9 @@ pub const ServerOptions = struct {
     inference_threads: usize = 4,
     model_name: []const u8 = "whisper",
     max_body_bytes: usize = 128 * 1024 * 1024,
+    max_buffered_bytes: usize = 256 * 1024 * 1024,
+    max_duration_ms: u32 = 4 * 3600 * 1000,
+    io: ?std.Io = null,
     api_key: ?[]const u8 = null,
 };
 
@@ -32,8 +35,8 @@ pub const AppState = struct {
     silero_vad: ?*const speech.audio.silero_vad.SileroVad = null,
     opts: ServerOptions,
     queue: JobQueue = .{},
-    /// At most one job may expand a body and run inference at a time.
-    infer_mutex: http.io.Mutex = .{},
+    streams_delivered: std.atomic.Value(u64) = .init(0),
+    streams_failed: std.atomic.Value(u64) = .init(0),
     started_ns: u64 = 0,
     requests_total: std.atomic.Value(u64) = .init(0),
     in_flight: std.atomic.Value(u64) = .init(0),
@@ -50,8 +53,38 @@ const JobQueue = struct {
     closing: bool = false,
     workers: [3]std.Thread = undefined,
     started: usize = 0,
+    active: [3]?*LiveStream = @splat(null),
+    monitor: ?std.Thread = null,
+    fn watch(self: *JobQueue) void {
+        while (true) {
+            self.mutex.lock();
+            const stop_now = self.closing;
+            for (self.active) |slot| if (slot) |stream| {
+                if (stop_now or stream.later.cancelled()) stream.cancelled.store(true, .release);
+            };
+            self.mutex.unlock();
+            if (stop_now) return;
+            http.io.sleepMs(25);
+        }
+    }
+    fn register(self: *JobQueue, stream: *LiveStream) usize {
+        self.mutex.lock();
+        defer self.mutex.unlock();
+        if (self.closing) stream.cancelled.store(true, .release);
+        for (&self.active, 0..) |*slot, i| if (slot.* == null) {
+            slot.* = stream;
+            return i;
+        };
+        unreachable;
+    }
+    fn unregister(self: *JobQueue, slot: usize) void {
+        self.mutex.lock();
+        defer self.mutex.unlock();
+        self.active[slot] = null;
+    }
 
     fn start(self: *JobQueue) !void {
+        self.monitor = try std.Thread.spawn(.{}, watch, .{self});
         for (&self.workers) |*thread| {
             thread.* = try std.Thread.spawn(.{}, work, .{self});
             self.started += 1;
@@ -88,6 +121,7 @@ const JobQueue = struct {
         self.closing = true;
         self.ready.broadcast();
         self.mutex.unlock();
+        if (self.monitor) |monitor| monitor.join();
         for (self.workers[0..self.started]) |thread| thread.join();
     }
 };
@@ -126,6 +160,13 @@ pub const ServerHandle = struct {
             .address = .{ .ip = opts.host, .port = opts.port },
             .threads = opts.http_threads,
             .max_body_bytes = opts.max_body_bytes,
+            .max_buffered_bytes = opts.max_buffered_bytes,
+            .stream_body = struct {
+                fn select(method: http.Method, target: []const u8, content_type: []const u8) bool {
+                    const path = target[0 .. std.mem.indexOfScalar(u8, target, '?') orelse target.len];
+                    return method == .POST and (std.mem.eql(u8, path, "/v1/audio/transcriptions") or std.mem.eql(u8, path, "/v1/audio/translations")) and !containsIgnoreCase(content_type, "multipart/form-data");
+                }
+            }.select,
             .request_timeout_ms = 600_000,
         }, .{
             .context = state,
@@ -142,8 +183,8 @@ pub const ServerHandle = struct {
     }
 
     pub fn stop(self: *ServerHandle) void {
-        self.state.queue.stop();
         self.http_server.stop();
+        self.state.queue.stop();
         self.state.allocator.destroy(self.http_server);
         self.state.allocator.destroy(self.state);
     }
@@ -191,6 +232,8 @@ fn handleRequest(context: *anyopaque, ctx: *http.Ctx, req: *const http.Request, 
         const reqs = state.requests_total.load(.monotonic);
         const inflight = state.in_flight.load(.monotonic);
         const ok_cnt = state.transcriptions_ok.load(.monotonic);
+        const delivered = state.streams_delivered.load(.monotonic);
+        const failed = state.streams_failed.load(.monotonic);
         const audio_ms = state.audio_ms_total.load(.monotonic);
         const proc_ms = state.processing_ms_total.load(.monotonic);
         const mean_rtf: f64 = if (audio_ms > 0) @as(f64, @floatFromInt(proc_ms)) / @as(f64, @floatFromInt(audio_ms)) else 0.0;
@@ -217,15 +260,16 @@ fn handleRequest(context: *anyopaque, ctx: *http.Ctx, req: *const http.Request, 
                     "# TYPE zsr_transcriptions_ok_total counter\nzsr_transcriptions_ok_total {d}\n" ++
                     "# TYPE zsr_audio_ms_total counter\nzsr_audio_ms_total {d}\n" ++
                     "# TYPE zsr_processing_ms_total counter\nzsr_processing_ms_total {d}\n" ++
+                    "zsr_streams_delivered_total {d}\nzsr_streams_failed_total {d}\n" ++
                     "# TYPE zsr_mean_rtf gauge\nzsr_mean_rtf {d:.6}\n",
-                .{ reqs, inflight, ok_cnt, audio_ms, proc_ms, mean_rtf },
+                .{ reqs, inflight, ok_cnt, audio_ms, proc_ms, delivered, failed, mean_rtf },
             ) catch return;
         } else {
             res.content_type = "application/json; charset=utf-8";
             out.print(
                 res.gpa,
-                "{{\"requests_total\":{d},\"in_flight\":{d},\"transcriptions_ok\":{d},\"audio_ms_total\":{d},\"processing_ms_total\":{d},\"mean_rtf\":{d:.4}}}\n",
-                .{ reqs, inflight, ok_cnt, audio_ms, proc_ms, mean_rtf },
+                "{{\"requests_total\":{d},\"in_flight\":{d},\"transcriptions_ok\":{d},\"audio_ms_total\":{d},\"processing_ms_total\":{d},\"streams_delivered\":{d},\"streams_failed\":{d},\"mean_rtf\":{d:.4}}}\n",
+                .{ reqs, inflight, ok_cnt, audio_ms, proc_ms, delivered, failed, mean_rtf },
             ) catch return;
         }
         res.writeBody(out.items) catch {};
@@ -367,6 +411,8 @@ fn handleRequest(context: *anyopaque, ctx: *http.Ctx, req: *const http.Request, 
                 later.finish();
                 return;
             } else null,
+            .stream = raw_q.stream,
+            .delta_only = raw_q.delta_only,
             .sample_rate = raw_q.sample_rate,
             .channels = raw_q.channels,
             .diarize = raw_q.diarize,
@@ -382,6 +428,7 @@ fn handleRequest(context: *anyopaque, ctx: *http.Ctx, req: *const http.Request, 
             .kind = kind,
             .query = q_copy,
             .req_id = req_id,
+            .queued_ns = monotonicNs(),
         };
         if (!state.queue.submit(job)) {
             state.allocator.destroy(job);
@@ -397,6 +444,8 @@ const JobKind = enum { transcribe, translate, detect };
 
 const RawAudioQuery = struct {
     response_format: ?[]const u8 = null,
+    stream: bool = false,
+    delta_only: bool = false,
     language: ?[]const u8 = null,
     redact: ?[]const u8 = null,
     sample_rate: u32 = 16_000,
@@ -425,6 +474,10 @@ fn extractRawAudioQuery(query: anytype) !RawAudioQuery {
     for (query) |qp| {
         if (std.ascii.eqlIgnoreCase(qp.key, "response_format") or std.ascii.eqlIgnoreCase(qp.key, "format")) {
             out.response_format = qp.value;
+        } else if (std.ascii.eqlIgnoreCase(qp.key, "stream")) {
+            out.stream = try boolean(qp.value);
+        } else if (std.ascii.eqlIgnoreCase(qp.key, "delta_only")) {
+            out.delta_only = try boolean(qp.value);
         } else if (std.ascii.eqlIgnoreCase(qp.key, "language")) {
             out.language = qp.value;
         } else if (std.ascii.eqlIgnoreCase(qp.key, "redact")) {
@@ -454,31 +507,24 @@ const InferenceJob = struct {
     kind: JobKind,
     query: RawAudioQuery,
     req_id: u64,
+    queued_ns: u64,
 };
 
-/// Single producer and writer per admitted SSE request. The writer owns
-/// socket traffic. A slow client can retain at most 32 queued deltas.
+/// One bounded writer per inference job. Sending synchronously applies
+/// socket backpressure without holding any model or dispatch lock.
 const LiveStream = struct {
     a: std.mem.Allocator,
     later: *http.server.Later,
-    mutex: http.io.Mutex = .{},
-    ready: http.io.Condition = .{},
     cancelled: std.atomic.Value(bool) = .init(false),
-    deltas: [32][]u8 = undefined,
-    head: usize = 0,
-    count: usize = 0,
     last_scalar: ?u21 = null,
-    finished: bool = false,
-    done: ?[]u8 = null,
-    thread: ?std.Thread = null,
+    compact: bool = false,
+    complete_ok: bool = false,
+    wait_ns: u64 = 0,
+    started: bool = false,
 
-    fn emit(raw: *anyopaque, seg: *const speech.Segment) void {
+    fn emit(raw: *anyopaque, seg: *const speech.Segment) !void {
         const self: *LiveStream = @ptrCast(@alignCast(raw));
-        if (self.cancelled.load(.acquire)) return;
-        self.enqueue(seg) catch self.cancelled.store(true, .release);
-    }
-
-    fn enqueue(self: *LiveStream, seg: *const speech.Segment) !void {
+        if (self.cancelled.load(.acquire)) return error.Cancelled;
         var event: std.ArrayList(u8) = .empty;
         defer event.deinit(self.a);
         try event.appendSlice(self.a, "{\"type\":\"transcript.text.delta\",\"delta\":");
@@ -486,24 +532,8 @@ const LiveStream = struct {
         defer self.a.free(text);
         try speech.formats.appendJsonStr(self.a, &event, text);
         try event.print(self.a, ",\"start\":{d:.3},\"end\":{d:.3}}}", .{ @as(f64, @floatFromInt(seg.start_ms)) / 1000, @as(f64, @floatFromInt(seg.end_ms)) / 1000 });
-        self.mutex.lock();
-        defer self.mutex.unlock();
-        if (self.count == self.deltas.len) return error.SlowConsumer;
-        self.deltas[(self.head + self.count) % self.deltas.len] = try event.toOwnedSlice(self.a);
-        self.count += 1;
+        try self.send("transcript.text.delta", event.items);
         self.last_scalar = speech.unicode.lastScalar(seg.text);
-        self.ready.broadcast();
-    }
-
-    fn next(self: *LiveStream) ?[]u8 {
-        self.mutex.lock();
-        defer self.mutex.unlock();
-        while (self.count == 0 and !self.finished) self.ready.wait(&self.mutex);
-        if (self.count == 0) return null;
-        const item = self.deltas[self.head];
-        self.head = (self.head + 1) % self.deltas.len;
-        self.count -= 1;
-        return item;
     }
 
     fn write(self: *LiveStream, bytes: []const u8) !void {
@@ -526,44 +556,40 @@ const LiveStream = struct {
     // JSON is compact and contains no unescaped newlines. Frame it directly
     // to enforce a write deadline and avoid retaining events in Later's arena.
     fn send(self: *LiveStream, kind: []const u8, data: []const u8) !void {
-        var buf: [128]u8 = undefined;
+        var frame: std.ArrayList(u8) = .empty;
+        defer frame.deinit(self.a);
         const len = "event: \ndata: \n\n".len + kind.len + data.len;
-        try self.write(try std.fmt.bufPrint(&buf, "{x}\r\nevent: {s}\ndata: ", .{ len, kind }));
-        try self.write(data);
-        try self.write("\n\n\r\n");
-    }
-
-    fn writer(self: *LiveStream) void {
-        self.drain() catch self.cancelled.store(true, .release);
-    }
-
-    fn drain(self: *LiveStream) !void {
-        while (self.next()) |data| {
-            defer self.a.free(data);
-            try self.send("transcript.text.delta", data);
-        }
-        if (!self.later.streamed) return;
-        if (self.done != null and !self.cancelled.load(.acquire))
-            try self.send("transcript.text.done", self.done.?)
-        else
-            try self.send("transcript.text.error", "{\"type\":\"transcript.text.error\",\"error\":\"Transcription interrupted\"}");
-        try self.write("0\r\n\r\n");
+        try frame.ensureTotalCapacity(self.a, len + 32);
+        try frame.print(self.a, "{x}\r\nevent: {s}\ndata: {s}\n\n\r\n", .{ len, kind, data });
+        try self.write(frame.items);
     }
 
     fn complete(self: *LiveStream, tr: speech.Transcript) !void {
-        const json = try speech.formats.renderVerboseJson(self.a, tr);
-        defer self.a.free(json);
-        self.done = try std.mem.concat(self.a, u8, &.{ "{\"type\":\"transcript.text.done\",", json[1..] });
+        if (self.compact) {
+            var buf: [256]u8 = undefined;
+            const json = try std.fmt.bufPrint(&buf, "{{\"type\":\"transcript.text.done\",\"duration_ms\":{d},\"segment_count\":{d}}}", .{ tr.duration_ms, tr.segment_count });
+            try self.send("transcript.text.done", json);
+        } else {
+            const json = try speech.formats.renderVerboseJson(self.a, tr);
+            defer self.a.free(json);
+            const body = try std.mem.concat(self.a, u8, &.{ "{\"type\":\"transcript.text.done\",", json[1..] });
+            defer self.a.free(body);
+            try self.send("transcript.text.done", body);
+        }
+        try self.write("0\r\n\r\n");
+        self.complete_ok = true;
     }
 
-    fn join(self: *LiveStream) void {
-        self.mutex.lock();
-        self.finished = true;
-        self.ready.broadcast();
-        self.mutex.unlock();
-        if (self.thread) |th| th.join();
-        while (self.next()) |data| self.a.free(data);
-        if (self.done) |data| self.a.free(data);
+    fn close(self: *LiveStream, state: *AppState) void {
+        if (self.complete_ok) {
+            _ = state.streams_delivered.fetchAdd(1, .monotonic);
+        } else {
+            _ = state.streams_failed.fetchAdd(1, .monotonic);
+            if (!self.cancelled.load(.acquire)) {
+                self.send("transcript.text.error", "{\"type\":\"transcript.text.error\",\"error\":\"Transcription interrupted\"}") catch return;
+                self.write("0\r\n\r\n") catch {};
+            }
+        }
     }
 };
 
@@ -575,6 +601,7 @@ fn runInferenceJob(job: *InferenceJob) void {
     const kind = job.kind;
     const q = job.query;
     const req_id = job.req_id;
+    const wait_ns = monotonicNs() -| job.queued_ns;
     state.allocator.destroy(job);
 
     _ = state.in_flight.fetchAdd(1, .monotonic);
@@ -587,9 +614,11 @@ fn runInferenceJob(job: *InferenceJob) void {
         later.finish();
         return;
     }
-    var live = LiveStream{ .a = state.allocator, .later = later };
+    var live = LiveStream{ .a = state.allocator, .later = later, .wait_ns = wait_ns };
+    const slot = state.queue.register(&live);
     const streamed = executeTranscription(state, ct, body, q, if (kind == .translate) .translate else .transcribe, &later.res, &live);
-    if (streamed) live.join();
+    if (streamed) live.close(state);
+    state.queue.unregister(slot);
     later.finish();
 }
 
@@ -602,19 +631,13 @@ const InferenceInput = struct {
 
     fn write(raw: *anyopaque, block: []const f32) !void {
         const input: *InferenceInput = @ptrCast(@alignCast(raw));
+        if (input.session.windows.position() + block.len > @as(usize, input.state.opts.max_duration_ms) * 16) return error.AudioTooLong;
         if (input.live) |live| {
-            if (live.thread == null) {
-                live.thread = std.Thread.spawn(.{}, LiveStream.writer, .{live}) catch return error.WriterUnavailable;
-                live.later.beginSse(200, "*") catch {
-                    live.cancelled.store(true, .release);
-                    live.join();
-                    live.thread = null;
-                    return error.StreamUnavailable;
-                };
+            if (!live.started) {
+                try live.later.beginSse(200, "*");
+                live.started = true;
             }
         }
-        input.state.infer_mutex.lock();
-        defer input.state.infer_mutex.unlock();
         try input.session.push(block);
     }
 };
@@ -624,14 +647,14 @@ fn infer(state: *AppState, source: speech.audio.ingest.Source, pre: speech.audio
     defer session.deinit();
     var input = InferenceInput{ .state = state, .session = &session, .live = live };
     try source.conditioned(state.allocator, pre, .{ .ctx = &input, .write = InferenceInput.write, .cancelled = opts.cancelled });
-    state.infer_mutex.lock();
-    defer state.infer_mutex.unlock();
     return session.finish();
 }
 
 fn inferenceError(res: *http.Response, err: anyerror) void {
     const code: u16 = switch (err) {
         error.InvalidAudio, error.InvalidAudioFormat, error.TruncatedPcmFrame, error.InvalidVadOptions, error.StreamTooLong => 400,
+        error.AudioTooLong, error.TemporaryStorageLimit, error.UploadTooLarge => 413,
+        error.ReadFailed, error.EndOfStream => 400,
         error.WriterUnavailable => 503,
         else => 500,
     };
@@ -663,8 +686,6 @@ fn executeDetect(state: *AppState, content_type: []const u8, body: []const u8, r
     defer a.free(head);
 
     const detected = blk: {
-        state.infer_mutex.lock();
-        defer state.infer_mutex.unlock();
         break :blk speech.model.Engine.detectLanguagePcm(a, state.model, head, state.opts.inference_threads);
     };
     const probs = detected catch {
@@ -724,10 +745,16 @@ fn executeTranscription(
             writeJsonError(res, 400, "Truncated PCM frame");
             return false;
         }
-        const source: speech.audio.ingest.Source = if (is_raw_pcm)
-            .{ .s16le = .{ .bytes = body, .rate = raw_q.sample_rate, .channels = raw_q.channels } }
-        else
-            .{ .bytes = body };
+        live.compact = raw_q.delta_only;
+        const source: speech.audio.ingest.Source = if (live.later.upload != null) .{ .reader = .{
+            .input = live.later.bodyReader() catch {
+                writeJsonError(res, 500, "Unable to open upload");
+                return false;
+            },
+            .io = state.opts.io orelse std.Io.Threaded.global_single_threaded.io(),
+            .storage_limit = state.opts.max_body_bytes,
+            .raw = if (is_raw_pcm) .{ .rate = raw_q.sample_rate, .channels = raw_q.channels } else null,
+        } } else if (is_raw_pcm) .{ .s16le = .{ .bytes = body, .rate = raw_q.sample_rate, .channels = raw_q.channels } } else .{ .bytes = body };
 
         const raw_redact = if (raw_q.redact) |rc|
             speech.decode.redact.RedactCategory.parseList(a, rc) catch |err| {
@@ -743,7 +770,7 @@ fn executeTranscription(
             writeJsonError(res, 400, @errorName(err));
             return false;
         };
-        const transcript = infer(state, source, .{}, .{
+        var transcript = infer(state, source, .{}, .{
             .task = task,
             .language = raw_q.language,
             .word_timestamps = raw_q.word_timestamps or out_fmt == .ass or raw_q.max_words_per_cue > 0,
@@ -752,16 +779,25 @@ fn executeTranscription(
             .silero_vad = state.silero_vad,
             .draft_model = state.draft_model,
             .n_threads = state.opts.inference_threads,
-        }, null) catch |err| {
-            inferenceError(res, err);
+            .cancelled = &live.cancelled,
+            .segment_cb = if (raw_q.stream) .{ .ctx = live, .write = LiveStream.emit } else null,
+            .callback_only = raw_q.stream and live.compact,
+        }, if (raw_q.stream) live else null) catch |err| {
+            if (live.started) return true;
+            inferenceError(res, if (live.later.upload != null and live.later.upload.?.too_large) error.UploadTooLarge else err);
             return false;
         };
         defer transcript.deinit(a);
+        transcript.timings.queue_ms = @as(f64, @floatFromInt(live.wait_ns)) / 1e6;
 
         _ = state.transcriptions_ok.fetchAdd(1, .monotonic);
         _ = state.audio_ms_total.fetchAdd(transcript.duration_ms, .monotonic);
         _ = state.processing_ms_total.fetchAdd(transcript.processing_ms, .monotonic);
 
+        if (raw_q.stream) {
+            live.complete(transcript) catch live.cancelled.store(true, .release);
+            return true;
+        }
         const rendered = speech.formats.renderWithOptions(a, transcript, out_fmt, .{
             .max_line_width = raw_q.max_line_width,
             .max_words_per_cue = raw_q.max_words_per_cue,
@@ -805,6 +841,10 @@ fn executeTranscription(
         return false;
     };
 
+    live.compact = if (form.getText("delta_only")) |v| boolean(v) catch {
+        writeJsonError(res, 400, "Invalid delta_only");
+        return false;
+    } else raw_q.delta_only;
     const want_stream = if (form.getText("stream")) |v| boolean(v) catch {
         writeJsonError(res, 400, "Invalid stream");
         return false;
@@ -950,17 +990,19 @@ fn executeTranscription(
         .redact = redact_cats,
         .silero_vad = state.silero_vad,
         .draft_model = state.draft_model,
-        .segment_cb = if (want_stream) .{ .ctx = live, .on_segment = LiveStream.emit } else null,
-        .cancelled = if (want_stream) &live.cancelled else null,
+        .segment_cb = if (want_stream) .{ .ctx = live, .write = LiveStream.emit } else null,
+        .cancelled = &live.cancelled,
+        .callback_only = want_stream and live.compact,
         .n_threads = state.opts.inference_threads,
     };
 
-    const transcript = infer(state, .{ .bytes = file_field.data }, pre, t_opts, if (want_stream) live else null) catch |err| {
-        if (live.thread != null) return true;
+    var transcript = infer(state, .{ .bytes = file_field.data }, pre, t_opts, if (want_stream) live else null) catch |err| {
+        if (live.started) return true;
         inferenceError(res, err);
         return false;
     };
     defer transcript.deinit(a);
+    transcript.timings.queue_ms = @as(f64, @floatFromInt(live.wait_ns)) / 1e6;
 
     _ = state.transcriptions_ok.fetchAdd(1, .monotonic);
     _ = state.audio_ms_total.fetchAdd(transcript.duration_ms, .monotonic);

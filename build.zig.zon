@@ -22,8 +22,8 @@
             .hash = "zig_cli-0.1.9-18T51J7QBACGftYpj7wwwGRU7KzewjiaFKmDHvrgMzxQ",
         },
         .http = .{
-            .url = "https://registry.pantry.dev/zig/packages/zig-http/0.1.3/tarball",
-            .hash = "zig_http-0.1.3-jwO_7Y30AQA18QXmyI0rtX02Re2BrrSFGBuGUP7QyXMI",
+            .url = "https://github.com/zig-utils/zig-http/archive/81a1154cf8734ff4039fc99159883b93c74182e6.tar.gz",
+            .hash = "zig_http-0.1.3-jwO_7aEaAgAl_lHYL2OvWQx5Ufj1RKXFxJaKrkXpJB2R",
         },
         .bench = .{
             .lazy = true,
