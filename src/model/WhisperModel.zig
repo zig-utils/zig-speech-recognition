@@ -563,9 +563,22 @@ test "reject padded K blocks and mask heads outside the configured width" {
 /// The random-weight fixture is still used to test exhaustion and loops.
 pub fn initSyntheticTerminating(a: std.mem.Allocator, h: HParams) !WhisperModel {
     var m = try initSynthetic(a, h);
-    @memset(m.d_ln_b, 1);
-    const start = @as(usize, m.tokenizer.special.eot) * h.n_text_state * 4;
-    const bytes = m.d_te.mutableBytes()[start..];
-    for (0..h.n_text_state) |i| std.mem.writeInt(u32, bytes[i * 4 ..][0..4], @bitCast(@as(f32, 1)), .little);
+    // The tied embedding sends SOT to an opening timestamp, both
+    // timestamp and no-timestamp prompts to a printable token, and that
+    // token to EOT. This exercises actual delivery in streaming tests.
+    const sp = m.tokenizer.special;
+    const bytes = m.d_te.mutableBytes();
+    const rows = [_]struct { id: u32, x: f32, y: f32 }{
+        .{ .id = sp.sot, .x = 2, .y = 0 },
+        .{ .id = sp.no_timestamps, .x = 2, .y = 0 },
+        .{ .id = sp.timestamp_begin, .x = 2, .y = 0 },
+        .{ .id = 1, .x = 5, .y = 5 },
+        .{ .id = sp.eot, .x = 0, .y = 16 },
+    };
+    for (rows) |row| {
+        const start = @as(usize, row.id) * h.n_text_state * 4;
+        std.mem.writeInt(u32, bytes[start..][0..4], @bitCast(row.x), .little);
+        std.mem.writeInt(u32, bytes[start + 4 ..][0..4], @bitCast(row.y), .little);
+    }
     return m;
 }
