@@ -164,7 +164,31 @@ pub fn prepareRanges(filters: []const f32, filter_ranges: []FilterRange) void {
     }
 }
 
+/// One append-only PCM stream and filter bank. Entries contain unclamped
+/// log energies followed by the frame peak. Both boundary regions are dynamic.
+pub const FrameCache = struct {
+    rows: std.ArrayList(f32) = .empty,
+    stride: usize = 0,
+
+    pub fn deinit(self: *FrameCache, a: std.mem.Allocator) void {
+        self.rows.deinit(a);
+    }
+    pub fn advance(self: *FrameCache, samples: usize) void {
+        const drop = samples / HOP_LENGTH * self.stride;
+        if (samples % HOP_LENGTH != 0 or drop >= self.rows.items.len) {
+            self.rows.clearRetainingCapacity();
+            return;
+        }
+        std.mem.copyForwards(f32, self.rows.items[0 .. self.rows.items.len - drop], self.rows.items[drop..]);
+        self.rows.items.len -= drop;
+    }
+};
+
 pub fn computePrepared(allocator: std.mem.Allocator, samples: []const f32, filters: []const f32, filter_ranges: []const FilterRange, min_frames: usize, n_threads: usize) !MelSpectrogram {
+    return computeCached(allocator, samples, filters, filter_ranges, min_frames, n_threads, null);
+}
+
+pub fn computeCached(allocator: std.mem.Allocator, samples: []const f32, filters: []const f32, filter_ranges: []const FilterRange, min_frames: usize, n_threads: usize, cache: ?*FrameCache) !MelSpectrogram {
     const n_mels = filter_ranges.len;
     const raw_frames = if (samples.len == 0) 0 else samples.len / HOP_LENGTH;
     const n_frames: usize = if (min_frames > 0)
@@ -190,7 +214,18 @@ pub fn computePrepared(allocator: std.mem.Allocator, samples: []const f32, filte
         break :blk hm;
     };
 
+    const stride = n_mels + 1;
+    const stable = @min(n_frames, if (samples.len < N_FFT / 2) 0 else (samples.len - N_FFT / 2) / HOP_LENGTH + 1);
+    var reused: usize = 0;
+    if (cache) |c| {
+        if (c.stride != stride) c.rows.clearRetainingCapacity();
+        c.stride = stride;
+        reused = @min(stable, c.rows.items.len / stride);
+        try c.rows.ensureTotalCapacity(allocator, stable * stride);
+    }
     const MelCtx = struct {
+        reused: usize,
+        raw: []const f32,
         samples: []const f32,
         filters: []const f32,
         filter_ranges: []const FilterRange,
@@ -202,6 +237,8 @@ pub fn computePrepared(allocator: std.mem.Allocator, samples: []const f32, filte
         n_frames: usize,
     };
     var ctx = MelCtx{
+        .reused = reused,
+        .raw = if (cache) |c| c.rows.items else &.{},
         .samples = samples,
         .filters = filters,
         .filter_ranges = filter_ranges,
@@ -216,6 +253,12 @@ pub fn computePrepared(allocator: std.mem.Allocator, samples: []const f32, filte
     const runFrame = struct {
         fn exec(raw: *anyopaque, t: usize) void {
             const c: *const MelCtx = @ptrCast(@alignCast(raw));
+            if (t >= 2 and t < c.reused) {
+                const row = c.raw[t * (c.n_mels + 1) ..];
+                for (0..c.n_mels) |m| c.mel_data[m * c.n_frames + t] = row[m];
+                c.frame_maxes[t] = row[c.n_mels];
+                return;
+            }
             const pad: isize = N_FFT / 2;
             const slen: isize = @intCast(c.samples.len);
             const center: isize = @as(isize, @intCast(t * HOP_LENGTH)) - pad;
@@ -282,6 +325,14 @@ pub fn computePrepared(allocator: std.mem.Allocator, samples: []const f32, filte
         for (0..n_frames) |t| runFrame(@ptrCast(&ctx), t);
     }
 
+    if (cache) |c| {
+        c.rows.items.len = stable * stride;
+        for (reused..stable) |t| {
+            const row = c.rows.items[t * stride ..];
+            for (0..n_mels) |m| row[m] = mel_data[m * n_frames + t];
+            row[n_mels] = frame_maxes[t];
+        }
+    }
     var global_max: f32 = -math.inf(f32);
     for (frame_maxes) |fm| {
         if (fm > global_max) global_max = fm;
@@ -341,5 +392,25 @@ test "prepared filters match generated 80 and 128 bin features" {
         const actual = try computePrepared(a, &pcm, filters, ranges[0..n], 0, 1);
         defer actual.deinit(a);
         try std.testing.expectEqualSlices(f32, expected.data, actual.data);
+    }
+}
+
+test "cached spectra remain exact across a loud burst and a rotated left edge" {
+    const a = std.testing.allocator;
+    const filters = try computeSlaneyMelFilters(a, 80);
+    defer a.free(filters);
+    var ranges: [80]FilterRange = undefined;
+    prepareRanges(filters, &ranges);
+    var cache: FrameCache = .{};
+    defer cache.deinit(a);
+    var samples: [8000]f32 = undefined;
+    for (&samples, 0..) |*x, i| x.* = @sin(@as(f32, @floatFromInt(i)) * 0.073) * (if (i < 4639) @as(f32, 0.00001) else 1);
+    for ([_]usize{ 4000, 4639, 7200, 8000 }, [_]usize{ 0, 0, 0, 960 }) |end, start| {
+        cache.advance(start);
+        const cached = try computeCached(a, samples[start..end], filters, &ranges, 150, 2, &cache);
+        defer cached.deinit(a);
+        const exact = try computePrepared(a, samples[start..end], filters, &ranges, 150, 1);
+        defer exact.deinit(a);
+        try std.testing.expectEqualSlices(f32, exact.data, cached.data);
     }
 }

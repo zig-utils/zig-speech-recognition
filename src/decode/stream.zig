@@ -70,6 +70,7 @@ pub const StreamSession = struct {
     private_tail: std.ArrayList(u8) = .empty,
     /// Reusable CrossKVCache, EncodeWorkspace, & lazy Redactor across streaming steps!
     cross_kv: ?kv_mod.CrossKVCache = null,
+    spectra: mel_mod.FrameCache = .{},
     enc_ws: engine.EncodeWorkspace = .{},
     redactor: ?redact_mod.Redactor = null,
 
@@ -91,6 +92,7 @@ pub const StreamSession = struct {
         if (self.prev_hypothesis.len > 0) self.allocator.free(self.prev_hypothesis);
         for (self.extra_hyps[0..self.extra_count]) |eh| self.allocator.free(eh);
         if (self.cross_kv) |*ckv| ckv.deinit(self.allocator);
+        self.spectra.deinit(self.allocator);
         self.enc_ws.deinit(self.allocator);
         if (self.redactor) |*r| r.deinit();
     }
@@ -98,6 +100,7 @@ pub const StreamSession = struct {
     pub fn reset(self: *StreamSession) void {
         self.private_tail.clearRetainingCapacity();
         self.context_samples = 0;
+        self.spectra.rows.clearRetainingCapacity();
         self.pcm_buf.clearRetainingCapacity();
         self.prompt_tokens.clearRetainingCapacity();
         self.current_ids.clearRetainingCapacity();
@@ -182,6 +185,7 @@ pub const StreamSession = struct {
 
     fn keepContext(self: *StreamSession, count: usize) void {
         const n = @min(self.pcm_buf.items.len, count) / 320 * 320;
+        self.spectra.advance(self.pcm_buf.items.len - n);
         std.mem.copyForwards(f32, self.pcm_buf.items[0..n], self.pcm_buf.items[self.pcm_buf.items.len - n ..]);
         self.pcm_buf.items.len = n;
         self.context_samples = n;
@@ -303,7 +307,7 @@ pub const StreamSession = struct {
         const h = self.model.hparams;
         // Dynamic audio_ctx: compute Mel + encode ONLY active speech length + 1.5s margin!
         const active_enc_frames = @min(@as(usize, h.n_audio_ctx), @max(@as(usize, 100), (self.pcm_buf.items.len / 320) + 75));
-        const mel = try self.model.logMel(self.allocator, self.pcm_buf.items, active_enc_frames * 2, self.opts.decode.n_threads);
+        const mel = if (self.model.mel_ranges.len != 0) try mel_mod.computeCached(self.allocator, self.pcm_buf.items, self.model.mel_filters, self.model.mel_ranges, active_enc_frames * 2, self.opts.decode.n_threads, &self.spectra) else try self.model.logMel(self.allocator, self.pcm_buf.items, active_enc_frames * 2, self.opts.decode.n_threads);
         defer mel.deinit(self.allocator);
 
         const enc = try engine.encodeMelWithWorkspace(self.allocator, &self.enc_ws, self.model, mel.data, mel.n_frames, active_enc_frames, self.opts.decode.n_threads);
