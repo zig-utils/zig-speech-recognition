@@ -51,27 +51,33 @@ pub fn geluInplace(x: []f32) void {
 }
 
 pub fn geluInplaceMT(x: []f32, n_threads: usize) void {
+    geluMT(x, x, n_threads);
+}
+
+/// Source and destination may be identical or disjoint.
+pub fn geluMT(src: []const f32, x: []f32, n_threads: usize) void {
+    std.debug.assert(src.len == x.len);
     if (x.len == 0) return;
     const workers = @min(@max(n_threads, 1), thread_pool.MaxWorkers);
     if (workers > 1 and x.len >= 32_768) {
         const tile: usize = 4096;
         const n_tiles = (x.len + tile - 1) / tile;
-        const Ctx = struct { data: []f32 };
-        var ctx = Ctx{ .data = x };
+        const Ctx = struct { src: []const f32, data: []f32 };
+        var ctx = Ctx{ .src = src, .data = x };
         thread_pool.parallelFor(n_tiles, 1, workers, @ptrCast(&ctx), struct {
             fn run(raw: *anyopaque, ti: usize) void {
                 const c: *const Ctx = @ptrCast(@alignCast(raw));
                 const s = ti * tile;
                 const e = @min(c.data.len, s + tile);
-                geluSliceSimd(c.data[s..e]);
+                geluSliceSimd(c.src[s..e], c.data[s..e]);
             }
         }.run);
         return;
     }
-    geluSliceSimd(x);
+    geluSliceSimd(src, x);
 }
 
-fn geluSliceSimd(x: []f32) void {
+fn geluSliceSimd(src: []const f32, x: []f32) void {
     const inv_sqrt2: Vec = @splat(0.7071067811865475);
     const half_v: Vec = @splat(0.5);
     const one_v: Vec = @splat(1.0);
@@ -86,7 +92,7 @@ fn geluSliceSimd(x: []f32) void {
 
     var i: usize = 0;
     while (i + VecLen <= x.len) : (i += VecLen) {
-        const xv: Vec = x[i..][0..VecLen].*;
+        const xv: Vec = src[i..][0..VecLen].*;
         const z = xv * inv_sqrt2;
         const az = @abs(z);
         const t = one_v / @mulAdd(Vec, p_v, az, one_v);
@@ -99,7 +105,7 @@ fn geluSliceSimd(x: []f32) void {
         x[i..][0..VecLen].* = half_v * xv * (one_v + sign * y);
     }
     while (i < x.len) : (i += 1) {
-        const xf: f64 = x[i];
+        const xf: f64 = src[i];
         x[i] = @floatCast(0.5 * xf * (1.0 + erfApprox(xf * 0.70710678118654752440)));
     }
 }

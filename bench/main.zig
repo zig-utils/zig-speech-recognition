@@ -14,10 +14,13 @@ var g_a: [64 * 384]f32 = undefined;
 var g_b_f32: [384 * 384]f32 = undefined;
 var g_c: [64 * 384]f32 = undefined;
 
-var g_q_vec: [384]f32 = undefined;
-var g_q8_row: [12 * 34]u8 = undefined;
-var g_q4_row: [12 * 18]u8 = undefined;
-var g_q5_row: [12 * 22]u8 = undefined;
+const vocab = 51865;
+var inputs: [4][384]f32 = undefined;
+var qinputs: [4][12 * 34]u8 = undefined;
+var q8: [][12 * 34]u8 = undefined;
+var q4: [384][12 * 18]u8 = undefined;
+var q5: [384][12 * 22]u8 = undefined;
+var gelu_input: [64 * 1536]f32 = undefined;
 var g_gelu_buf: [64 * 1536]f32 = undefined;
 
 var g_attn_q: [64 * 384]f32 = undefined;
@@ -35,11 +38,21 @@ fn initFixtures() !void {
     g_mel_filters = try speech.audio.mel.computeSlaneyMelFilters(g_alloc, 80);
     for (&g_a) |*v| v.* = rng.float(f32) - 0.5;
     for (&g_b_f32) |*v| v.* = rng.float(f32) - 0.5;
-    for (&g_q_vec) |*v| v.* = rng.float(f32) - 0.5;
-    speech.tensor.quant.quantizeRowQ8_0(&g_q_vec, &g_q8_row);
-    speech.tensor.quant.quantizeRowQ4_0(&g_q_vec, &g_q4_row);
-    speech.tensor.quant.quantizeRowQ5_0(&g_q_vec, &g_q5_row);
-    for (&g_gelu_buf) |*v| v.* = rng.float(f32) * 2.0 - 1.0;
+    for (&inputs, &qinputs) |*x, *qx| {
+        for (x) |*v| v.* = rng.float(f32) - 0.5;
+        speech.tensor.quant.quantizeRowQ8_0(x, qx);
+    }
+    q8 = try g_alloc.alloc([12 * 34]u8, vocab);
+    for (q8, 0..) |*row, i| {
+        var x: [384]f32 = undefined;
+        for (&x) |*v| v.* = rng.float(f32) - 0.5;
+        speech.tensor.quant.quantizeRowQ8_0(&x, row);
+        if (i < 384) {
+            speech.tensor.quant.quantizeRowQ4_0(&x, &q4[i]);
+            speech.tensor.quant.quantizeRowQ5_0(&x, &q5[i]);
+        }
+    }
+    for (&gelu_input) |*v| v.* = rng.float(f32) * 2 - 1;
     for (&g_attn_q) |*v| v.* = rng.float(f32) - 0.5;
     for (&g_attn_k) |*v| v.* = rng.float(f32) - 0.5;
     for (&g_attn_v) |*v| v.* = rng.float(f32) - 0.5;
@@ -63,41 +76,41 @@ fn benchSgemm64x384x384() void {
 }
 
 fn benchMatvecQ8_0() void {
-    var acc: f32 = 0.0;
-    for (0..384) |_| {
-        acc += speech.tensor.quant.vecDot(.q8_0, &g_q8_row, &g_q_vec, &g_q8_row);
-    }
-    g_sink += acc;
+    matvec(.q8_0, q8[0..384]);
 }
-
+fn benchVocab() void {
+    matvec(.q8_0, q8);
+}
 fn benchMatvecQ4_0() void {
-    var acc: f32 = 0.0;
-    for (0..384) |_| {
-        acc += speech.tensor.quant.vecDot(.q4_0, &g_q4_row, &g_q_vec, &g_q8_row);
-    }
+    matvec(.q4_0, &q4);
+}
+fn matvec(comptime kind: speech.tensor.quant.QuantType, rows: anytype) void {
+    var acc: f32 = 0;
+    for (rows) |*row| acc += speech.tensor.quant.vecDot(kind, row, &inputs[0], &qinputs[0]);
     g_sink += acc;
 }
 
 fn benchMatmul4x4Q8_0() void {
-    var acc: f32 = 0.0;
-    for (0..96) |_| {
-        const blk = speech.tensor.quant.matMul4x4(.q8_0, &g_q8_row, &g_q8_row, &g_q8_row, &g_q8_row, &g_q_vec, &g_q_vec, &g_q_vec, &g_q_vec, &g_q8_row, &g_q8_row, &g_q8_row, &g_q8_row);
-        acc += blk[0][0];
-    }
-    g_sink += acc;
+    matmul(.q8_0, q8[0..384]);
 }
-
 fn benchMatmul4x4Q5_0() void {
-    var acc: f32 = 0.0;
-    for (0..96) |_| {
-        const blk = speech.tensor.quant.matMul4x4(.q5_0, &g_q5_row, &g_q5_row, &g_q5_row, &g_q5_row, &g_q_vec, &g_q_vec, &g_q_vec, &g_q_vec, &g_q8_row, &g_q8_row, &g_q8_row, &g_q8_row);
-        acc += blk[0][0];
+    matmul(.q5_0, &q5);
+}
+fn matmul(comptime kind: speech.tensor.quant.QuantType, rows: anytype) void {
+    var acc: f32 = 0;
+    for (0..rows.len / 4) |i| {
+        const w = rows[i * 4 ..];
+        const block = speech.tensor.quant.matMul4x4(kind, &w[0], &w[1], &w[2], &w[3], &inputs[0], &inputs[1], &inputs[2], &inputs[3], &qinputs[0], &qinputs[1], &qinputs[2], &qinputs[3]);
+        for (block) |row| for (row) |v| {
+            acc += v;
+        };
     }
     g_sink += acc;
 }
 
 fn benchGeluSimd() void {
-    speech.tensor.ops.geluInplaceMT(&g_gelu_buf, 4);
+    speech.tensor.ops.geluMT(&gelu_input, &g_gelu_buf, 4);
+    std.mem.doNotOptimizeAway(&g_gelu_buf);
     g_sink += g_gelu_buf[0];
 }
 
@@ -114,13 +127,17 @@ pub fn main(init: std.process.Init) !void {
 
     try initFixtures();
     defer g_alloc.free(g_mel_filters);
+    defer g_alloc.free(q8);
+    const builtin = @import("builtin");
+    std.debug.print("Zig {s} CPU {s} Accelerate={} Metal={} workers=4 (GELU, attention, Mel) or 1 (dot kernels)\n", .{ builtin.zig_version_string, builtin.cpu.model.name, speech.use_accelerate, speech.use_metal });
 
     var suite = bench.BenchmarkSuite.init(init.gpa, init.io);
     defer suite.deinit();
     try suite.add("log-mel 5s 80bins", benchLogMel5s);
     try suite.add("vad 5s spectral", benchVad5s);
     try suite.add("sgemm 64x384x384", benchSgemm64x384x384);
-    try suite.add("matvec q8_0 384x384", benchMatvecQ8_0);
+    try suite.add("vocabulary q8_0 51865x384", benchVocab);
+    try suite.add("hot matvec q8_0 384x384", benchMatvecQ8_0);
     try suite.add("matvec q4_0 384x384", benchMatvecQ4_0);
     try suite.add("matmul4x4 q8_0 sdot", benchMatmul4x4Q8_0);
     try suite.add("matmul4x4 q5_0 sdot", benchMatmul4x4Q5_0);
