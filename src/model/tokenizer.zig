@@ -235,6 +235,7 @@ pub const Tokenizer = struct {
     /// Reverse lookup map `piece -> token_id` for ranked byte-pair BPE encoding (`--prompt` / `--hotword`).
     piece_to_id: std.StringHashMap(u32),
     special: SpecialTokens,
+    sentence_piece: bool = false,
     /// Precomputed OpenAI `non_speech_tokens` suppression list (token IDs).
     non_speech_tokens: []u32,
     space_token: u32 = 220,
@@ -315,24 +316,74 @@ pub const Tokenizer = struct {
         return self.tokens[id];
     }
 
+    /// Moonshine uses SentencePiece text and byte fallback, with explicit
+    /// control IDs. Padding and extra timestamp entries have no text.
+    pub fn initSentencePiece(a: std.mem.Allocator, json: []const u8, size: usize, bos: u32, eos: u32) !Tokenizer {
+        const doc = try std.json.parseFromSlice(std.json.Value, a, json, .{});
+        defer doc.deinit();
+        if (doc.value != .object or bos >= size or eos >= size or bos == eos) return error.InvalidModel;
+        const vocab = if (doc.value.object.get("model")) |m| blk: {
+            if (m != .object) return error.InvalidModel;
+            break :blk m.object.get("vocab") orelse return error.InvalidModel;
+        } else doc.value;
+        if (vocab != .object or vocab.object.count() > size or vocab.object.count() <= @max(bos, eos)) return error.InvalidModel;
+        const pieces = try a.alloc([]u8, size);
+        errdefer a.free(pieces);
+        @memset(pieces, &.{});
+        const seen = try a.alloc(bool, vocab.object.count());
+        defer a.free(seen);
+        @memset(seen, false);
+        const slab = try a.alloc(u8, json.len);
+        errdefer a.free(slab);
+        var used: usize = 0;
+        var it = vocab.object.iterator();
+        while (it.next()) |entry| {
+            if (entry.value_ptr.* != .integer or entry.value_ptr.integer < 0 or entry.value_ptr.integer >= seen.len) return error.InvalidModel;
+            const id: usize = @intCast(entry.value_ptr.integer);
+            if (seen[id]) return error.InvalidModel;
+            seen[id] = true;
+            const key = entry.key_ptr.*;
+            if (id == bos or id == eos or std.mem.eql(u8, key, "<unk>")) continue;
+            const start = used;
+            if (key.len == 6 and std.mem.startsWith(u8, key, "<0x") and key[5] == '>') {
+                slab[used] = std.fmt.parseInt(u8, key[3..5], 16) catch return error.InvalidModel;
+                used += 1;
+            } else {
+                var rest = key;
+                while (rest.len > 0) {
+                    const space = std.mem.startsWith(u8, rest, "▁");
+                    slab[used] = if (space) ' ' else rest[0];
+                    used += 1;
+                    rest = rest[if (space) @as(usize, 3) else 1..];
+                }
+            }
+            pieces[id] = slab[start..used];
+        }
+        const end: u32 = @intCast(size);
+        return .{ .tokens = pieces, .token_slab = slab, .sentence_piece = true, .non_speech_tokens = &.{}, .piece_to_id = std.StringHashMap(u32).init(a), .special = .{ .sot = bos, .eot = eos, .lang_start = end, .n_langs = 0, .translate = end, .transcribe = end, .sot_lm = end, .sot_prev = end, .no_speech = end, .no_timestamps = end, .timestamp_begin = end, .is_multilingual = false } };
+    }
+
     /// Decode a sequence of token IDs into a UTF-8 string, skipping special/timestamp tokens.
     pub fn decode(self: *const Tokenizer, allocator: std.mem.Allocator, ids: []const u32) ![]u8 {
         var total_bytes: usize = 0;
         for (ids) |id| {
-            if (id < self.special.eot and id < self.tokens.len) {
+            if ((self.sentence_piece or id < self.special.eot) and id < self.tokens.len) {
                 total_bytes += self.tokens[id].len;
             }
         }
         const buf = try allocator.alloc(u8, total_bytes);
         var pos: usize = 0;
         for (ids) |id| {
-            if (id < self.special.eot and id < self.tokens.len) {
+            if ((self.sentence_piece or id < self.special.eot) and id < self.tokens.len) {
                 const piece = self.tokens[id];
                 @memcpy(buf[pos .. pos + piece.len], piece);
                 pos += piece.len;
             }
         }
-        return buf;
+        const text = if (self.sentence_piece and buf.len != 0 and buf[0] == ' ') buf[1..] else buf;
+        if (text.len == buf.len and std.unicode.utf8ValidateSlice(text)) return buf;
+        defer allocator.free(buf);
+        return validText(allocator, text);
     }
 
     const Class = enum { space, letter, number, symbol };
@@ -540,4 +591,37 @@ test "ranked BPE respects byte ranks, contractions, accents and leading spaces" 
     defer a.free(ids);
     try std.testing.expectEqualSlices(u32, &.{ 0, 3, 6, 9, 5, 13 }, ids);
     try std.testing.expectError(error.UnmappedByte, tok.encode(a, "z"));
+}
+
+pub fn validText(a: std.mem.Allocator, bytes: []const u8) ![]u8 {
+    if (std.unicode.utf8ValidateSlice(bytes)) return a.dupe(u8, bytes);
+    var result: std.ArrayList(u8) = .empty;
+    errdefer result.deinit(a);
+    var i: usize = 0;
+    while (i < bytes.len) {
+        const n = std.unicode.utf8ByteSequenceLength(bytes[i]) catch 1;
+        if (i + n <= bytes.len and std.unicode.utf8ValidateSlice(bytes[i..][0..n])) {
+            try result.appendSlice(a, bytes[i..][0..n]);
+            i += n;
+        } else {
+            try result.appendSlice(a, "�");
+            i += 1;
+            while (i < bytes.len and bytes[i] & 0xc0 == 0x80) i += 1;
+        }
+    }
+    return result.toOwnedSlice(a);
+}
+
+test "SentencePiece decodes high IDs, byte fallback and truncated scalars" {
+    const a = std.testing.allocator;
+    var tok = try Tokenizer.initSentencePiece(a,
+        \\{"model":{"vocab":{"<unk>":0,"<s>":1,"</s>":2,"<0xC3>":3,"<0xA9>":4,"▁caf":5}}}
+    , 6, 1, 2);
+    defer tok.deinit(a);
+    const full = try tok.decode(a, &.{ 1, 5, 3, 4, 2 });
+    defer a.free(full);
+    try std.testing.expectEqualStrings("café", full);
+    const cut = try tok.decode(a, &.{ 5, 3 });
+    defer a.free(cut);
+    try std.testing.expectEqualStrings("caf�", cut);
 }

@@ -313,7 +313,7 @@ pub fn groupTokensIntoWords(
         ) !void {
             const trimmed = std.mem.trim(u8, buf.items, " \t\r\n");
             if (trimmed.len > 0) {
-                const owned = try validWord(a, trimmed);
+                const owned = try tok_mod.validText(a, trimmed);
                 errdefer a.free(owned);
                 const prob = if (p_n > 0) p_sum / @as(f32, @floatFromInt(p_n)) else 1.0;
                 try list.append(a, .{
@@ -430,25 +430,6 @@ test "dtwAlign recovers monotonic diagonal peak path" {
         std.mem.swap(u8, &perm[i], &perm[j]);
         std.mem.reverse(u8, perm[i + 1 ..]);
     }
-}
-
-fn validWord(a: std.mem.Allocator, bytes: []const u8) ![]u8 {
-    if (std.unicode.utf8ValidateSlice(bytes)) return a.dupe(u8, bytes);
-    var result: std.ArrayList(u8) = .empty;
-    errdefer result.deinit(a);
-    var i: usize = 0;
-    while (i < bytes.len) {
-        const n = std.unicode.utf8ByteSequenceLength(bytes[i]) catch 1;
-        if (i + n <= bytes.len and std.unicode.utf8ValidateSlice(bytes[i..][0..n])) {
-            try result.appendSlice(a, bytes[i..][0..n]);
-            i += n;
-        } else {
-            try result.appendSlice(a, "�");
-            i += 1;
-            while (i < bytes.len and bytes[i] & 0xc0 == 0x80) i += 1;
-        }
-    }
-    return result.toOwnedSlice(a);
 }
 
 test "split UTF-8 pieces retain one timed CJK scalar" {
