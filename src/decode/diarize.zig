@@ -6,6 +6,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const math = std.math;
+const pool = @import("../tensor/thread_pool.zig");
 const audio = @import("audio");
 
 const VecLen: usize = if (builtin.cpu.arch == .x86_64) 8 else 4;
@@ -19,6 +20,7 @@ pub const DiarizeOptions = struct {
     /// Cosine similarity merge threshold when `num_speakers == 0` (higher -> more speakers).
     merge_threshold: f32 = 0.86,
     max_speakers: usize = 12,
+    n_threads: usize = 1,
 };
 
 pub const SegmentSpan = struct {
@@ -359,154 +361,163 @@ pub fn diarizeSegments(
     const embeds = try allocator.alloc([EMBED_DIM]f32, n);
     defer allocator.free(embeds);
 
-    const n_workers: usize = if (n >= 8) @min(@as(usize, 4), n / 2) else 1;
-    if (n_workers == 1) {
-        var fft = try audio.FFT.init(allocator, DIAR_N_FFT);
-        defer fft.deinit();
-        for (segments, 0..) |seg, i| {
-            const s0 = @min(pcm_16k.len, (@as(usize, seg.start_ms) * 16_000) / 1000);
-            const s1 = @min(pcm_16k.len, (@as(usize, seg.end_ms) * 16_000) / 1000);
-            embeds[i] = if (s1 > s0)
-                extractSpeakerEmbeddingWithTables(tables, &fft, pcm_16k[s0..s1])
-            else
-                @splat(0.0);
-        }
-    } else {
-        var ffts: [4]audio.FFT = undefined;
-        var initialized: usize = 0;
-        defer for (0..initialized) |wi| ffts[wi].deinit();
-        for (0..n_workers) |wi| {
-            ffts[wi] = try audio.FFT.init(allocator, DIAR_N_FFT);
-            initialized += 1;
-        }
-        const DiarizeCtx = struct {
-            tables: *const DiarizeTables,
-            pcm_16k: []const f32,
-            segments: []const SegmentSpan,
-            embeds: [][EMBED_DIM]f32,
-            next_idx: std.atomic.Value(usize) = .init(0),
-        };
-        var dctx = DiarizeCtx{
-            .tables = tables,
-            .pcm_16k = pcm_16k,
-            .segments = segments,
-            .embeds = embeds,
-        };
-        const workerFn = struct {
-            fn run(dc: *DiarizeCtx, fft: *audio.FFT) void {
-                while (true) {
-                    const i = dc.next_idx.fetchAdd(1, .monotonic);
-                    if (i >= dc.segments.len) break;
-                    const seg = dc.segments[i];
-                    const s0 = @min(dc.pcm_16k.len, (@as(usize, seg.start_ms) * 16_000) / 1000);
-                    const s1 = @min(dc.pcm_16k.len, (@as(usize, seg.end_ms) * 16_000) / 1000);
-                    dc.embeds[i] = if (s1 > s0)
-                        extractSpeakerEmbeddingWithTables(dc.tables, fft, dc.pcm_16k[s0..s1])
-                    else
-                        @splat(0.0);
-                }
-            }
-        }.run;
-        var handles: [3]?std.Thread = @splat(null);
-        for (0..n_workers - 1) |wi| {
-            handles[wi] = std.Thread.spawn(.{}, workerFn, .{ &dctx, &ffts[wi + 1] }) catch null;
-        }
-        workerFn(&dctx, &ffts[0]);
-        for (handles[0 .. n_workers - 1]) |h_opt| {
-            if (h_opt) |th| th.join();
-        }
+    const n_workers = @max(1, @min(opts.n_threads, pool.MaxWorkers, (n + 1) / 2));
+    var ffts: [pool.MaxWorkers]audio.FFT = undefined;
+    var initialized: usize = 0;
+    defer for (ffts[0..initialized]) |*fft| fft.deinit();
+    for (ffts[0..n_workers]) |*fft| {
+        fft.* = try audio.FFT.init(allocator, DIAR_N_FFT);
+        initialized += 1;
     }
+    const Work = struct {
+        tables: *const DiarizeTables,
+        samples: []const f32,
+        spans: []const SegmentSpan,
+        out: [][EMBED_DIM]f32,
+        scratch: []audio.FFT,
+        next: std.atomic.Value(usize) = .init(0),
 
-    // O(N^3) Lance-Williams exact average-linkage cosine agglomerative clustering
-    // (10,000x faster than naive O(N^5) recomputation on 200+ segment meetings!)
-    const sim_mat = try allocator.alloc(f32, n * n);
-    defer allocator.free(sim_mat);
-    for (0..n) |i| {
-        sim_mat[i * n + i] = 1.0;
-        for (i + 1..n) |j| {
-            const s = cosineSim(&embeds[i], &embeds[j]);
-            sim_mat[i * n + j] = s;
-            sim_mat[j * n + i] = s;
-        }
-    }
-
-    const cluster_id = try allocator.alloc(usize, n);
-    defer allocator.free(cluster_id);
-    const cluster_size = try allocator.alloc(usize, n);
-    defer allocator.free(cluster_size);
-    for (0..n) |i| {
-        cluster_id[i] = i;
-        cluster_size[i] = 1;
-    }
-    var active_clusters: usize = n;
-
-    while (active_clusters > 1) {
-        if (opts.num_speakers > 0 and active_clusters <= opts.num_speakers) break;
-
-        var best_sim: f32 = -2.0;
-        var best_a: usize = 0;
-        var best_b: usize = 0;
-
-        for (0..n) |i| {
-            if (cluster_size[i] == 0) continue;
-            const row = sim_mat[i * n .. (i + 1) * n];
-            for (i + 1..n) |j| {
-                if (cluster_size[j] == 0) continue;
-                if (row[j] > best_sim) {
-                    best_sim = row[j];
-                    best_a = i;
-                    best_b = j;
-                }
+        fn run(raw: *anyopaque, worker: usize) void {
+            const w: *@This() = @ptrCast(@alignCast(raw));
+            while (true) {
+                const i = w.next.fetchAdd(1, .monotonic);
+                if (i >= w.spans.len) return;
+                const seg = w.spans[i];
+                const start = @min(w.samples.len, @as(usize, seg.start_ms) * 16);
+                const end = @min(w.samples.len, @as(usize, seg.end_ms) * 16);
+                w.out[i] = if (end > start) extractSpeakerEmbeddingWithTables(w.tables, &w.scratch[worker], w.samples[start..end]) else @splat(0);
             }
         }
+    };
+    var work = Work{ .tables = tables, .samples = pcm_16k, .spans = segments, .out = embeds, .scratch = ffts[0..n_workers] };
+    pool.parallelFor(n_workers, 1, n_workers, &work, Work.run);
 
-        if (opts.num_speakers == 0 and best_sim < opts.merge_threshold and active_clusters <= opts.max_speakers) {
-            break;
-        }
-
-        // Exact Lance-Williams average-linkage update: sim(A U B, C) = (|A|*sim(A,C) + |B|*sim(B,C)) / (|A| + |B|)
-        const sa: f32 = @floatFromInt(cluster_size[best_a]);
-        const sb: f32 = @floatFromInt(cluster_size[best_b]);
-        const inv_tot: f32 = 1.0 / (sa + sb);
-        for (0..n) |c| {
-            if (cluster_size[c] == 0 or c == best_a or c == best_b) continue;
-            const new_sim = (sa * sim_mat[best_a * n + c] + sb * sim_mat[best_b * n + c]) * inv_tot;
-            sim_mat[best_a * n + c] = new_sim;
-            sim_mat[c * n + best_a] = new_sim;
-        }
-        cluster_size[best_a] += cluster_size[best_b];
-        cluster_size[best_b] = 0;
-        for (0..n) |i| {
-            if (cluster_id[i] == best_b) cluster_id[i] = best_a;
-        }
-        active_clusters -= 1;
-    }
-
-    // Relabel compactly 0, 1, 2, ... in order of first appearance
-    var map: [64]usize = undefined;
-    var n_mapped: usize = 0;
-    for (0..n) |i| {
-        const cid = cluster_id[i];
-        var found: ?u32 = null;
-        for (0..n_mapped) |m| {
-            if (map[m] == cid) {
-                found = @intCast(m);
-                break;
-            }
-        }
-        if (found) |id| {
-            labels[i] = id;
-        } else {
-            if (n_mapped < map.len) {
-                map[n_mapped] = cid;
-                labels[i] = @intCast(n_mapped);
-                n_mapped += 1;
-            } else {
-                labels[i] = 0;
-            }
-        }
-    }
+    try cluster(allocator, embeds, labels, opts);
     return labels;
+}
+
+fn pair(i: usize, j: usize) usize {
+    const hi = @max(i, j);
+    return hi * (hi - 1) / 2 + @min(i, j);
+}
+
+const Merge = struct {
+    left: usize,
+    right: usize,
+    similarity: f32,
+    order: usize,
+    fn before(_: void, a: Merge, b: Merge) bool {
+        return if (a.similarity == b.similarity) a.order < b.order else a.similarity > b.similarity;
+    }
+};
+
+fn root(parent: []usize, start: usize) usize {
+    var i = start;
+    while (parent[i] != i) {
+        parent[i] = parent[parent[i]];
+        i = parent[i];
+    }
+    return i;
+}
+
+/// Average linkage is reducible. Reciprocal nearest neighbours may be
+/// merged out of order, then replayed by similarity to cut the dendrogram.
+fn cluster(a: std.mem.Allocator, embeds: []const [EMBED_DIM]f32, labels: []u32, opts: DiarizeOptions) !void {
+    const n = embeds.len;
+    if (opts.num_speakers >= n) {
+        for (labels, 0..) |*label, i| label.* = @intCast(i);
+        return;
+    }
+    const sims = try a.alloc(f32, (try math.mul(usize, n, n - 1)) / 2);
+    defer a.free(sims);
+    for (0..n) |i| for (0..i) |j| {
+        sims[pair(i, j)] = cosineSim(&embeds[i], &embeds[j]);
+    };
+    const sizes = try a.alloc(usize, n);
+    defer a.free(sizes);
+    @memset(sizes, 1);
+    const chain = try a.alloc(usize, n);
+    defer a.free(chain);
+    const merges = try a.alloc(Merge, n - 1);
+    defer a.free(merges);
+    var depth: usize = 0;
+    var step: usize = 0;
+    while (step < merges.len) {
+        if (depth == 0) {
+            var i: usize = 0;
+            while (sizes[i] == 0) i += 1;
+            chain[0] = i;
+            depth = 1;
+        }
+        const x = chain[depth - 1];
+        // Resolve ties in favor of the preceding link to avoid cycles.
+        var y = if (depth > 1) chain[depth - 2] else n;
+        var best = if (y < n) sims[pair(x, y)] else -math.inf(f32);
+        for (sizes, 0..) |size, i| {
+            if (size == 0 or x == i) continue;
+            const sim = sims[pair(x, i)];
+            if (sim > best) {
+                best = sim;
+                y = i;
+            }
+        }
+        if (depth < 2 or chain[depth - 2] != y) {
+            chain[depth] = y;
+            depth += 1;
+            continue;
+        }
+        depth -= 2;
+        const left = @min(x, y);
+        const right = @max(x, y);
+        merges[step] = .{ .left = left, .right = right, .similarity = best, .order = step };
+        step += 1;
+        const l: f64 = @floatFromInt(sizes[left]);
+        const r: f64 = @floatFromInt(sizes[right]);
+        for (sizes, 0..) |size, i| {
+            if (size == 0 or i == left or i == right) continue;
+            const dst = pair(left, i);
+            sims[dst] = @floatCast((l * sims[dst] + r * sims[pair(right, i)]) / (l + r));
+        }
+        sizes[left] += sizes[right];
+        sizes[right] = 0;
+    }
+    std.mem.sort(Merge, merges, {}, Merge.before);
+    const parent = sizes;
+    for (parent, 0..) |*ptr, i| ptr.* = i;
+    for (merges, 0..) |merge, i| {
+        const active = n - i;
+        if (opts.num_speakers > 0) {
+            if (active <= opts.num_speakers) break;
+        } else if (active <= opts.max_speakers and merge.similarity < opts.merge_threshold) break;
+        parent[root(parent, merge.right)] = root(parent, merge.left);
+    }
+    const map = chain;
+    @memset(map, n);
+    var next: usize = 0;
+    for (labels, 0..) |*label, i| {
+        const id = root(parent, i);
+        if (map[id] == n) {
+            map[id] = next;
+            next += 1;
+        }
+        label.* = @intCast(map[id]);
+    }
+}
+
+test "packed linkage preserves 65 clusters and cuts reciprocal merges by similarity" {
+    const a = std.testing.allocator;
+    var vectors: [66][EMBED_DIM]f32 = @splat(@splat(0));
+    vectors[0][0] = 1;
+    vectors[1][0] = 0.7;
+    vectors[2][1] = 1;
+    vectors[3][1] = 1;
+    var labels: [66]u32 = undefined;
+    try cluster(a, &vectors, &labels, .{ .num_speakers = 65 });
+    try std.testing.expectEqual(@as(u32, 64), labels[65]);
+    try std.testing.expectEqual(labels[2], labels[3]);
+    try std.testing.expect(labels[0] != labels[1]);
+    try cluster(a, &vectors, &labels, .{ .num_speakers = 2 });
+    try std.testing.expect(labels[0] == labels[1]);
 }
 
 test "diarizeSegments separates distinct pitch/timbre speakers cleanly" {

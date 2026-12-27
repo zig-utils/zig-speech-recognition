@@ -379,7 +379,9 @@ pub fn transcribePcm16k(
         const seg_spans = try allocator.alloc(diarize_mod.SegmentSpan, segments.items.len);
         defer allocator.free(seg_spans);
         for (segments.items, 0..) |s, i| seg_spans[i] = .{ .start_ms = s.start_ms, .end_ms = s.end_ms };
-        const labels = try diarize_mod.diarizeSegments(allocator, pcm_16k, seg_spans, opts.diarize_opts);
+        var diarize_opts = opts.diarize_opts;
+        diarize_opts.n_threads = opts.n_threads;
+        const labels = try diarize_mod.diarizeSegments(allocator, pcm_16k, seg_spans, diarize_opts);
         defer allocator.free(labels);
         for (segments.items, 0..) |*s, i| s.speaker = labels[i];
         t_diar_ns += monotonicNs() -| tdia0;
