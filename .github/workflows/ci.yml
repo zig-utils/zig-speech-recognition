@@ -41,6 +41,8 @@ jobs:
       - uses: mlugg/setup-zig@v2
         with:
           version: ${{ env.ZIG_VERSION }}
+          # Never restore a cached compiler runtime from a different build graph.
+          cache-key: ${{ hashFiles('build.zig', 'build.zig.zon', '.github/workflows/ci.yml', 'src/**/*.zig') }}
       - uses: oven-sh/setup-bun@v2
       - run: zig build
       - run: zig build lib -Doptimize=fast
