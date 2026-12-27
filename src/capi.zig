@@ -145,10 +145,10 @@ fn mapError(err: anyerror) Status {
     setLastError(@errorName(err));
     return switch (err) {
         error.OutOfMemory => .out_of_memory,
-        error.InvalidAudio, error.AudioTooShort => .invalid_audio,
-        error.InvalidModel, error.InvalidGgml, error.InvalidGguf, error.InvalidSafetensors => .invalid_model,
-        error.UnsupportedFormat, error.UnsupportedQuantType => .unsupported,
-        error.InvalidRedactionCategory, error.InvalidArgument => .invalid_argument,
+        error.InvalidAudio, error.AudioTooShort, error.InvalidAudioFormat, error.TruncatedPcmFrame, error.AudioTooLarge => .invalid_audio,
+        error.MissingVocabulary, error.InvalidVocabulary, error.MissingLoraAlpha, error.InvalidLoraAlpha, error.InvalidLoraRank, error.NoMatchingAdapters, error.MissingAdapterPair, error.AdapterShapeMismatch, error.InvalidAdapterName, error.IncompleteAdapterSet, error.DuplicateAdapter, error.InvalidModel, error.InvalidGgml, error.InvalidGguf, error.InvalidSafetensors => .invalid_model,
+        error.UnsupportedAdapterTarget, error.UnsupportedAdapterFormat, error.UnsupportedDtype, error.UnsupportedFormat, error.UnsupportedQuantType => .unsupported,
+        error.StreamFormatChanged, error.InvalidOptionsSize, error.InvalidUtf8, error.UnmappedByte, error.InvalidRedactionCategory, error.InvalidArgument => .invalid_argument,
         else => .io_error,
     };
 }
@@ -185,9 +185,9 @@ export fn zsr_default_options_v1() TranscribeOptionsC {
 
 export fn zsr_model_load_file_v1(path: ?[*]const u8, path_len: usize, out_model: ?*?*ModelHandle) Status {
     clearLastError();
-    const out = out_model orelse return .invalid_argument;
-    const p = path orelse return .invalid_argument;
-    if (path_len == 0) return .invalid_argument;
+    const out = out_model orelse return mapError(error.InvalidArgument);
+    const p = path orelse return mapError(error.InvalidArgument);
+    if (path_len == 0) return mapError(error.InvalidArgument);
 
     const a = capiAllocator();
     var threaded = std.Io.Threaded.init(a, .{});
@@ -197,7 +197,7 @@ export fn zsr_model_load_file_v1(path: ?[*]const u8, path_len: usize, out_model:
     const h = a.create(ModelHandle) catch {
         var tmp = m;
         tmp.deinit(a);
-        return .out_of_memory;
+        return mapError(error.OutOfMemory);
     };
     h.* = .{ .model = m };
     out.* = h;
@@ -211,18 +211,31 @@ export fn zsr_model_load_bytes_v1(
     hint_len: usize,
     out_model: ?*?*ModelHandle,
 ) Status {
+    return zsr_model_load_bytes_with_vocab_v1(data, data_len, hint, hint_len, null, 0, out_model);
+}
+
+export fn zsr_model_load_bytes_with_vocab_v1(
+    data: ?[*]const u8,
+    data_len: usize,
+    hint: ?[*]const u8,
+    hint_len: usize,
+    vocab: ?[*]const u8,
+    vocab_len: usize,
+    out_model: ?*?*ModelHandle,
+) Status {
     clearLastError();
-    const out = out_model orelse return .invalid_argument;
-    const d = data orelse return .invalid_argument;
-    if (data_len == 0) return .invalid_argument;
+    const out = out_model orelse return mapError(error.InvalidArgument);
+    const d = data orelse return mapError(error.InvalidArgument);
+    if (data_len == 0) return mapError(error.InvalidArgument);
     const hint_slice = if (hint) |hp| hp[0..hint_len] else "";
 
     const a = capiAllocator();
-    const m = speech.model.hub.loadFromBytes(a, d[0..data_len], hint_slice) catch |err| return mapError(err);
+    if ((vocab == null and vocab_len != 0) or (hint == null and hint_len != 0)) return mapError(error.InvalidArgument);
+    const m = speech.model.hub.loadFromBytesWithVocab(a, d[0..data_len], hint_slice, if (vocab) |v| v[0..vocab_len] else null) catch |err| return mapError(err);
     const h = a.create(ModelHandle) catch {
         var tmp = m;
         tmp.deinit(a);
-        return .out_of_memory;
+        return mapError(error.OutOfMemory);
     };
     h.* = .{ .model = m };
     out.* = h;
@@ -231,7 +244,7 @@ export fn zsr_model_load_bytes_v1(
 
 export fn zsr_model_new_synthetic_v1(out_model: ?*?*ModelHandle) Status {
     clearLastError();
-    const out = out_model orelse return .invalid_argument;
+    const out = out_model orelse return mapError(error.InvalidArgument);
     const a = capiAllocator();
     const m = speech.model.WhisperModel.initSynthetic(a, .{
         .n_vocab = 64,
@@ -248,7 +261,7 @@ export fn zsr_model_new_synthetic_v1(out_model: ?*?*ModelHandle) Status {
     const h = a.create(ModelHandle) catch {
         var tmp = m;
         tmp.deinit(a);
-        return .out_of_memory;
+        return mapError(error.OutOfMemory);
     };
     h.* = .{ .model = m };
     out.* = h;
@@ -257,9 +270,9 @@ export fn zsr_model_new_synthetic_v1(out_model: ?*?*ModelHandle) Status {
 
 export fn zsr_model_attach_lora_file_v1(model: ?*ModelHandle, path: ?[*]const u8, path_len: usize, out_attached: ?*u32) Status {
     clearLastError();
-    const h = model orelse return .invalid_argument;
-    const p = path orelse return .invalid_argument;
-    if (path_len == 0) return .invalid_argument;
+    const h = model orelse return mapError(error.InvalidArgument);
+    const p = path orelse return mapError(error.InvalidArgument);
+    if (path_len == 0) return mapError(error.InvalidArgument);
 
     const a = capiAllocator();
     var threaded = std.Io.Threaded.init(a, .{});
@@ -275,9 +288,9 @@ export fn zsr_model_attach_lora_file_v1(model: ?*ModelHandle, path: ?[*]const u8
 
 export fn zsr_model_info_v1(model: ?*const ModelHandle, out_json: ?*[*]u8, out_len: ?*usize) Status {
     clearLastError();
-    const h = model orelse return .invalid_argument;
-    const oj = out_json orelse return .invalid_argument;
-    const ol = out_len orelse return .invalid_argument;
+    const h = model orelse return mapError(error.InvalidArgument);
+    const oj = out_json orelse return mapError(error.InvalidArgument);
+    const ol = out_len orelse return mapError(error.InvalidArgument);
 
     const a = capiAllocator();
     const hp = h.model.hparams;
@@ -301,8 +314,8 @@ export fn zsr_model_info_v1(model: ?*const ModelHandle, out_json: ?*[*]u8, out_l
             hp.n_text_head,
             hp.n_text_layer,
         },
-    ) catch return .out_of_memory;
-    const z = dupeZ(a, buf.items) catch return .out_of_memory;
+    ) catch return mapError(error.OutOfMemory);
+    const z = dupeZ(a, buf.items) catch return mapError(error.OutOfMemory);
     oj.* = z.ptr;
     ol.* = z.len;
     return .ok;
@@ -316,9 +329,9 @@ export fn zsr_model_save_v1(
     qtype_len: usize,
 ) Status {
     clearLastError();
-    const h = model orelse return .invalid_argument;
-    const p = path orelse return .invalid_argument;
-    if (path_len == 0) return .invalid_argument;
+    const h = model orelse return mapError(error.InvalidArgument);
+    const p = path orelse return mapError(error.InvalidArgument);
+    if (path_len == 0) return mapError(error.InvalidArgument);
     const q_str: []const u8 = if (qtype_name != null and qtype_len > 0) qtype_name.?[0..qtype_len] else "q8_0";
     const qtype: speech.tensor.quant.QuantType = if (std.ascii.eqlIgnoreCase(q_str, "f32"))
         .f32
@@ -525,10 +538,13 @@ export fn zsr_transcribe_pcm_f32_v1(
     out_result: ?*?*ResultC,
 ) Status {
     clearLastError();
-    const h = model orelse return .invalid_argument;
-    const s = samples orelse return .invalid_argument;
-    const out = out_result orelse return .invalid_argument;
-    if (sample_count == 0 or sample_rate == 0 or channels == 0) return .invalid_argument;
+    if (opts) |options| {
+        if (options.size < @sizeOf(TranscribeOptionsC)) return mapError(error.InvalidOptionsSize);
+    }
+    const h = model orelse return mapError(error.InvalidArgument);
+    const s = samples orelse return mapError(error.InvalidArgument);
+    const out = out_result orelse return mapError(error.InvalidArgument);
+    if (sample_count == 0 or sample_rate == 0 or channels == 0) return mapError(error.InvalidArgument);
 
     const a = capiAllocator();
     const mono = speech.audio.ingest.fromPcmF32(a, s[0..sample_count], sample_rate, channels, parsePreprocessOpts(opts)) catch |err| return mapError(err);
@@ -558,10 +574,13 @@ export fn zsr_transcribe_pcm_s16le_v1(
     out_result: ?*?*ResultC,
 ) Status {
     clearLastError();
-    const h = model orelse return .invalid_argument;
-    const s = samples orelse return .invalid_argument;
-    const out = out_result orelse return .invalid_argument;
-    if (sample_count == 0 or sample_rate == 0 or channels == 0) return .invalid_argument;
+    if (opts) |options| {
+        if (options.size < @sizeOf(TranscribeOptionsC)) return mapError(error.InvalidOptionsSize);
+    }
+    const h = model orelse return mapError(error.InvalidArgument);
+    const s = samples orelse return mapError(error.InvalidArgument);
+    const out = out_result orelse return mapError(error.InvalidArgument);
+    if (sample_count == 0 or sample_rate == 0 or channels == 0) return mapError(error.InvalidArgument);
 
     const a = capiAllocator();
     const bytes = std.mem.sliceAsBytes(s[0..sample_count]);
@@ -592,22 +611,22 @@ export fn zsr_result_format_v1(
     out_len: ?*usize,
 ) Status {
     clearLastError();
-    const r = result orelse return .invalid_argument;
-    const fp = format orelse return .invalid_argument;
-    const ot = out_text orelse return .invalid_argument;
-    const ol = out_len orelse return .invalid_argument;
-    if (format_len == 0) return .invalid_argument;
+    const r = result orelse return mapError(error.InvalidArgument);
+    const fp = format orelse return mapError(error.InvalidArgument);
+    const ot = out_text orelse return mapError(error.InvalidArgument);
+    const ol = out_len orelse return mapError(error.InvalidArgument);
+    if (format_len == 0) return mapError(error.InvalidArgument);
 
-    const out_fmt = speech.OutputFormat.fromName(fp[0..format_len]) orelse return .unsupported;
+    const out_fmt = speech.OutputFormat.fromName(fp[0..format_len]) orelse return mapError(error.UnsupportedFormat);
     const a = capiAllocator();
     const owned: *const OwnedResult = @fieldParentPtr("c_res", r);
 
-    const segs = a.alloc(speech.Segment, owned.segments.len) catch return .out_of_memory;
+    const segs = a.alloc(speech.Segment, owned.segments.len) catch return mapError(error.OutOfMemory);
     defer a.free(segs);
 
     var total_words: usize = 0;
     for (owned.seg_words) |sw| total_words += sw.len;
-    const words_flat = a.alloc(speech.decode.align_mod.WordTiming, total_words) catch return .out_of_memory;
+    const words_flat = a.alloc(speech.decode.align_mod.WordTiming, total_words) catch return mapError(error.OutOfMemory);
     defer a.free(words_flat);
 
     var w_off: usize = 0;
@@ -653,7 +672,7 @@ export fn zsr_result_format_v1(
     }) catch |err| return mapError(err);
     defer a.free(rendered);
 
-    const z = dupeZ(a, rendered) catch return .out_of_memory;
+    const z = dupeZ(a, rendered) catch return mapError(error.OutOfMemory);
     ot.* = z.ptr;
     ol.* = z.len;
     return .ok;
@@ -667,10 +686,13 @@ export fn zsr_transcribe_bytes_v1(
     out_result: ?*?*ResultC,
 ) Status {
     clearLastError();
-    const h = model orelse return .invalid_argument;
-    const d = data orelse return .invalid_argument;
-    const out = out_result orelse return .invalid_argument;
-    if (data_len == 0) return .invalid_argument;
+    if (opts) |options| {
+        if (options.size < @sizeOf(TranscribeOptionsC)) return mapError(error.InvalidOptionsSize);
+    }
+    const h = model orelse return mapError(error.InvalidArgument);
+    const d = data orelse return mapError(error.InvalidArgument);
+    const out = out_result orelse return mapError(error.InvalidArgument);
+    if (data_len == 0) return mapError(error.InvalidArgument);
 
     const a = capiAllocator();
     const mono = speech.audio.ingest.loadMono16kFromBytes(a, d[0..data_len], parsePreprocessOpts(opts)) catch |err| return mapError(err);
@@ -698,10 +720,13 @@ export fn zsr_transcribe_file_v1(
     out_result: ?*?*ResultC,
 ) Status {
     clearLastError();
-    const h = model orelse return .invalid_argument;
-    const p = path orelse return .invalid_argument;
-    const out = out_result orelse return .invalid_argument;
-    if (path_len == 0) return .invalid_argument;
+    if (opts) |options| {
+        if (options.size < @sizeOf(TranscribeOptionsC)) return mapError(error.InvalidOptionsSize);
+    }
+    const h = model orelse return mapError(error.InvalidArgument);
+    const p = path orelse return mapError(error.InvalidArgument);
+    const out = out_result orelse return mapError(error.InvalidArgument);
+    if (path_len == 0) return mapError(error.InvalidArgument);
 
     const a = capiAllocator();
     var threaded = std.Io.Threaded.init(a, .{});
@@ -733,11 +758,11 @@ export fn zsr_detect_language_bytes_v1(
     out_prob: ?*f32,
 ) Status {
     clearLastError();
-    const h = model orelse return .invalid_argument;
-    const d = data orelse return .invalid_argument;
-    const ol = out_lang orelse return .invalid_argument;
-    const oll = out_lang_len orelse return .invalid_argument;
-    if (data_len == 0) return .invalid_argument;
+    const h = model orelse return mapError(error.InvalidArgument);
+    const d = data orelse return mapError(error.InvalidArgument);
+    const ol = out_lang orelse return mapError(error.InvalidArgument);
+    const oll = out_lang_len orelse return mapError(error.InvalidArgument);
+    if (data_len == 0) return mapError(error.InvalidArgument);
 
     const a = capiAllocator();
     const mono = speech.audio.ingest.loadMono16kFromBytes(a, d[0..data_len], .{}) catch |err| return mapError(err);
@@ -762,7 +787,7 @@ export fn zsr_detect_language_bytes_v1(
     const best_code = if (probs.len > 0) probs[0].code else "en";
     const best_prob: f32 = if (probs.len > 0) probs[0].prob else 1.0;
 
-    const z = dupeZ(a, best_code) catch return .out_of_memory;
+    const z = dupeZ(a, best_code) catch return mapError(error.OutOfMemory);
     ol.* = z.ptr;
     oll.* = z.len;
     if (out_prob) |p| p.* = best_prob;
@@ -804,15 +829,15 @@ export fn zsr_stream_new_ex_v1(
     out_stream: ?*?*StreamHandle,
 ) Status {
     clearLastError();
-    const h = model orelse return .invalid_argument;
-    const out = out_stream orelse return .invalid_argument;
+    const h = model orelse return mapError(error.InvalidArgument);
+    const out = out_stream orelse return mapError(error.InvalidArgument);
     const a = capiAllocator();
-    const sh = a.create(StreamHandle) catch return .out_of_memory;
+    const sh = a.create(StreamHandle) catch return mapError(error.OutOfMemory);
     const lang_opt: ?[]const u8 = if (language) |l| blk: {
         const s = std.mem.span(l);
         break :blk if (s.len > 0) a.dupe(u8, s) catch {
             a.destroy(sh);
-            return .out_of_memory;
+            return mapError(error.OutOfMemory);
         } else null;
     } else null;
     _ = @constCast(h).refs.fetchAdd(1, .monotonic);
@@ -862,9 +887,9 @@ export fn zsr_stream_push_pcm_f32_v1(
     out_update: ?*?*StreamUpdateC,
 ) Status {
     clearLastError();
-    const sh = stream orelse return .invalid_argument;
-    const s = samples_16k orelse return .invalid_argument;
-    const out = out_update orelse return .invalid_argument;
+    const sh = stream orelse return mapError(error.InvalidArgument);
+    const s = samples_16k orelse return mapError(error.InvalidArgument);
+    const out = out_update orelse return mapError(error.InvalidArgument);
     const a = capiAllocator();
     if (sh.pcm.rate != 0) return mapError(error.StreamFormatChanged);
     const upd = sh.session.pushPcm(s[0..sample_count]) catch |err| return mapError(err);
@@ -883,10 +908,10 @@ export fn zsr_stream_push_pcm_s16le_v1(
     out_update: ?*?*StreamUpdateC,
 ) Status {
     clearLastError();
-    const sh = stream orelse return .invalid_argument;
-    const s = samples orelse return .invalid_argument;
-    const out = out_update orelse return .invalid_argument;
-    if (sample_rate == 0 or channels == 0) return .invalid_argument;
+    const sh = stream orelse return mapError(error.InvalidArgument);
+    const s = samples orelse return mapError(error.InvalidArgument);
+    const out = out_update orelse return mapError(error.InvalidArgument);
+    if (sample_rate == 0 or channels == 0) return mapError(error.InvalidArgument);
 
     const a = capiAllocator();
     const raw_bytes = std.mem.sliceAsBytes(s[0..sample_count]);
@@ -901,8 +926,8 @@ export fn zsr_stream_push_pcm_s16le_v1(
 
 export fn zsr_stream_flush_v1(stream: ?*StreamHandle, out_update: ?*?*StreamUpdateC) Status {
     clearLastError();
-    const sh = stream orelse return .invalid_argument;
-    const out = out_update orelse return .invalid_argument;
+    const sh = stream orelse return mapError(error.InvalidArgument);
+    const out = out_update orelse return mapError(error.InvalidArgument);
     const a = capiAllocator();
     const tail = sh.pcm.finish(a) catch |err| return mapError(err);
     defer a.free(tail);
@@ -957,6 +982,10 @@ test "C ABI version, synthetic model, transcribe PCM, and stream lifecycle" {
     opts.use_vad = 0;
     opts.threads = 1;
     var res: ?*ResultC = null;
+    opts.size = 4;
+    try std.testing.expectEqual(Status.invalid_argument, zsr_transcribe_pcm_f32_v1(model, &pcm, pcm.len, 16000, 1, &opts, &res));
+    try std.testing.expectEqualStrings("InvalidOptionsSize", std.mem.span(zsr_last_error_v1()));
+    opts.size = @sizeOf(TranscribeOptionsC);
     try std.testing.expectEqual(Status.ok, zsr_transcribe_pcm_f32_v1(model, &pcm, pcm.len, 16000, 1, &opts, &res));
     defer zsr_result_free_v1(res);
     try std.testing.expect(res != null);

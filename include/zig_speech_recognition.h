@@ -22,7 +22,7 @@ typedef struct zsr_model zsr_model_t;
 typedef struct zsr_stream zsr_stream_t;
 
 typedef struct zsr_transcribe_options_v1 {
-    uint32_t size;
+    uint32_t size; /* Set to sizeof(zsr_transcribe_options_v1). Smaller options are rejected. */
     uint8_t task;                 /* 0 = transcribe, 1 = translate */
     uint8_t beam_size;            /* 1 = greedy, >1 = beam search */
     uint8_t use_vad;              /* 1 = pause-aware VAD chunking */
@@ -103,6 +103,8 @@ zsr_transcribe_options_v1 zsr_default_options_v1(void);
 /* Model lifecycle (GGML .bin, GGUF .gguf, HuggingFace .safetensors, + LoRA adapters). */
 zsr_status_t zsr_model_load_file_v1(const char *path, size_t path_len, zsr_model_t **out_model);
 zsr_status_t zsr_model_load_bytes_v1(const uint8_t *data, size_t data_len, const char *hint, size_t hint_len, zsr_model_t **out_model);
+/* Pass vocab.json bytes alongside a Whisper Safetensors checkpoint. */
+zsr_status_t zsr_model_load_bytes_with_vocab_v1(const uint8_t *data, size_t data_len, const char *hint, size_t hint_len, const uint8_t *vocab, size_t vocab_len, zsr_model_t **out_model);
 zsr_status_t zsr_model_new_synthetic_v1(zsr_model_t **out_model);
 zsr_status_t zsr_model_attach_lora_file_v1(zsr_model_t *model, const char *path, size_t path_len, uint32_t *out_attached);
 zsr_status_t zsr_model_info_v1(const zsr_model_t *model, char **out_json, size_t *out_len);
