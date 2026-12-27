@@ -147,30 +147,22 @@ pub const MoonshineModel = struct {
             {
                 return;
             }
+            var next: EncodeWorkspace = .{};
+            errdefer next.deinit(allocator);
+            next.c1 = try allocator.alloc(f32, need_c1);
+            next.c2 = try allocator.alloc(f32, need_c2);
+            next.im2col = try allocator.alloc(f32, need_i2c);
+            next.norm = try allocator.alloc(f32, need_enc);
+            next.q = try allocator.alloc(f32, need_enc);
+            next.k = try allocator.alloc(f32, need_enc);
+            next.v = try allocator.alloc(f32, need_enc);
+            next.attn_out = try allocator.alloc(f32, need_enc);
+            next.proj = try allocator.alloc(f32, need_enc);
+            next.gate = try allocator.alloc(f32, need_ff);
+            next.up = try allocator.alloc(f32, need_ff);
+            next.q8_scratch = try allocator.alloc(u8, need_q8);
             self.deinit(allocator);
-            self.c1 = try allocator.alloc(f32, need_c1);
-            errdefer allocator.free(self.c1);
-            self.c2 = try allocator.alloc(f32, need_c2);
-            errdefer allocator.free(self.c2);
-            self.im2col = try allocator.alloc(f32, need_i2c);
-            errdefer allocator.free(self.im2col);
-            self.norm = try allocator.alloc(f32, need_enc);
-            errdefer allocator.free(self.norm);
-            self.q = try allocator.alloc(f32, need_enc);
-            errdefer allocator.free(self.q);
-            self.k = try allocator.alloc(f32, need_enc);
-            errdefer allocator.free(self.k);
-            self.v = try allocator.alloc(f32, need_enc);
-            errdefer allocator.free(self.v);
-            self.attn_out = try allocator.alloc(f32, need_enc);
-            errdefer allocator.free(self.attn_out);
-            self.proj = try allocator.alloc(f32, need_enc);
-            errdefer allocator.free(self.proj);
-            self.gate = try allocator.alloc(f32, need_ff);
-            errdefer allocator.free(self.gate);
-            self.up = try allocator.alloc(f32, need_ff);
-            errdefer allocator.free(self.up);
-            self.q8_scratch = try allocator.alloc(u8, need_q8);
+            self.* = next;
         }
 
         pub fn deinit(self: *EncodeWorkspace, allocator: std.mem.Allocator) void {
@@ -857,4 +849,20 @@ test "MoonshineModel synthetic end-to-end encodeAudio + decodeStep + transcribeG
     var pcm: [4000]f32 = @splat(0.1);
     const txt = try m.transcribeGreedy(a, &pcm, 1, 2, 4, 1);
     defer a.free(txt);
+}
+
+test "Moonshine workspace growth is transactional on allocation failure" {
+    const Case = struct {
+        fn run(a: std.mem.Allocator) !void {
+            var ws: MoonshineModel.EncodeWorkspace = .{};
+            defer ws.deinit(a);
+            try ws.ensureCapacity(a, 4, 2, 1, 4, 8, 16);
+            const old = ws.c1.ptr;
+            ws.ensureCapacity(a, 8, 4, 2, 4, 8, 16) catch |err| {
+                try std.testing.expect(ws.c1.ptr == old);
+                return err;
+            };
+        }
+    };
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, Case.run, .{});
 }
