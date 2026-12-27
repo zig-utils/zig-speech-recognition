@@ -37,8 +37,8 @@ are matched to running centroids. Boundaries, text and speaker assignments
 can differ from a whole-recording analysis.
 
 Use `asr transcribe --live -m MODEL recording.flac` to release each segment
-after printing it. A WAV pipe (`asr transcribe --live -m MODEL -`) can produce
-output before EOF. For low-latency raw PCM, use `asr stream`. In Zig, call
+after printing it. Use `asr transcribe --live -m MODEL -` for piped audio.
+The first segment can appear while the producer is still writing. For low-latency raw PCM, use `asr stream`. In Zig, call
 `speech.decode.Transcriber.transcribe` with a borrowed `speech.audio.ingest.Source`,
 or use `speech.decode.Transcriber.Session.init`, `push` preconditioned mono
 blocks, `finish` once and `deinit`. Set `segment_cb` and `callback_only = true`
@@ -47,11 +47,24 @@ to receive borrowed segments and retain only summary metadata, including
 
 Complete transcript APIs and the final SSE event retain text and segment
 metadata proportional to output size. The `loadMono16k*` helpers explicitly
-return an owned waveform. Encoded input has separate costs. Regular files
-use a read-only mapping, with positional reads for WAV and AIFF samples.
-Codecs can require random access to encoded bytes and format-specific scratch.
-Non-WAV stdin is buffered up to 256 MiB. HTTP buffers the request body up to
-its configured limit (128 MiB by default).
+return an owned waveform. HTTP buffers the request body up to its configured
+limit (128 MiB by default).
+
+### Compressed files and stdin
+
+Files and stdin use a 32 KiB reader plus codec scratch. There is no total
+encoded byte limit for piped inference. The decoder reads only as inference
+advances and never spools audio to disk. WAV/RF64, AIFF/AIFC, MP3, FLAC,
+ADTS AAC, Ogg Vorbis, Ogg Opus and WebM with unlaced Opus blocks can be
+read in order. For MP4/M4A, a pipe needs a front-loaded index or
+forward-ordered fragments. A regular file, including one redirected to stdin,
+also supports an index after the media because the decoder can seek.
+
+The [pinned zig-audio reader](https://github.com/zig-utils/zig-audio/tree/c4dc73516d4d71ce7024d9ceaebc5887f064fa5b)
+limits each Ogg packet, MP4 access unit and MP4 movie or fragment index to
+16 MiB. Each WebM track entry and Opus block is limited to 1 MiB. These bounds
+apply to individual records. A truncated final packet can cause an error
+after earlier segments have already been delivered.
 
 ## Quick Start
 
