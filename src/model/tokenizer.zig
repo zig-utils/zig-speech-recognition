@@ -423,6 +423,50 @@ pub const Tokenizer = struct {
         return end;
     }
 
+    const Link = struct { prev: usize, next: usize };
+    const Pair = struct {
+        rank: u32,
+        left: usize,
+        right: usize,
+        end: usize,
+        fn order(_: void, a: Pair, b: Pair) std.math.Order {
+            return if (a.rank == b.rank) std.math.order(a.left, b.left) else std.math.order(a.rank, b.rank);
+        }
+    };
+    const Heap = std.PriorityQueue(Pair, void, Pair.order);
+    fn enqueue(self: *const Tokenizer, a: std.mem.Allocator, heap: *Heap, links: []Link, part: []const u8, i: usize) !void {
+        if (i >= part.len) return;
+        const j = links[i].next;
+        if (j >= part.len) return;
+        const end = links[j].next;
+        if (end - i > self.max_piece_len) return;
+        const rank = self.piece_to_id.get(part[i..end]) orelse return;
+        try heap.push(a, .{ .rank = rank, .left = i, .right = j, .end = end });
+    }
+
+    fn encodeLong(self: *const Tokenizer, a: std.mem.Allocator, part: []const u8, out: *std.ArrayList(u32)) !void {
+        const links = try a.alloc(Link, part.len);
+        defer a.free(links);
+        var heap: Heap = .empty;
+        defer heap.deinit(a);
+        for (links, 0..) |*link, i| link.* = .{ .prev = if (i == 0) part.len else i - 1, .next = i + 1 };
+        for (0..part.len - 1) |i| try self.enqueue(a, &heap, links, part, i);
+        while (heap.pop()) |pair| {
+            // An adjacent merge invalidates a queued pair. Endpoints only
+            // move forward, so stale entries never need a heap search.
+            const i = pair.left;
+            const j = pair.right;
+            if (links[i].next != j or links[j].next != pair.end) continue;
+            links[i].next = pair.end;
+            links[j].next = 0;
+            if (pair.end < part.len) links[pair.end].prev = i;
+            try self.enqueue(a, &heap, links, part, links[i].prev);
+            try self.enqueue(a, &heap, links, part, i);
+        }
+        var i: usize = 0;
+        while (i < part.len) : (i = links[i].next) try out.append(a, self.piece_to_id.get(part[i..links[i].next]) orelse return error.UnmappedByte);
+    }
+
     pub fn encode(self: *const Tokenizer, allocator: std.mem.Allocator, text: []const u8) ![]u32 {
         if (!std.unicode.utf8ValidateSlice(text)) return error.InvalidUtf8;
         var out: std.ArrayList(u32) = .empty;
@@ -436,6 +480,10 @@ pub const Tokenizer = struct {
             pos += n;
             if (self.piece_to_id.get(part)) |id| {
                 try out.append(allocator, id);
+                continue;
+            }
+            if (n > 64) {
+                try self.encodeLong(allocator, part, &out);
                 continue;
             }
             try bounds.resize(allocator, n + 1);
@@ -473,15 +521,17 @@ fn buildNonSpeechTokens(
     special: SpecialTokens,
 ) ![]u32 {
     const symbols = [_][]const u8{
-        "\"",   "#",  "(",   ")",   "*",  "+",   "/",  ":",  ";", "<",
-        "=",    ">",  "@",   "[",   "\\", "]",   "^",  "_",  "`", "{",
-        "|",    "}",  "~",
+        "\"", "#",  "(",   ")",   "*",  "+",   "/",  ":",  ";",  "<",
+        "=",  ">",  "@",   "[",   "\\", "]",   "^",  "_",  "`",  "{",
+        "|",  "}",  "~",
         "「",
         "」",
         "『",
         "』",
-        "<<",   ">>", "<<<", ">>>", "--", "---", "-(", "-[", "'", "''",
-        "\"\"",
+        "<<", ">>", "<<<", ">>>", "--", "---", "-(", "-[", "('", "(\"",
+        "((", "))", "(((", ")))", "[[", "]]",  "{{", "}}",
+        "♪♪",
+        "♪♪♪",
         "♪",
         "♫",
         "♩",
@@ -509,6 +559,23 @@ fn buildNonSpeechTokens(
             pref_buf[0] = ' ';
             @memcpy(pref_buf[1 .. 1 + sym.len], sym);
             if (map.get(pref_buf[0 .. 1 + sym.len])) |id| try set.put(id, {});
+        }
+    }
+
+    for ([_][]const u8{ " -", " '" }) |piece| if (map.get(piece)) |id| try set.put(id, {});
+    // A split musical symbol shares the U+26xx prefix. Suppress the
+    // actual first BPE token for each spelling, including the space form.
+    const temp = Tokenizer{ .tokens = tokens, .special = special, .piece_to_id = map.*, .non_speech_tokens = &.{}, .max_piece_len = 4 };
+    for ([_][]const u8{ "♩", "♪", "♫", "♬", "♭", "♮", "♯" }) |sym| {
+        pref_buf[0] = ' ';
+        @memcpy(pref_buf[1..4], sym);
+        for (0..2) |start| {
+            const ids = temp.encode(allocator, pref_buf[start..4]) catch |err| switch (err) {
+                error.UnmappedByte => continue,
+                else => return err,
+            };
+            defer allocator.free(ids);
+            if (ids.len != 0) try set.put(ids[0], {});
         }
     }
 
@@ -624,4 +691,20 @@ test "SentencePiece decodes high IDs, byte fallback and truncated scalars" {
     const cut = try tok.decode(a, &.{ 5, 3 });
     defer a.free(cut);
     try std.testing.expectEqualStrings("caf�", cut);
+}
+
+test "long BPE merges preserve rank and leftmost tie order" {
+    const a = std.testing.allocator;
+    const pieces = try a.alloc([]u8, 6);
+    for (pieces, [_][]const u8{ "a", "aa", "aaaa", "'", " -", " '" }) |*p, word| p.* = try a.dupe(u8, word);
+    var tok = try Tokenizer.initFromTokens(a, pieces, 64);
+    defer tok.deinit(a);
+    const bytes: [1027]u8 = @splat(97);
+    const ids = try tok.encode(a, &bytes);
+    defer a.free(ids);
+    try std.testing.expectEqual(258, ids.len);
+    for (ids[0..256]) |id| try std.testing.expectEqual(2, id);
+    try std.testing.expectEqualSlices(u32, &.{ 1, 0 }, ids[256..]);
+    try std.testing.expect(std.mem.indexOfScalar(u32, tok.non_speech_tokens, 3) == null);
+    try std.testing.expect(std.mem.indexOfScalar(u32, tok.non_speech_tokens, 4) != null);
 }
