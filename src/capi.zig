@@ -553,16 +553,13 @@ export fn zsr_transcribe_pcm_f32_v1(
     if (sample_count == 0 or sample_rate == 0 or channels == 0) return mapError(error.InvalidArgument);
 
     const a = capiAllocator();
-    const mono = speech.audio.ingest.fromPcmF32(a, s[0..sample_count], sample_rate, channels, parsePreprocessOpts(opts)) catch |err| return mapError(err);
-    defer mono.deinit(a);
-
     var hw: std.ArrayList([]const u8) = .empty;
     defer hw.deinit(a);
     var rc: std.ArrayList(speech.decode.redact.RedactCategory) = .empty;
     defer rc.deinit(a);
     const t_opts = parseCOpts(a, opts, &hw, &rc) catch |err| return mapError(err);
 
-    const tr = speech.decode.Transcriber.transcribePcm16k(a, &h.model, mono.samples, t_opts) catch |err| return mapError(err);
+    const tr = speech.decode.Transcriber.transcribe(a, &h.model, .{ .f32_pcm = .{ .samples = s[0..sample_count], .rate = sample_rate, .channels = channels } }, parsePreprocessOpts(opts), t_opts) catch |err| return mapError(err);
     defer tr.deinit(a);
 
     const owned = buildOwnedResult(a, tr) catch |err| return mapError(err);
@@ -590,16 +587,13 @@ export fn zsr_transcribe_pcm_s16le_v1(
 
     const a = capiAllocator();
     const bytes = std.mem.sliceAsBytes(s[0..sample_count]);
-    const mono = speech.audio.ingest.fromRawS16Le(a, bytes, sample_rate, channels, parsePreprocessOpts(opts)) catch |err| return mapError(err);
-    defer mono.deinit(a);
-
     var hw: std.ArrayList([]const u8) = .empty;
     defer hw.deinit(a);
     var rc: std.ArrayList(speech.decode.redact.RedactCategory) = .empty;
     defer rc.deinit(a);
     const t_opts = parseCOpts(a, opts, &hw, &rc) catch |err| return mapError(err);
 
-    const tr = speech.decode.Transcriber.transcribePcm16k(a, &h.model, mono.samples, t_opts) catch |err| return mapError(err);
+    const tr = speech.decode.Transcriber.transcribe(a, &h.model, .{ .s16le = .{ .bytes = bytes, .rate = sample_rate, .channels = channels } }, parsePreprocessOpts(opts), t_opts) catch |err| return mapError(err);
     defer tr.deinit(a);
 
     const owned = buildOwnedResult(a, tr) catch |err| return mapError(err);
@@ -715,16 +709,13 @@ export fn zsr_transcribe_bytes_v1(
     if (data_len == 0) return mapError(error.InvalidArgument);
 
     const a = capiAllocator();
-    const mono = speech.audio.ingest.loadMono16kFromBytes(a, d[0..data_len], parsePreprocessOpts(opts)) catch |err| return mapError(err);
-    defer mono.deinit(a);
-
     var hw: std.ArrayList([]const u8) = .empty;
     defer hw.deinit(a);
     var rc: std.ArrayList(speech.decode.redact.RedactCategory) = .empty;
     defer rc.deinit(a);
     const t_opts = parseCOpts(a, opts, &hw, &rc) catch |err| return mapError(err);
 
-    const tr = speech.decode.Transcriber.transcribePcm16k(a, &h.model, mono.samples, t_opts) catch |err| return mapError(err);
+    const tr = speech.decode.Transcriber.transcribe(a, &h.model, .{ .bytes = d[0..data_len] }, parsePreprocessOpts(opts), t_opts) catch |err| return mapError(err);
     defer tr.deinit(a);
 
     const owned = buildOwnedResult(a, tr) catch |err| return mapError(err);
@@ -752,16 +743,13 @@ export fn zsr_transcribe_file_v1(
     var threaded = std.Io.Threaded.init(a, .{});
     defer threaded.deinit();
 
-    const mono = speech.audio.ingest.loadMono16kFromFile(a, threaded.io(), p[0..path_len], parsePreprocessOpts(opts)) catch |err| return mapError(err);
-    defer mono.deinit(a);
-
     var hw: std.ArrayList([]const u8) = .empty;
     defer hw.deinit(a);
     var rc: std.ArrayList(speech.decode.redact.RedactCategory) = .empty;
     defer rc.deinit(a);
     const t_opts = parseCOpts(a, opts, &hw, &rc) catch |err| return mapError(err);
 
-    const tr = speech.decode.Transcriber.transcribePcm16k(a, &h.model, mono.samples, t_opts) catch |err| return mapError(err);
+    const tr = speech.decode.Transcriber.transcribe(a, &h.model, .{ .file = .{ .io = threaded.io(), .path = p[0..path_len] } }, parsePreprocessOpts(opts), t_opts) catch |err| return mapError(err);
     defer tr.deinit(a);
 
     const owned = buildOwnedResult(a, tr) catch |err| return mapError(err);
@@ -785,10 +773,11 @@ export fn zsr_detect_language_bytes_v1(
     if (data_len == 0) return mapError(error.InvalidArgument);
 
     const a = capiAllocator();
-    const mono = speech.audio.ingest.loadMono16kFromBytes(a, d[0..data_len], .{}) catch |err| return mapError(err);
-    defer mono.deinit(a);
+    const source = speech.audio.ingest.Source{ .bytes = d[0..data_len] };
+    const head = source.prefix(a, 30 * 16000) catch |err| return mapError(err);
+    defer a.free(head);
 
-    const probs = speech.model.Engine.detectLanguagePcm(a, &h.model, mono.samples, 4) catch |err| return mapError(err);
+    const probs = speech.model.Engine.detectLanguagePcm(a, &h.model, head, 4) catch |err| return mapError(err);
     defer a.free(probs);
     const best_code = if (probs.len > 0) probs[0].code else "en";
     const best_prob: f32 = if (probs.len > 0) probs[0].prob else 1.0;
