@@ -749,6 +749,8 @@ pub const AlignmentCapture = struct {
     head_mask: u64 = 0,
     /// Output buffer `[captured_heads, q_len, k_len]`, populated in head order.
     probs_out: ?[]f32 = null,
+    first_row: usize = 0,
+    row_count: ?usize = null,
 };
 
 /// Flash-Style Online-Softmax Tiled Multi-Head Attention!
@@ -990,8 +992,8 @@ pub fn flashAttentionMT(
                 const max_k = if (c.causal) @min(c.k_len, c.q_offset + qi + 1) else c.k_len;
                 if (max_k == 0) continue;
 
-                if (capture_this) {
-                    const probs_base = (captured_idx * c.q_len + qi) * c.k_len;
+                if (capture_this and qi >= c.align_capture.?.first_row and qi - c.align_capture.?.first_row < (c.align_capture.?.row_count orelse c.q_len)) {
+                    const probs_base = (captured_idx * (c.align_capture.?.row_count orelse c.q_len) + (qi - c.align_capture.?.first_row)) * c.k_len;
                     const probs = c.align_capture.?.probs_out.?[probs_base .. probs_base + c.k_len];
                     var m_val: f32 = -math.inf(f32);
                     // 4-key unrolled Q·K dot cuts Q loads by 4x on every DTW alignment head!

@@ -374,7 +374,44 @@ pub fn buildInitialPrompt(
 
 /// Owned by one transcription or stream. Only the prompt prefix is restored
 /// between attempts. No cached rows survive a change of audio or prompt.
+const BeamStorage = struct {
+    const Beam = struct {
+        hw_state: usize = 0,
+        kv: ?SelfKVCache = null,
+        tokens: std.ArrayList(u32) = .empty,
+        probs: std.ArrayList(f32) = .empty,
+        score: f64 = 0.0,
+    };
+
+    beams: [8]Beam = @splat(.{}),
+    kvs: [8]?SelfKVCache = @splat(null),
+    tokens: [8]std.ArrayList(u32) = @splat(.empty),
+    probs: [8]std.ArrayList(f32) = @splat(.empty),
+    scores: std.ArrayList(f32) = .empty,
+    rows: std.ArrayList(f32) = .empty,
+    ws: engine.DecodeWorkspace = .{},
+    fn deinit(self: *BeamStorage, a: std.mem.Allocator) void {
+        for (&self.beams, 0..) |*bm, i| {
+            if (bm.kv) |*kv| kv.deinit(a);
+            if (self.kvs[i]) |*kv| kv.deinit(a);
+            bm.tokens.deinit(a);
+            bm.probs.deinit(a);
+            self.tokens[i].deinit(a);
+            self.probs[i].deinit(a);
+        }
+        self.scores.deinit(a);
+        self.rows.deinit(a);
+        self.ws.deinit(a);
+    }
+};
+
 pub const Scratch = struct {
+    beam: BeamStorage = .{},
+    draft_kv: ?SelfKVCache = null,
+    draft_ws: engine.DecodeWorkspace = .{},
+    draft_scores: std.ArrayList(f32) = .empty,
+    verification: std.ArrayList(f32) = .empty,
+
     validated_target: ?*const WhisperModel = null,
     validated_draft: ?*const WhisperModel = null,
     kv: ?SelfKVCache = null,
@@ -387,6 +424,11 @@ pub const Scratch = struct {
         if (self.kv) |*kv| kv.deinit(a);
         self.ws.deinit(a);
         a.free(self.scores);
+        self.beam.deinit(a);
+        if (self.draft_kv) |*kv| kv.deinit(a);
+        self.draft_ws.deinit(a);
+        self.draft_scores.deinit(a);
+        self.verification.deinit(a);
         self.* = .{};
     }
 
@@ -705,17 +747,19 @@ fn decodeSpeculative(
 
     const t_kv = &scratch.kv.?;
     t_kv.truncate(prompt.len);
-    var d_kv = try SelfKVCache.init(allocator, dh.n_text_layer, dh.n_text_ctx, dh.n_text_state);
-    defer d_kv.deinit(allocator);
-
-    const t_logits = try allocator.alloc(f32, (K + 1) * th.n_vocab);
-    defer allocator.free(t_logits);
-    const d_logits = try allocator.alloc(f32, dh.n_vocab);
-    defer allocator.free(d_logits);
-
-    var d_ws: engine.DecodeWorkspace = .{};
-    defer d_ws.deinit(allocator);
-
+    if (scratch.draft_kv) |*kv| {
+        if (kv.n_layers != dh.n_text_layer or kv.max_ctx != dh.n_text_ctx or kv.d_model != dh.n_text_state) {
+            kv.deinit(allocator);
+            scratch.draft_kv = null;
+        }
+    }
+    if (scratch.draft_kv == null) scratch.draft_kv = try SelfKVCache.init(allocator, dh.n_text_layer, dh.n_text_ctx, dh.n_text_state);
+    const d_kv = &scratch.draft_kv.?;
+    d_kv.len = 0;
+    try scratch.verification.resize(allocator, (K + 1) * th.n_vocab);
+    try scratch.draft_scores.resize(allocator, dh.n_vocab);
+    const t_logits = scratch.verification.items;
+    const d_logits = scratch.draft_scores.items;
     @memcpy(t_logits[0..th.n_vocab], scratch.scores[0..th.n_vocab]);
     const no_speech_prob = scratch.silence;
     var tokens: std.ArrayList(u32) = .empty;
@@ -751,10 +795,9 @@ fn decodeSpeculative(
     try probs.append(allocator, @exp(next_tok.logprob));
     sum_logprob += next_tok.logprob;
 
-    try engine.decodeTokensWithWorkspace(allocator, &d_ws, draft, prompt, draft_cross, &d_kv, &.{}, false, null, opts.n_threads);
+    try engine.decodeTokensWithWorkspace(allocator, &scratch.draft_ws, draft, prompt, draft_cross, d_kv, &.{}, false, null, opts.n_threads);
     var verify_buf: [9]u32 = undefined;
-    var draft_hist: std.ArrayList(u32) = .empty;
-    defer draft_hist.deinit(allocator);
+    try tokens.ensureTotalCapacity(allocator, max_steps);
 
     var width: usize = K;
     while (tokens.items.len < max_steps) {
@@ -770,28 +813,28 @@ fn decodeSpeculative(
         // A fully accepted batch consumes the last proposed token on the
         // target only. Replay it before predicting from the bonus token.
         if (d_kv.len < base_t_kv_len) {
-            try engine.decodeTokensWithWorkspace(allocator, &d_ws, draft, tokens.items[d_kv.len - prompt.len .. base_t_kv_len - prompt.len], draft_cross, &d_kv, &.{}, false, null, opts.n_threads);
+            try engine.decodeTokensWithWorkspace(allocator, &scratch.draft_ws, draft, tokens.items[d_kv.len - prompt.len .. base_t_kv_len - prompt.len], draft_cross, d_kv, &.{}, false, null, opts.n_threads);
         }
-        draft_hist.clearRetainingCapacity();
-        try draft_hist.appendSlice(allocator, tokens.items);
+        const accepted_len = tokens.items.len;
 
         var n_drafted: usize = 0;
         var draft_state = hw_state;
         var cur_d_tok = last_accepted;
         while (n_drafted < k_step and d_kv.len + 1 < dh.n_text_ctx) : (n_drafted += 1) {
-            const dvr = computeVocabRange(draft, draft_hist.items, opts, audio_duration_ms);
-            try engine.decodeTokensRangeWithWorkspace(allocator, &d_ws, draft, &.{cur_d_tok}, draft_cross, &d_kv, d_logits, false, dvr.start, dvr.end, null, opts.n_threads);
-            applyRules(draft, d_logits, draft_hist.items, opts, audio_duration_ms, draft_state);
+            const dvr = computeVocabRange(draft, tokens.items, opts, audio_duration_ms);
+            try engine.decodeTokensRangeWithWorkspace(allocator, &scratch.draft_ws, draft, &.{cur_d_tok}, draft_cross, d_kv, d_logits, false, dvr.start, dvr.end, null, opts.n_threads);
+            applyRules(draft, d_logits, tokens.items, opts, audio_duration_ms, draft_state);
             const dp = pickToken(d_logits, 0.0, prng.random());
             if (dp.id == sp.eot) break;
             verify_buf[1 + n_drafted] = dp.id;
-            try draft_hist.append(allocator, dp.id);
+            tokens.appendAssumeCapacity(dp.id);
             draft_state = hotwordStep(opts, draft_state, dp.id);
             cur_d_tok = dp.id;
         }
 
         // 2. Verify all `1 + n_drafted` tokens in ONE batched target decoder pass,
         //    pruning suppressed future timestamp rows across every verified token!
+        tokens.items.len = accepted_len;
         const batch_len = 1 + n_drafted;
         const ts_begin: usize = @min(@as(usize, sp.timestamp_begin), th.n_vocab);
         const spec_vocab_end: usize = if (opts.without_timestamps)
@@ -886,13 +929,6 @@ fn decodeBeamSearch(
     const B = opts.beam_size;
     const max_finished: usize = @max(B, @as(usize, @intFromFloat(@ceil(@as(f32, @floatFromInt(B)) * opts.patience))));
 
-    const Beam = struct {
-        hw_state: usize = 0,
-        kv: ?SelfKVCache = null,
-        tokens: std.ArrayList(u32) = .empty,
-        probs: std.ArrayList(f32) = .empty,
-        score: f64 = 0.0,
-    };
     const FinishedBeam = struct {
         tokens: []u32,
         probs: []f32,
@@ -900,12 +936,13 @@ fn decodeBeamSearch(
         norm_score: f64,
     };
 
-    var beams: [8]Beam = @splat(.{});
-    defer for (&beams) |*bm| {
-        if (bm.kv) |*kv| kv.deinit(allocator);
-        bm.tokens.deinit(allocator);
-        bm.probs.deinit(allocator);
-    };
+    const storage = &scratch.beam;
+    const beams = &storage.beams;
+    for (beams) |*bm| {
+        if (bm.kv) |*kv| kv.len = 0;
+        bm.tokens.clearRetainingCapacity();
+        bm.probs.clearRetainingCapacity();
+    }
 
     var finished: std.ArrayList(FinishedBeam) = .empty;
     defer {
@@ -916,29 +953,15 @@ fn decodeBeamSearch(
         finished.deinit(allocator);
     }
 
-    const scores = try allocator.alloc(f32, B * h.n_vocab);
-    defer allocator.free(scores);
-    const kv_rows = try allocator.alloc(f32, 2 * B * h.n_text_state);
-    defer allocator.free(kv_rows);
+    try storage.scores.resize(allocator, B * h.n_vocab);
+    try storage.rows.resize(allocator, 2 * B * h.n_text_state);
+    const scores = storage.scores.items;
+    const kv_rows = storage.rows.items;
     const logits = scores[0..h.n_vocab];
-    var ws: engine.DecodeWorkspace = .{};
-    defer ws.deinit(allocator);
-
-    // Allocate a suffix only for a live beam, and scratch only on a fork.
     const capacity = @min(h.n_text_ctx - prompt.len, opts.max_tokens);
-    var scratch_kvs: [8]?SelfKVCache = @splat(null);
-    defer for (&scratch_kvs) |*slot| {
-        if (slot.*) |*kv| kv.deinit(allocator);
-    };
-
-    var scratch_toks: [8]std.ArrayList(u32) = @splat(.empty);
-    var scratch_probs: [8]std.ArrayList(f32) = @splat(.empty);
-    defer {
-        for (0..B) |i| {
-            scratch_toks[i].deinit(allocator);
-            scratch_probs[i].deinit(allocator);
-        }
-    }
+    const scratch_kvs = &storage.kvs;
+    const scratch_toks = &storage.tokens;
+    const scratch_probs = &storage.probs;
 
     @memcpy(logits, scratch.scores[0..h.n_vocab]);
     const no_speech_prob = scratch.silence;
@@ -994,7 +1017,7 @@ fn decodeBeamSearch(
             count += 1;
         }
         if (count == 0) break;
-        try engine.decodeBeams(allocator, &ws, model, ids[0..count], cross_kv, &scratch.kv.?, scores, start, end, opts.n_threads, .{ .suffixes = suffixes[0..count], .kv_rows = kv_rows });
+        try engine.decodeBeams(allocator, &storage.ws, model, ids[0..count], cross_kv, &scratch.kv.?, scores, start, end, opts.n_threads, .{ .suffixes = suffixes[0..count], .kv_rows = kv_rows });
         for (indices[0..count], 0..) |bi, row| {
             const row_logits = scores[row * h.n_vocab ..][0..h.n_vocab];
             applyRules(model, row_logits, beams[bi].tokens.items, opts, audio_duration_ms, beams[bi].hw_state);

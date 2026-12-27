@@ -178,6 +178,7 @@ pub const Session = struct {
     shared_draft_cross_kv: ?kv_mod.CrossKVCache = null,
     shared_draft_enc_ws: engine.EncodeWorkspace = .{},
     dec_scratch: decoder.Scratch = .{},
+    alignment: AlignmentScratch = .{},
     draft: ?*const wm_mod.WhisperModel = null,
     first_decode: bool = true,
     t0_ns: u64,
@@ -243,6 +244,7 @@ pub const Session = struct {
         if (self.shared_draft_cross_kv) |*kv| kv.deinit(a);
         self.shared_draft_enc_ws.deinit(a);
         self.dec_scratch.deinit(a);
+        self.alignment.deinit(a);
     }
 
     fn receive(ctx: *anyopaque, block: []const f32) !void {
@@ -422,7 +424,7 @@ pub const Session = struct {
             var chunk_words: []align_mod.WordTiming = &.{};
             if ((opts.word_timestamps or opts.diarize) and decoded.tokens.len > 0) {
                 const ta0 = monotonicNs();
-                chunk_words = try computeChunkWordTimings(
+                chunk_words = try self.alignment.compute(
                     allocator,
                     model,
                     cross_kv,
@@ -668,84 +670,120 @@ pub fn computeChunkWordTimings(
     task: decoder.Task,
     n_threads: usize,
 ) ![]align_mod.WordTiming {
-    const sp = model.tokenizer.special;
-    // Filter to non-special text tokens
-    var text_toks: std.ArrayList(u32) = .empty;
-    defer text_toks.deinit(allocator);
-    var text_probs: std.ArrayList(f32) = .empty;
-    defer text_probs.deinit(allocator);
-    for (tokens, 0..) |tid, i| {
-        if (tid < sp.eot) {
-            try text_toks.append(allocator, tid);
-            try text_probs.append(allocator, if (i < token_probs.len) token_probs[i] else 1.0);
-        }
-    }
-    if (text_toks.items.len == 0) return allocator.alloc(align_mod.WordTiming, 0);
-
-    // Run one batched alignment pass capturing cross-attention on alignment heads!
-    const h = model.hparams;
-    var n_align_heads: usize = 0;
-    for (0..h.n_text_layer) |li| n_align_heads += @popCount(model.alignmentHeadMask(li));
-
-    const n_toks = text_toks.items.len;
-    const enc_frames = @min(cross_kv.enc_len, @max(1, ((end_ms -| start_ms) + 19) / 20));
-
-    const tok_starts = try allocator.alloc(usize, n_toks + 1);
-    defer allocator.free(tok_starts);
-    const tok_ends = try allocator.alloc(usize, n_toks + 1);
-    defer allocator.free(tok_ends);
-
-    const prefix = try decoder.buildInitialPrompt(allocator, model, sp.languageToken(language), .{ .task = task, .without_timestamps = true });
-    defer allocator.free(prefix);
-    if (n_align_heads > 0 and n_toks + prefix.len + 1 <= h.n_text_ctx) {
-        const seq = try allocator.alloc(u32, n_toks + prefix.len + 1);
-        defer allocator.free(seq);
-        @memcpy(seq[0..prefix.len], prefix);
-        @memcpy(seq[prefix.len..][0..n_toks], text_toks.items);
-        seq[seq.len - 1] = sp.eot;
-
-        var align_kv = try kv_mod.SelfKVCache.init(allocator, h.n_text_layer, h.n_text_ctx, h.n_text_state);
-        defer align_kv.deinit(allocator);
-        const probs_buf = try allocator.alloc(f32, n_align_heads * seq.len * cross_kv.enc_len);
-        defer allocator.free(probs_buf);
-
-        var align_out = engine.MultiLayerAlignmentOut{
-            .probs = probs_buf,
-            .enc_len = cross_kv.enc_len,
-            .n_tokens = seq.len,
-        };
-        // Pass empty logits slice to skip the wasted 51,865-row vocab projection during DTW alignment,
-        // and run zero-copy strided DTW directly on `probs_buf` starting at the no-timestamp query.
-        try engine.decodeTokens(allocator, model, seq, cross_kv, &align_kv, &.{}, false, &align_out, n_threads);
-        try align_mod.dtwAlignStrided(allocator, probs_buf, n_align_heads, n_toks + 1, enc_frames, seq.len, prefix.len - 1, cross_kv.enc_len, tok_starts, tok_ends);
-    } else {
-        try align_mod.dtwAlign(allocator, &.{}, 0, n_toks, enc_frames, tok_starts, tok_ends);
-    }
-
-    var result: std.ArrayList(align_mod.WordTiming) = .empty;
-    errdefer {
-        for (result.items) |w| w.deinit(allocator);
-        result.deinit(allocator);
-    }
-    var index: usize = 0;
-    for (ranges, 0..) |sr, ri| {
-        const start = index;
-        for (tokens[sr.tok_start..sr.tok_end]) |tid| {
-            if (tid < sp.eot) index += 1;
-        }
-        if (index == start) continue;
-        const words = try align_mod.groupTokensIntoWords(allocator, &model.tokenizer, text_toks.items[start..index], text_probs.items[start..index], tok_starts[start..index], tok_ends[start..index], start_ms, end_ms, if (task == .translate) "en" else language);
-        defer allocator.free(words);
-        errdefer for (words) |w| w.deinit(allocator);
-        for (words) |*w| {
-            w.segment_index = ri;
-            w.start_ms = std.math.clamp(w.start_ms, sr.start_ms, sr.end_ms);
-            w.end_ms = std.math.clamp(w.end_ms, w.start_ms, sr.end_ms);
-        }
-        try result.appendSlice(allocator, words);
-    }
-    return result.toOwnedSlice(allocator);
+    var scratch = AlignmentScratch{};
+    defer scratch.deinit(allocator);
+    return scratch.compute(allocator, model, cross_kv, tokens, token_probs, ranges, start_ms, end_ms, language, task, n_threads);
 }
+
+pub const AlignmentScratch = struct {
+    kv: ?kv_mod.SelfKVCache = null,
+    ws: engine.DecodeWorkspace = .{},
+    scores: std.ArrayList(f32) = .empty,
+    pub fn deinit(self: *AlignmentScratch, a: std.mem.Allocator) void {
+        if (self.kv) |*kv| kv.deinit(a);
+        self.ws.deinit(a);
+        self.scores.deinit(a);
+        self.* = .{};
+    }
+
+    pub fn compute(
+        self: *AlignmentScratch,
+        allocator: std.mem.Allocator,
+        model: *const wm_mod.WhisperModel,
+        cross_kv: *const kv_mod.CrossKVCache,
+        tokens: []const u32,
+        token_probs: []const f32,
+        ranges: []const SubSegmentRange,
+        start_ms: u32,
+        end_ms: u32,
+        language: []const u8,
+        task: decoder.Task,
+        n_threads: usize,
+    ) ![]align_mod.WordTiming {
+        const sp = model.tokenizer.special;
+        // Filter to non-special text tokens
+        var text_toks: std.ArrayList(u32) = .empty;
+        defer text_toks.deinit(allocator);
+        var text_probs: std.ArrayList(f32) = .empty;
+        defer text_probs.deinit(allocator);
+        for (tokens, 0..) |tid, i| {
+            if (tid < sp.eot) {
+                try text_toks.append(allocator, tid);
+                try text_probs.append(allocator, if (i < token_probs.len) token_probs[i] else 1.0);
+            }
+        }
+        if (text_toks.items.len == 0) return allocator.alloc(align_mod.WordTiming, 0);
+
+        // Run one batched alignment pass capturing cross-attention on alignment heads!
+        const h = model.hparams;
+        var n_align_heads: usize = 0;
+        for (0..h.n_text_layer) |li| n_align_heads += @popCount(model.alignmentHeadMask(li));
+
+        const n_toks = text_toks.items.len;
+        const enc_frames = @min(cross_kv.enc_len, @max(1, ((end_ms -| start_ms) + 19) / 20));
+
+        const tok_starts = try allocator.alloc(usize, n_toks + 1);
+        defer allocator.free(tok_starts);
+        const tok_ends = try allocator.alloc(usize, n_toks + 1);
+        defer allocator.free(tok_ends);
+
+        const prefix = try decoder.buildInitialPrompt(allocator, model, sp.languageToken(language), .{ .task = task, .without_timestamps = true });
+        defer allocator.free(prefix);
+        if (n_align_heads > 0 and n_toks + prefix.len + 1 <= h.n_text_ctx) {
+            const seq = try allocator.alloc(u32, n_toks + prefix.len + 1);
+            defer allocator.free(seq);
+            @memcpy(seq[0..prefix.len], prefix);
+            @memcpy(seq[prefix.len..][0..n_toks], text_toks.items);
+            seq[seq.len - 1] = sp.eot;
+
+            if (self.kv) |*kv| if (kv.max_ctx < seq.len or kv.n_layers != h.n_text_layer or kv.d_model != h.n_text_state) {
+                kv.deinit(allocator);
+                self.kv = null;
+            };
+            if (self.kv == null) self.kv = try kv_mod.SelfKVCache.init(allocator, h.n_text_layer, @min(h.n_text_ctx, try std.math.ceilPowerOfTwo(usize, seq.len)), h.n_text_state);
+            self.kv.?.len = 0;
+            const rows = n_toks + 1;
+            try self.scores.resize(allocator, n_align_heads * rows * cross_kv.enc_len);
+            const probs_buf = self.scores.items;
+            var align_out = engine.MultiLayerAlignmentOut{
+                .probs = probs_buf,
+                .enc_len = cross_kv.enc_len,
+                .n_tokens = rows,
+                .first_row = prefix.len - 1,
+            };
+            // Pass empty logits slice to skip the wasted 51,865-row vocab projection during DTW alignment,
+            // and run zero-copy strided DTW directly on `probs_buf` starting at the no-timestamp query.
+            try engine.decodeTokensWithWorkspace(allocator, &self.ws, model, seq, cross_kv, &self.kv.?, &.{}, false, &align_out, n_threads);
+            try align_mod.dtwAlignStrided(allocator, probs_buf, n_align_heads, n_toks + 1, enc_frames, rows, 0, cross_kv.enc_len, tok_starts, tok_ends);
+        } else {
+            try align_mod.dtwAlign(allocator, &.{}, 0, n_toks, enc_frames, tok_starts, tok_ends);
+        }
+
+        var result: std.ArrayList(align_mod.WordTiming) = .empty;
+        errdefer {
+            for (result.items) |w| w.deinit(allocator);
+            result.deinit(allocator);
+        }
+        var index: usize = 0;
+        for (ranges, 0..) |sr, ri| {
+            const start = index;
+            for (tokens[sr.tok_start..sr.tok_end]) |tid| {
+                if (tid < sp.eot) index += 1;
+            }
+            if (index == start) continue;
+            const words = try align_mod.groupTokensIntoWords(allocator, &model.tokenizer, text_toks.items[start..index], text_probs.items[start..index], tok_starts[start..index], tok_ends[start..index], start_ms, end_ms, if (task == .translate) "en" else language);
+            defer allocator.free(words);
+            errdefer for (words) |w| w.deinit(allocator);
+            for (words) |*w| {
+                w.segment_index = ri;
+                w.start_ms = std.math.clamp(w.start_ms, sr.start_ms, sr.end_ms);
+                w.end_ms = std.math.clamp(w.end_ms, w.start_ms, sr.end_ms);
+            }
+            try result.appendSlice(allocator, words);
+        }
+        return result.toOwnedSlice(allocator);
+    }
+};
 
 const SubSegmentRange = struct {
     tok_start: usize,

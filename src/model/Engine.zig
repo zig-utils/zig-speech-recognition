@@ -256,6 +256,7 @@ pub const MultiLayerAlignmentOut = struct {
     probs: []f32,
     enc_len: usize,
     n_tokens: usize,
+    first_row: usize = 0,
 };
 
 /// Reusable scratch workspace for zero-allocation autoregressive Whisper decoding.
@@ -279,7 +280,7 @@ pub const DecodeWorkspace = struct {
         if (self.cap_q_len >= q_len and self.d_model == d_model and self.ff_dim == ff_dim) return;
         var next: DecodeWorkspace = .{ .training = self.training };
         errdefer next.deinit(allocator);
-        const cap = @max(q_len, 16);
+        const cap = try std.math.ceilPowerOfTwo(usize, @max(q_len, 16));
         next.x = try allocator.alloc(f32, cap * d_model);
         next.norm = try allocator.alloc(f32, cap * d_model);
         next.q = try allocator.alloc(f32, cap * d_model);
@@ -483,10 +484,10 @@ fn decodeRows(
             const mask = model.alignmentHeadMask(li);
             const n_cap = @popCount(mask);
             if (n_cap > 0) {
-                const start_idx = align_head_cursor * q_len * ao.enc_len;
-                const end_idx = (align_head_cursor + n_cap) * q_len * ao.enc_len;
+                const start_idx = align_head_cursor * ao.n_tokens * ao.enc_len;
+                const end_idx = (align_head_cursor + n_cap) * ao.n_tokens * ao.enc_len;
                 if (end_idx <= ao.probs.len) {
-                    cap_opt = .{ .head_mask = mask, .probs_out = ao.probs[start_idx..end_idx] };
+                    cap_opt = .{ .head_mask = mask, .first_row = ao.first_row, .row_count = ao.n_tokens, .probs_out = ao.probs[start_idx..end_idx] };
                 }
                 align_head_cursor += n_cap;
             }

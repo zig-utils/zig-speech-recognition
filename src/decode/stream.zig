@@ -77,6 +77,7 @@ pub const StreamSession = struct {
     confirmed_prefix_len: usize = 0,
     context_samples: usize = 0,
     dec_scratch: decoder.Scratch = .{},
+    alignment: @import("Transcriber.zig").AlignmentScratch = .{},
     private_tail: std.ArrayList(u8) = .empty,
     /// Reusable CrossKVCache, EncodeWorkspace, & lazy Redactor across streaming steps!
     cross_kv: ?kv_mod.CrossKVCache = null,
@@ -94,6 +95,7 @@ pub const StreamSession = struct {
 
     pub fn deinit(self: *StreamSession) void {
         self.dec_scratch.deinit(self.allocator);
+        self.alignment.deinit(self.allocator);
         self.private_tail.deinit(self.allocator);
         self.pcm_buf.deinit(self.allocator);
         self.prompt_tokens.deinit(self.allocator);
@@ -444,7 +446,7 @@ pub const StreamSession = struct {
         const agreed = self.prev_hypothesis[0..self.confirmed_prefix_len];
         if (slide and (forced or (dur_ms >= 6000 and agreed.len > self.last_aligned)) and !res.discardHistory() and std.ascii.startsWithIgnoreCase(trimmed, agreed)) {
             self.last_aligned = agreed.len;
-            const words = try @import("Transcriber.zig").computeChunkWordTimings(self.allocator, self.model, cross_kv, res.tokens, res.token_probs, &.{.{ .tok_start = 0, .tok_end = res.tokens.len, .start_ms = 0, .end_ms = dur_ms }}, 0, dur_ms, res.language, dec_opts.task, dec_opts.n_threads);
+            const words = try self.alignment.compute(self.allocator, self.model, cross_kv, res.tokens, res.token_probs, &.{.{ .tok_start = 0, .tok_end = res.tokens.len, .start_ms = 0, .end_ms = dur_ms }}, 0, dur_ms, res.language, dec_opts.task, dec_opts.n_threads);
             defer {
                 for (words) |w| w.deinit(self.allocator);
                 self.allocator.free(words);
