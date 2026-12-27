@@ -232,7 +232,7 @@ pub const Tokenizer = struct {
     tokens: [][]u8,
     /// Optional single contiguous backing slab owning all token byte slices (eliminates 51k mallocs!).
     token_slab: ?[]u8 = null,
-    /// Reverse lookup map `piece -> token_id` for greedy longest-match BPE encoding (`--prompt` / `--hotword`).
+    /// Reverse lookup map `piece -> token_id` for ranked byte-pair BPE encoding (`--prompt` / `--hotword`).
     piece_to_id: std.StringHashMap(u32),
     special: SpecialTokens,
     /// Precomputed OpenAI `non_speech_tokens` suppression list (token IDs).
@@ -335,29 +335,78 @@ pub const Tokenizer = struct {
         return buf;
     }
 
-    /// Encode UTF-8 text into BPE token IDs using longest-match over the vocabulary
-    /// (with exact byte-level fallback for every byte 0..255 so encoding never fails!).
+    const Class = enum { space, letter, number, symbol };
+    fn classOf(cp: u21) Class {
+        const unicode = @import("regex").unicode;
+        if (unicode.isWhitespace(cp)) return .space;
+        if (unicode.isLetter(cp)) return .letter;
+        return switch (unicode.getGeneralCategory(cp)) {
+            .Nd, .Nl, .No => .number,
+            else => .symbol,
+        };
+    }
+
+    // Whisper's contractions and optional leading ASCII space are separate
+    // pre-tokenization rules. Adjacent BPE pairs cannot cross these boundaries.
+    fn pieceLength(bytes: []const u8) usize {
+        if (bytes[0] == '\'') {
+            for ([_][]const u8{ "'s", "'t", "'re", "'ve", "'m", "'ll", "'d" }) |suffix| {
+                if (std.mem.startsWith(u8, bytes, suffix)) return suffix.len;
+            }
+        }
+        var it = (std.unicode.Utf8View.initUnchecked(bytes)).iterator();
+        const first = it.nextCodepoint().?;
+        var kind = classOf(first);
+        var end = it.i;
+        var last = end;
+        while (it.nextCodepoint()) |cp| {
+            const next = classOf(cp);
+            if (end == 1 and first == ' ' and next != .space) kind = next;
+            if (next != kind) {
+                if (kind == .space and last != end) return last;
+                break;
+            }
+            last = end;
+            end = it.i;
+        }
+        return end;
+    }
+
     pub fn encode(self: *const Tokenizer, allocator: std.mem.Allocator, text: []const u8) ![]u32 {
+        if (!std.unicode.utf8ValidateSlice(text)) return error.InvalidUtf8;
         var out: std.ArrayList(u32) = .empty;
         errdefer out.deinit(allocator);
-
+        var bounds: std.ArrayList(usize) = .empty;
+        defer bounds.deinit(allocator);
         var pos: usize = 0;
         while (pos < text.len) {
-            const max_try = @min(self.max_piece_len, text.len - pos);
-            var matched: ?struct { id: u32, len: usize } = null;
-            var try_len = max_try;
-            while (try_len > 0) : (try_len -= 1) {
-                if (self.piece_to_id.get(text[pos .. pos + try_len])) |id| {
-                    matched = .{ .id = id, .len = try_len };
-                    break;
-                }
+            const n = pieceLength(text[pos..]);
+            const part = text[pos..][0..n];
+            pos += n;
+            if (self.piece_to_id.get(part)) |id| {
+                try out.append(allocator, id);
+                continue;
             }
-            if (matched) |m| {
-                try out.append(allocator, m.id);
-                pos += m.len;
-            } else {
-                // Skip unmapped byte cleanly if synthetic vocab lacks raw byte token
-                pos += 1;
+            try bounds.resize(allocator, n + 1);
+            for (bounds.items, 0..) |*b, i| b.* = i;
+            while (bounds.items.len > 2) {
+                var rank: u32 = std.math.maxInt(u32);
+                var best: usize = 0;
+                for (0..bounds.items.len - 2) |i| {
+                    const pair = part[bounds.items[i]..bounds.items[i + 2]];
+                    if (pair.len > self.max_piece_len) continue;
+                    const id = self.piece_to_id.get(pair) orelse continue;
+                    if (id < rank) {
+                        rank = id;
+                        best = i + 1;
+                    }
+                }
+                if (best == 0) break;
+                _ = bounds.orderedRemove(best);
+            }
+            for (0..bounds.items.len - 1) |i| {
+                const token = part[bounds.items[i]..bounds.items[i + 1]];
+                try out.append(allocator, self.piece_to_id.get(token) orelse return error.UnmappedByte);
             }
         }
         return out.toOwnedSlice(allocator);
@@ -478,4 +527,17 @@ test "SpecialTokens and GPT-2 BPE decoding" {
     const decoded = try decodeGpt2BpeToken(a, "\xc4\xa0hello");
     defer a.free(decoded);
     try std.testing.expectEqualStrings(" hello", decoded);
+}
+
+test "ranked BPE respects byte ranks, contractions, accents and leading spaces" {
+    const a = std.testing.allocator;
+    const pieces = [_][]const u8{ "a", "b", "c", "bc", "ab", " ", " a", "'", "s", "'s", "a's", "\xc3", "\xa9", "é", "abc!" };
+    const raw = try a.alloc([]u8, pieces.len);
+    for (raw, pieces) |*dst, src| dst.* = try a.dupe(u8, src);
+    var tok = try Tokenizer.initFromTokens(a, raw, 64);
+    defer tok.deinit(a);
+    const ids = try tok.encode(a, "abc a's é");
+    defer a.free(ids);
+    try std.testing.expectEqualSlices(u32, &.{ 0, 3, 6, 9, 5, 13 }, ids);
+    try std.testing.expectError(error.UnmappedByte, tok.encode(a, "z"));
 }
