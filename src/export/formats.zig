@@ -506,6 +506,19 @@ pub fn renderSrtWithOptions(allocator: std.mem.Allocator, t: Transcript, opts: R
     return out.toOwnedSlice(allocator);
 }
 
+fn appendVttCaption(a: std.mem.Allocator, out: *std.ArrayList(u8), text: []const u8, width: usize) !void {
+    var wrapped: std.ArrayList(u8) = .empty;
+    defer wrapped.deinit(a);
+    try appendWrappedCaption(a, &wrapped, text, width);
+    var lines = std.mem.tokenizeAny(u8, wrapped.items, "\r\n");
+    var first = true;
+    while (lines.next()) |line| {
+        if (!first) try out.append(a, '\n');
+        first = false;
+        try appendHtmlEscaped(a, out, line);
+    }
+}
+
 pub fn renderVtt(allocator: std.mem.Allocator, t: Transcript) ![]u8 {
     return renderVttWithOptions(allocator, t, .{});
 }
@@ -541,10 +554,10 @@ pub fn renderVttWithOptions(allocator: std.mem.Allocator, t: Transcript, opts: R
                 });
                 if (seg.speaker) |spk| {
                     try out.print(allocator, "<v SPEAKER_{d:0>2}>", .{spk});
-                    try appendWrappedCaption(allocator, &out, joined.items, opts.max_line_width);
+                    try appendVttCaption(allocator, &out, joined.items, opts.max_line_width);
                     try out.appendSlice(allocator, "</v>\n\n");
                 } else {
-                    try appendWrappedCaption(allocator, &out, joined.items, opts.max_line_width);
+                    try appendVttCaption(allocator, &out, joined.items, opts.max_line_width);
                     try out.appendSlice(allocator, "\n\n");
                 }
             }
@@ -556,10 +569,10 @@ pub fn renderVttWithOptions(allocator: std.mem.Allocator, t: Transcript, opts: R
         });
         if (seg.speaker) |spk| {
             try out.print(allocator, "<v SPEAKER_{d:0>2}>", .{spk});
-            try appendWrappedCaption(allocator, &out, seg.text, opts.max_line_width);
+            try appendVttCaption(allocator, &out, seg.text, opts.max_line_width);
             try out.appendSlice(allocator, "</v>\n\n");
         } else {
-            try appendWrappedCaption(allocator, &out, seg.text, opts.max_line_width);
+            try appendVttCaption(allocator, &out, seg.text, opts.max_line_width);
             try out.appendSlice(allocator, "\n\n");
         }
     }
@@ -630,6 +643,26 @@ pub fn renderLrc(allocator: std.mem.Allocator, t: Transcript) ![]u8 {
     return out.toOwnedSlice(allocator);
 }
 
+fn appendAssText(a: std.mem.Allocator, out: *std.ArrayList(u8), text: []const u8) !void {
+    for (text, 0..) |c, i| {
+        switch (c) {
+            '\r' => if (i + 1 == text.len or text[i + 1] != '\n') try out.appendSlice(a, "\\N"),
+            '\n' => try out.appendSlice(a, "\\N"),
+            '{', '}' => {
+                try out.append(a, '\\');
+                try out.append(a, c);
+            },
+            '\\' => {
+                try out.append(a, c);
+                // A zero-width space separates a spoken backslash from a control letter.
+                if (i + 1 < text.len and std.mem.indexOfScalar(u8, "Nnh", text[i + 1]) != null)
+                    try out.appendSlice(a, "\u{200b}");
+            },
+            else => try out.append(a, c),
+        }
+    }
+}
+
 pub fn renderAss(allocator: std.mem.Allocator, t: Transcript) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(allocator);
@@ -668,10 +701,11 @@ pub fn renderAss(allocator: std.mem.Allocator, t: Transcript) ![]u8 {
             for (seg.words, 0..) |w, wi| {
                 const dur_cs = @max(@as(u32, 1), (w.end_ms -| w.start_ms) / 10);
                 if (wi > 0) try out.append(allocator, ' ');
-                try out.print(allocator, "{{\\kf{d}}}{s}", .{ dur_cs, w.text });
+                try out.print(allocator, "{{\\kf{d}}}", .{dur_cs});
+                try appendAssText(allocator, &out, w.text);
             }
         } else {
-            try out.appendSlice(allocator, seg.text);
+            try appendAssText(allocator, &out, seg.text);
         }
         try out.append(allocator, '\n');
     }
@@ -759,4 +793,15 @@ test "bulk-slice escaping and verbose_json translate task field" {
     const tsv = try render(a, tr, .tsv);
     defer a.free(tsv);
     try std.testing.expect(std.mem.indexOf(u8, tsv, "0\t1500\tA & B <\"quoted\"> line1 line2\\end\x07\n") != null);
+}
+
+test "caption markup is escaped independently of renderer controls" {
+    const a = std.testing.allocator;
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(a);
+    try appendVttCaption(a, &out, "<v A> & -->\n\nok", 42);
+    try std.testing.expectEqualStrings("&lt;v A&gt; &amp; --&gt;\nok", out.items);
+    out.clearRetainingCapacity();
+    try appendAssText(a, &out, "{tag}\\N\r\nok");
+    try std.testing.expectEqualStrings("\\{tag\\}\\\u{200b}N\\Nok", out.items);
 }
