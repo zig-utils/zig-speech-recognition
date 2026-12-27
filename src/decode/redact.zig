@@ -271,18 +271,32 @@ pub const Redactor = struct {
     /// Timing boundaries can put a word in a neighboring segment. Match in
     /// transcript order, and keep a marker in each affected segment.
     pub fn redactSegments(self: *const Redactor, a: std.mem.Allocator, segments: anytype) !void {
+        _ = try self.redactReady(a, segments, true);
+    }
+
+    /// Separate segments with a space. The longest pattern that can include
+    /// spaces is a 16-digit card. Mask both sides of a crossing match before
+    /// publishing its prefix, leaving unrelated suffix matches for later.
+    pub fn redactReady(self: *const Redactor, a: std.mem.Allocator, segments: anytype, final: bool) !usize {
+        const ready = if (final) segments.len else segments.len -| 16;
+        if (ready == 0) return 0;
+        var boundary: usize = 0;
         var joined: std.ArrayList(u8) = .empty;
         defer joined.deinit(a);
         var count: usize = 0;
         for (segments, 0..) |seg, i| {
             if (i > 0) try joined.append(a, ' ');
             try joined.appendSlice(a, seg.text);
+            if (i + 1 == ready) boundary = joined.items.len;
             count += seg.words.len;
         }
         const text = joined.items;
-        const hits = try self.matches(a, text);
-        defer a.free(hits);
-        if (hits.len == 0) return;
+        const all = try self.matches(a, text);
+        defer a.free(all);
+        var n: usize = 0;
+        while (n < all.len and all[n].start < boundary) n += 1;
+        const hits = all[0..n];
+        if (hits.len == 0) return ready;
         const offsets = try a.alloc(usize, count);
         defer a.free(offsets);
         var cursor: usize = 0;
@@ -316,6 +330,7 @@ pub const Redactor = struct {
             wi = next;
             start = end + 1;
         }
+        return ready;
     }
 
     pub fn redactWords(self: *const Redactor, a: std.mem.Allocator, words_ptr: *[]align_mod.WordTiming) !void {
