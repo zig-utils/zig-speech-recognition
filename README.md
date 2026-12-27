@@ -81,6 +81,8 @@ Whisper Safetensors files need a sibling `vocab.json`. For in-memory loads, pass
 
 `asr stream --json` emits tentative revisions and confirmed additions, followed by one final event at clean EOF. Use a consistent rate and channel count until you flush a PCM stream. An incomplete final PCM frame is an error.
 
+The recording language and probability come from the first chunk that yields a segment. Word alignment uses the language detected for each chunk.
+
 Redaction covers the selected patterns. Offline segment callbacks wait for cross-segment masking. Redacted live sessions suppress tentative text and hold back four whitespace-delimited fields before publishing confirmations. Review transcripts before sharing sensitive recordings.
 
 For multipart `stream=true`, concatenate each `transcript.text.delta` exactly as received. The terminal `transcript.text.done` includes segments and any requested speaker labels. An interrupted inference emits `transcript.text.error` if the connection remains writable. A full inference queue returns HTTP 503.
