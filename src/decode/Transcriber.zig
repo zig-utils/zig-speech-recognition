@@ -73,7 +73,8 @@ pub const Transcript = struct {
 
 pub const SegmentCallback = struct {
     ctx: *anyopaque,
-    on_segment: *const fn (ctx: *anyopaque, seg: *const Segment) void,
+    on_segment: ?*const fn (ctx: *anyopaque, seg: *const Segment) void = null,
+    write: ?*const fn (ctx: *anyopaque, seg: *const Segment) anyerror!void = null,
 };
 
 pub const SegmentOutput = struct {
@@ -94,7 +95,7 @@ pub fn publishSegments(a: std.mem.Allocator, list: *std.ArrayList(Segment), publ
     }
     if (output.callback) |cb| for (items[published..end]) |*seg| {
         if (output.cancelled) |flag| if (flag.load(.acquire)) return error.Cancelled;
-        cb.on_segment(cb.ctx, seg);
+        if (cb.write) |write| try write(cb.ctx, seg) else if (cb.on_segment) |emit| emit(cb.ctx, seg) else return error.InvalidArgument;
     };
     if (!output.callback_only) return end;
     for (items[0..end]) |seg| seg.deinit(a);
@@ -973,4 +974,21 @@ test "redaction matches the exact transcript join before masking words" {
 test "a zero token budget fails before touching the model or input" {
     const m: wm_mod.WhisperModel = undefined;
     try std.testing.expectError(error.InvalidArgument, Session.init(std.testing.allocator, &m, .{ .max_tokens = 0 }));
+}
+
+test "output failure halts delivery at the failed segment" {
+    const a = std.testing.allocator;
+    const Writer = struct {
+        fn write(ctx: *anyopaque, _: *const Segment) !void {
+            const calls: *usize = @ptrCast(@alignCast(ctx));
+            calls.* += 1;
+            return error.BrokenPipe;
+        }
+    };
+    var calls: usize = 0;
+    var list: std.ArrayList(Segment) = .empty;
+    defer list.deinit(a);
+    try list.resize(a, 3);
+    try std.testing.expectError(error.BrokenPipe, publishSegments(a, &list, 0, false, .{ .callback = .{ .ctx = &calls, .write = Writer.write } }));
+    try std.testing.expectEqual(1, calls);
 }

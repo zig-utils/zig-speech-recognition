@@ -161,15 +161,15 @@ fn preprocessOptions(ctx: *cli.BaseCommand.ParseContext) speech.audio.ingest.Pre
 
 fn liveCallback(writer: *std.Io.Writer, enabled: bool) ?speech.decode.Transcriber.SegmentCallback {
     if (!enabled) return null;
-    return .{ .ctx = writer, .on_segment = struct {
-        fn onSeg(raw: *anyopaque, seg: *const speech.Segment) void {
+    return .{ .ctx = writer, .write = struct {
+        fn onSeg(raw: *anyopaque, seg: *const speech.Segment) !void {
             const w: *std.Io.Writer = @ptrCast(@alignCast(raw));
-            w.print("[{d:.2}s -> {d:.2}s] {s}\n", .{
+            try w.print("[{d:.2}s -> {d:.2}s] {s}\n", .{
                 @as(f64, @floatFromInt(seg.start_ms)) / 1000.0,
                 @as(f64, @floatFromInt(seg.end_ms)) / 1000.0,
                 seg.text,
-            }) catch {};
-            w.flush() catch {};
+            });
+            try w.flush();
         }
     }.onSeg };
 }
