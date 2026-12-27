@@ -7,6 +7,7 @@ const wm_mod = @import("../model/WhisperModel.zig");
 const mel_mod = @import("../audio/mel.zig");
 const engine = @import("../model/Engine.zig");
 const kv_mod = @import("../tensor/kv_cache.zig");
+const unicode = @import("../unicode.zig");
 const decoder = @import("decoder.zig");
 const redact_mod = @import("redact.zig");
 
@@ -60,6 +61,8 @@ pub const StreamSession = struct {
     extra_hyps: [6][]u8 = @splat(&.{}),
     extra_count: usize = 0,
     confirmed_prefix_len: usize = 0,
+    context_samples: usize = 0,
+    private_tail: std.ArrayList(u8) = .empty,
     /// Reusable CrossKVCache, EncodeWorkspace, & lazy Redactor across streaming steps!
     cross_kv: ?kv_mod.CrossKVCache = null,
     enc_ws: engine.EncodeWorkspace = .{},
@@ -74,6 +77,7 @@ pub const StreamSession = struct {
     }
 
     pub fn deinit(self: *StreamSession) void {
+        self.private_tail.deinit(self.allocator);
         self.pcm_buf.deinit(self.allocator);
         self.prompt_tokens.deinit(self.allocator);
         if (self.prev_hypothesis.len > 0) self.allocator.free(self.prev_hypothesis);
@@ -84,6 +88,8 @@ pub const StreamSession = struct {
     }
 
     pub fn reset(self: *StreamSession) void {
+        self.private_tail.clearRetainingCapacity();
+        self.context_samples = 0;
         self.pcm_buf.clearRetainingCapacity();
         self.prompt_tokens.clearRetainingCapacity();
         self.samples_since_decode = 0;
@@ -111,183 +117,137 @@ pub const StreamSession = struct {
         return @floatCast(@sqrt(sq / @as(f64, @floatFromInt(samples.len))));
     }
 
-    /// Feed arbitrary 16 kHz mono float32 PCM samples and receive any newly confirmed
-    /// + tentative streaming text!
-    pub fn pushPcm(self: *StreamSession, samples_16k: []const f32) !StreamUpdate {
-        try self.pcm_buf.appendSlice(self.allocator, samples_16k);
-        self.samples_since_decode += samples_16k.len;
-        self.total_samples_seen += samples_16k.len;
-
-        const cursor_ms: u32 = @intCast((self.total_samples_seen * 1000) / 16_000);
-        const step_samples: usize = (@as(usize, self.opts.step_ms) * 16_000) / 1000;
-        if (self.samples_since_decode < step_samples or self.pcm_buf.items.len < 3200) {
-            return .{
-                .confirmed_text = try self.allocator.dupe(u8, ""),
-                .tentative_text = try self.allocator.dupe(u8, self.prev_hypothesis[self.confirmed_prefix_len..]),
-                .audio_cursor_ms = cursor_ms,
-            };
-        }
-        self.samples_since_decode = 0;
-
-        // Fast energy VAD gate + endpoint silence auto-commit!
-        const check_len = @min(self.pcm_buf.items.len, step_samples);
-        const tail_rms = bufferRms(self.pcm_buf.items[self.pcm_buf.items.len - check_len ..]);
-        if (tail_rms < self.opts.silence_rms_threshold) {
-            self.trailing_silence_samples += step_samples;
-            const commit_samples: usize = (@as(usize, self.opts.silence_commit_ms) * 16_000) / 1000;
-            if (self.prev_hypothesis.len == 0) {
-                // Keep at most 1s of silence lead-in
-                if (self.pcm_buf.items.len > 16_000) {
-                    const drop = self.pcm_buf.items.len - 16_000;
-                    std.mem.copyForwards(f32, self.pcm_buf.items[0..16_000], self.pcm_buf.items[drop..]);
-                    self.pcm_buf.items.len = 16_000;
-                }
-                return .{
-                    .confirmed_text = try self.allocator.dupe(u8, ""),
-                    .tentative_text = try self.allocator.dupe(u8, ""),
-                    .audio_cursor_ms = cursor_ms,
-                };
-            } else if (self.opts.silence_commit_ms > 0 and self.trailing_silence_samples >= commit_samples) {
-                // Clean utterance pause detected: finalize remaining tentative words and reset window!
-                const rem = std.mem.trim(u8, self.prev_hypothesis[self.confirmed_prefix_len..], " ");
-                const committed = try self.allocator.dupe(u8, rem);
-                if (self.model.tokenizer.encode(self.allocator, self.prev_hypothesis)) |toks| {
-                    defer self.allocator.free(toks);
-                    try self.prompt_tokens.appendSlice(self.allocator, toks);
-                    if (self.prompt_tokens.items.len > 96) {
-                        const drop_t = self.prompt_tokens.items.len - 96;
-                        std.mem.copyForwards(u32, self.prompt_tokens.items[0..96], self.prompt_tokens.items[drop_t..]);
-                        self.prompt_tokens.items.len = 96;
-                    }
-                } else |_| {}
-                self.pcm_buf.clearRetainingCapacity();
-                self.allocator.free(self.prev_hypothesis);
-                self.prev_hypothesis = &.{};
-                for (self.extra_hyps[0..self.extra_count]) |eh| self.allocator.free(eh);
-                self.extra_count = 0;
-                self.confirmed_prefix_len = 0;
-                self.trailing_silence_samples = 0;
-                return .{
-                    .confirmed_text = committed,
-                    .tentative_text = try self.allocator.dupe(u8, ""),
-                    .audio_cursor_ms = cursor_ms,
-                };
+    pub fn pushPcm(self: *StreamSession, samples: []const f32) !StreamUpdate {
+        const a = self.allocator;
+        var committed: std.ArrayList(u8) = .empty;
+        defer committed.deinit(a);
+        const window = @min(@as(usize, self.model.hparams.n_audio_ctx) * 320, @max(800, @as(usize, self.opts.max_window_ms) * 16));
+        const step = @min(window, @max(3200, @as(usize, self.opts.step_ms) * 16));
+        var remaining = samples;
+        while (remaining.len != 0) {
+            const take = @min(remaining.len, step - self.samples_since_decode, window - self.pcm_buf.items.len);
+            try self.pcm_buf.appendSlice(a, remaining[0..take]);
+            self.samples_since_decode += take;
+            self.total_samples_seen += take;
+            remaining = remaining[take..];
+            const rotate = self.pcm_buf.items.len == window;
+            if (self.samples_since_decode < step and !rotate) break;
+            const tail = self.pcm_buf.items[self.pcm_buf.items.len - self.samples_since_decode ..];
+            const quiet = bufferRms(tail) < self.opts.silence_rms_threshold;
+            self.trailing_silence_samples = if (quiet) self.trailing_silence_samples + self.samples_since_decode else 0;
+            self.samples_since_decode = 0;
+            if (quiet and self.prev_hypothesis.len == 0 and bufferRms(self.pcm_buf.items[self.context_samples..]) < self.opts.silence_rms_threshold) {
+                self.keepContext(@min(16000, window / 2));
+                continue;
             }
-        } else {
-            self.trailing_silence_samples = 0;
-        }
-
-        // Decode active rolling window with dynamic audio_ctx for low latency!
-        const hyp = try self.decodeCurrentBuffer();
-        defer self.allocator.free(hyp);
-
-        // LocalAgreement-N (`opts.agreement_n`, default 2, up to 8 consecutive agreeing passes)
-        const req_extra: usize = @min(self.extra_hyps.len, @max(self.opts.agreement_n, 2) - 2);
-        var common_len: usize = 0;
-        if (self.prev_hypothesis.len > 0 and self.extra_count >= req_extra) {
-            common_len = longestCommonWordPrefix(self.prev_hypothesis, hyp);
-            for (self.extra_hyps[0..req_extra]) |eh| {
-                common_len = @min(common_len, longestCommonWordPrefix(eh, hyp));
+            const endpoint = quiet and self.opts.silence_commit_ms != 0 and self.trailing_silence_samples >= @as(usize, self.opts.silence_commit_ms) * 16;
+            if (!endpoint or self.prev_hypothesis.len == 0) try self.observe(try self.decodeCurrentBuffer(), &committed);
+            if (endpoint or rotate) {
+                try self.commitTail(&committed);
+                self.keepContext(if (endpoint) 0 else @min(16000, window / 2));
             }
         }
-        var newly_confirmed: []u8 = undefined;
-        if (common_len > self.confirmed_prefix_len) {
-            newly_confirmed = try self.allocator.dupe(u8, std.mem.trim(u8, hyp[self.confirmed_prefix_len..common_len], " "));
-            self.confirmed_prefix_len = common_len;
-        } else {
-            newly_confirmed = try self.allocator.dupe(u8, "");
-        }
-        errdefer self.allocator.free(newly_confirmed);
-
-        var tentative = try self.allocator.dupe(u8, std.mem.trim(u8, hyp[self.confirmed_prefix_len..], " "));
-        errdefer self.allocator.free(tentative);
-
-        if (req_extra > 0 and self.prev_hypothesis.len > 0) {
-            if (self.extra_count == req_extra) {
-                self.allocator.free(self.extra_hyps[0]);
-                for (0..req_extra - 1) |k| self.extra_hyps[k] = self.extra_hyps[k + 1];
-                self.extra_hyps[req_extra - 1] = self.prev_hypothesis;
-            } else {
-                self.extra_hyps[self.extra_count] = self.prev_hypothesis;
-                self.extra_count += 1;
-            }
-            self.prev_hypothesis = try self.allocator.dupe(u8, hyp);
-        } else {
-            if (self.prev_hypothesis.len > 0) self.allocator.free(self.prev_hypothesis);
-            self.prev_hypothesis = try self.allocator.dupe(u8, hyp);
-        }
-
-        // Trim rolling window if it exceeds `max_window_ms`, committing any unconfirmed words
-        // so continuous >24s speech never silently drops tentative words on window rotation!
-        const max_samples: usize = (@as(usize, self.opts.max_window_ms) * 16_000) / 1000;
-        if (self.pcm_buf.items.len > max_samples) {
-            if (tentative.len > 0) {
-                const merged = if (newly_confirmed.len > 0)
-                    try std.mem.concat(self.allocator, u8, &.{ newly_confirmed, " ", tentative })
-                else
-                    try self.allocator.dupe(u8, tentative);
-                self.allocator.free(newly_confirmed);
-                newly_confirmed = merged;
-                self.allocator.free(tentative);
-                tentative = try self.allocator.dupe(u8, "");
-            }
-            if (self.prev_hypothesis.len > 0) {
-                if (self.model.tokenizer.encode(self.allocator, self.prev_hypothesis)) |toks| {
-                    defer self.allocator.free(toks);
-                    try self.prompt_tokens.appendSlice(self.allocator, toks);
-                    if (self.prompt_tokens.items.len > 96) {
-                        const drop_t = self.prompt_tokens.items.len - 96;
-                        std.mem.copyForwards(u32, self.prompt_tokens.items[0..96], self.prompt_tokens.items[drop_t..]);
-                        self.prompt_tokens.items.len = 96;
-                    }
-                } else |_| {}
-            }
-            const drop = self.pcm_buf.items.len - (max_samples / 2);
-            std.mem.copyForwards(f32, self.pcm_buf.items[0 .. self.pcm_buf.items.len - drop], self.pcm_buf.items[drop..]);
-            self.pcm_buf.items.len -= drop;
-            self.confirmed_prefix_len = 0;
-            if (self.prev_hypothesis.len > 0) {
-                self.allocator.free(self.prev_hypothesis);
-                self.prev_hypothesis = &.{};
-            }
-            for (self.extra_hyps[0..self.extra_count]) |eh| self.allocator.free(eh);
-            self.extra_count = 0;
-        }
-
-        return .{
-            .confirmed_text = newly_confirmed,
-            .tentative_text = tentative,
-            .audio_cursor_ms = cursor_ms,
-        };
+        return self.update(&committed, false);
     }
 
-    /// Flush end-of-stream: confirms all remaining tentative words.
-    pub fn flush(self: *StreamSession) !StreamUpdate {
-        const cursor_ms: u32 = @intCast((self.total_samples_seen * 1000) / 16_000);
-        if (self.pcm_buf.items.len < 800 or (bufferRms(self.pcm_buf.items) < self.opts.silence_rms_threshold and self.prev_hypothesis.len == 0)) {
-            const rem = if (self.prev_hypothesis.len > self.confirmed_prefix_len)
-                std.mem.trim(u8, self.prev_hypothesis[self.confirmed_prefix_len..], " ")
-            else
-                "";
-            const out = try self.allocator.dupe(u8, rem);
-            self.reset();
-            return .{
-                .confirmed_text = out,
-                .tentative_text = try self.allocator.dupe(u8, ""),
-                .audio_cursor_ms = cursor_ms,
-            };
-        }
+    fn keepContext(self: *StreamSession, count: usize) void {
+        const n = @min(self.pcm_buf.items.len, count) / 320 * 320;
+        std.mem.copyForwards(f32, self.pcm_buf.items[0..n], self.pcm_buf.items[self.pcm_buf.items.len - n ..]);
+        self.pcm_buf.items.len = n;
+        self.context_samples = n;
+    }
 
-        const hyp = try self.decodeCurrentBuffer();
-        defer self.allocator.free(hyp);
-        const start = @min(self.confirmed_prefix_len, hyp.len);
-        const out = try self.allocator.dupe(u8, std.mem.trim(u8, hyp[start..], " "));
-        self.reset();
-        return .{
-            .confirmed_text = out,
-            .tentative_text = try self.allocator.dupe(u8, ""),
-            .audio_cursor_ms = cursor_ms,
+    fn observe(self: *StreamSession, raw: []u8, committed: *std.ArrayList(u8)) !void {
+        const a = self.allocator;
+        var hyp = raw;
+        errdefer a.free(hyp);
+        const prefix = self.prev_hypothesis[0..self.confirmed_prefix_len];
+        if (prefix.len != 0 and !std.mem.startsWith(u8, hyp, prefix)) {
+            // A revised prefix is immutable to the caller. Align by complete
+            // words or non-space characters, never by a stale byte offset.
+            const suffix = afterUnits(hyp, unitCount(prefix));
+            const reconciled = try std.mem.concat(a, u8, &.{ prefix, suffix });
+            a.free(hyp);
+            hyp = reconciled;
+        }
+        const extra = @min(self.extra_hyps.len, self.opts.agreement_n -| 2);
+        var common: usize = 0;
+        if (self.prev_hypothesis.len != 0 and self.extra_count >= extra) {
+            common = longestCommonWordPrefix(self.prev_hypothesis, hyp);
+            for (self.extra_hyps[0..extra]) |old| common = @min(common, longestCommonWordPrefix(old, hyp));
+        }
+        if (common > self.confirmed_prefix_len) {
+            try appendText(a, committed, hyp[self.confirmed_prefix_len..common]);
+            self.confirmed_prefix_len = common;
+        }
+        if (extra != 0 and self.prev_hypothesis.len != 0) {
+            if (self.extra_count == extra) {
+                a.free(self.extra_hyps[0]);
+                std.mem.copyForwards([]u8, self.extra_hyps[0 .. extra - 1], self.extra_hyps[1..extra]);
+                self.extra_count -= 1;
+            }
+            self.extra_hyps[self.extra_count] = self.prev_hypothesis;
+            self.extra_count += 1;
+        } else a.free(self.prev_hypothesis);
+        self.prev_hypothesis = hyp;
+    }
+
+    fn commitTail(self: *StreamSession, committed: *std.ArrayList(u8)) !void {
+        const a = self.allocator;
+        try appendText(a, committed, self.prev_hypothesis[self.confirmed_prefix_len..]);
+        const tokens = try self.model.tokenizer.encode(a, self.prev_hypothesis);
+        defer a.free(tokens);
+        try self.prompt_tokens.appendSlice(a, tokens);
+        if (self.prompt_tokens.items.len > 96) {
+            const items = self.prompt_tokens.items;
+            std.mem.copyForwards(u32, items[0..96], items[items.len - 96 ..]);
+            self.prompt_tokens.items.len = 96;
+        }
+        a.free(self.prev_hypothesis);
+        self.prev_hypothesis = &.{};
+        for (self.extra_hyps[0..self.extra_count]) |old| a.free(old);
+        self.extra_count = 0;
+        self.confirmed_prefix_len = 0;
+        self.trailing_silence_samples = 0;
+    }
+
+    fn update(self: *StreamSession, committed: *std.ArrayList(u8), final: bool) !StreamUpdate {
+        const a = self.allocator;
+        const tentative = if (final or self.opts.redact.len != 0) "" else std.mem.trim(u8, self.prev_hypothesis[self.confirmed_prefix_len..], " ");
+        const pending = try a.dupe(u8, tentative);
+        errdefer a.free(pending);
+        const output = if (self.opts.redact.len == 0) try committed.toOwnedSlice(a) else blk: {
+            if (self.redactor == null) self.redactor = try redact_mod.Redactor.init(a, self.opts.redact);
+            try appendText(a, &self.private_tail, committed.items);
+            // Each current pattern spans at most four space-separated fields.
+            // Never expose tentative fragments, including across rotations.
+            const masked = try self.redactor.?.redact(a, self.private_tail.items);
+            defer a.free(masked);
+            var cut = masked.len;
+            if (!final) {
+                for (0..4) |_| cut = std.mem.lastIndexOfScalar(u8, masked[0..cut], ' ') orelse 0;
+            }
+            const published = try a.dupe(u8, masked[0..cut]);
+            errdefer a.free(published);
+            const rest = std.mem.trimStart(u8, masked[cut..], " ");
+            try self.private_tail.ensureTotalCapacity(a, rest.len);
+            self.private_tail.clearRetainingCapacity();
+            self.private_tail.appendSliceAssumeCapacity(rest);
+            break :blk published;
         };
+        return .{ .confirmed_text = output, .tentative_text = pending, .audio_cursor_ms = @intCast(self.total_samples_seen / 16) };
+    }
+
+    pub fn flush(self: *StreamSession) !StreamUpdate {
+        var committed: std.ArrayList(u8) = .empty;
+        defer committed.deinit(self.allocator);
+        const active = self.pcm_buf.items[self.context_samples..];
+        if (self.samples_since_decode != 0 and active.len >= 800 and bufferRms(active) >= self.opts.silence_rms_threshold)
+            try self.observe(try self.decodeCurrentBuffer(), &committed);
+        try appendText(self.allocator, &committed, self.prev_hypothesis[self.confirmed_prefix_len..]);
+        const result = try self.update(&committed, true);
+        self.reset();
+        return result;
     }
 
     fn decodeCurrentBuffer(self: *StreamSession) ![]u8 {
@@ -301,30 +261,63 @@ pub const StreamSession = struct {
         defer enc.deinit(self.allocator);
 
         if (self.cross_kv == null or self.cross_kv.?.max_enc_len < enc.enc_len) {
+            const cap = @min(h.n_audio_ctx, std.mem.alignForward(usize, enc.enc_len, 256));
+            const next = try kv_mod.CrossKVCache.init(self.allocator, h.n_text_layer, cap, h.n_text_state);
             if (self.cross_kv) |*old_ckv| old_ckv.deinit(self.allocator);
-            self.cross_kv = try kv_mod.CrossKVCache.init(self.allocator, h.n_text_layer, @max(enc.enc_len, @min(@as(usize, h.n_audio_ctx), 512)), h.n_text_state);
+            self.cross_kv = next;
         }
         const cross_kv = &self.cross_kv.?;
-        engine.precomputeCrossKVWithScratch(self.model, &enc, cross_kv, self.enc_ws.q8_scratch, self.opts.decode.n_threads);
+        // Overlap is encoder context only. Cross attention begins exactly
+        // at the first uncommitted 20 ms frame.
+        const skip = self.context_samples / 320;
+        const active = engine.EncodeResult{ .hidden = enc.hidden[skip * enc.d_model ..], .d_model = enc.d_model, .enc_len = enc.enc_len - skip };
+        engine.precomputeCrossKVWithScratch(self.model, &active, cross_kv, self.enc_ws.q8_scratch, self.opts.decode.n_threads);
 
         var dec_opts = self.opts.decode;
         if (dec_opts.prompt_tokens.len == 0 and self.prompt_tokens.items.len > 0) {
             dec_opts.prompt_tokens = self.prompt_tokens.items;
         }
 
-        const dur_ms: u32 = @intCast((self.pcm_buf.items.len * 1000) / 16_000);
+        const dur_ms: u32 = @intCast((self.pcm_buf.items.len - self.context_samples) / 16);
         const res = try decoder.decodeChunk(self.allocator, self.model, cross_kv, dur_ms, dec_opts);
         defer res.deinit(self.allocator);
         const trimmed = std.mem.trim(u8, res.text, " \t\r\n");
-        if (self.opts.redact.len > 0) {
-            if (self.redactor == null) {
-                self.redactor = try redact_mod.Redactor.init(self.allocator, self.opts.redact);
-            }
-            return self.redactor.?.redact(self.allocator, trimmed);
-        }
         return self.allocator.dupe(u8, trimmed);
     }
 };
+
+fn nextUnit(text: []const u8) usize {
+    var i: usize = 0;
+    while (i < text.len and text[i] == ' ') i += 1;
+    const start = i;
+    while (i < text.len and text[i] != ' ') {
+        const n = std.unicode.utf8ByteSequenceLength(text[i]) catch 1;
+        const end = @min(i + n, text.len);
+        if (end - i == n and unicode.isCjkOrNonSpaced(std.unicode.utf8Decode(text[i..end]) catch 0)) return if (i == start) end else i;
+        i = end;
+    }
+    return i;
+}
+
+fn unitCount(text: []const u8) usize {
+    var rest = text;
+    var n: usize = 0;
+    while (rest.len != 0) : (n += 1) rest = rest[nextUnit(rest)..];
+    return n;
+}
+
+fn afterUnits(text: []const u8, n: usize) []const u8 {
+    var rest = text;
+    for (0..n) |_| rest = rest[nextUnit(rest)..];
+    return rest;
+}
+
+fn appendText(a: std.mem.Allocator, out: *std.ArrayList(u8), raw: []const u8) !void {
+    const text = std.mem.trim(u8, raw, " ");
+    if (text.len == 0) return;
+    if (out.items.len != 0 and !isTrailingPunct(text[0]) and (text[0] < 128 or out.items[out.items.len - 1] < 128)) try out.append(a, ' ');
+    try out.appendSlice(a, text);
+}
 
 inline fn isTrailingPunct(c: u8) bool {
     return c == ',' or c == '.' or c == ';' or c == ':' or c == '!' or c == '?';
@@ -338,6 +331,10 @@ pub fn longestCommonWordPrefix(a: []const u8, b: []const u8) usize {
     var i: usize = 0;
     while (i < limit and a[i] == b[i]) : (i += 1) {
         if (a[i] == ' ') last_boundary = i;
+        if (a[i] >= 0xc0) {
+            const n = std.unicode.utf8ByteSequenceLength(a[i]) catch continue;
+            if (i + n <= limit and std.mem.eql(u8, a[i .. i + n], b[i .. i + n]) and unicode.isCjkOrNonSpaced(std.unicode.utf8Decode(a[i .. i + n]) catch 0)) last_boundary = i + n;
+        }
     }
     if (i == limit) {
         const a_at_end = (i == a.len) or (a[i] == ' ');
@@ -361,4 +358,51 @@ test "longestCommonWordPrefix confirms only whole agreed words (punctuation tole
     try std.testing.expectEqual(@as(usize, 5), longestCommonWordPrefix("hello world", "hello wor"));
     try std.testing.expectEqual(@as(usize, 0), longestCommonWordPrefix("alpha", "beta"));
     try std.testing.expectEqual(@as(usize, 12), longestCommonWordPrefix("hello world", "hello world, next"));
+}
+
+test "stream reconciles shorter and multilingual revisions without re-emitting" {
+    const a = std.testing.allocator;
+    const model: wm_mod.WhisperModel = undefined;
+    var session = StreamSession.init(a, &model, .{});
+    defer session.deinit();
+    var confirmed: std.ArrayList(u8) = .empty;
+    defer confirmed.deinit(a);
+    for ([_][]const u8{ "hello", "hello", "hi", "hi again", "hi again" }) |hyp| try session.observe(try a.dupe(u8, hyp), &confirmed);
+    try std.testing.expectEqualStrings("hello again", confirmed.items);
+    try std.testing.expectEqual(@as(usize, 6), longestCommonWordPrefix("你好", "你好世界"));
+}
+
+test "multi-step push decodes the active first second and keeps remainder" {
+    const a = std.testing.allocator;
+    var m = try wm_mod.initSynthetic(a, .{ .n_vocab = 64, .n_audio_ctx = 128, .n_audio_state = 16, .n_audio_head = 2, .n_audio_layer = 1, .n_text_ctx = 16, .n_text_state = 16, .n_text_head = 2, .n_text_layer = 1, .n_mels = 80 });
+    defer m.deinit(a);
+    var session = StreamSession.init(a, &m, .{ .decode = .{ .without_timestamps = true, .temperature_fallback = false, .n_threads = 1 } });
+    defer session.deinit();
+    var pcm: [32017]f32 = @splat(0);
+    @memset(pcm[0..16000], 0.2);
+    const result = try session.pushPcm(&pcm);
+    defer result.deinit(a);
+    try std.testing.expect(session.cross_kv != null);
+    try std.testing.expectEqual(@as(usize, 17), session.samples_since_decode);
+    const last = try session.flush();
+    defer last.deinit(a);
+}
+
+test "redacted stream holds fragments across updates" {
+    const a = std.testing.allocator;
+    const model: wm_mod.WhisperModel = undefined;
+    var session = StreamSession.init(a, &model, .{ .redact = &.{.phone} });
+    defer session.deinit();
+    var confirmed: std.ArrayList(u8) = .empty;
+    defer confirmed.deinit(a);
+    for ([_][]const u8{ "555", "867", "5309" }) |part| {
+        confirmed.clearRetainingCapacity();
+        try confirmed.appendSlice(a, part);
+        const u = try session.update(&confirmed, false);
+        defer u.deinit(a);
+        try std.testing.expectEqualStrings("", u.confirmed_text);
+    }
+    const u = try session.flush();
+    defer u.deinit(a);
+    try std.testing.expectEqualStrings("[REDACTED:PHONE]", u.confirmed_text);
 }
