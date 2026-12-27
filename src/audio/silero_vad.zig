@@ -324,6 +324,25 @@ pub const SileroVad = struct {
         defer allocator.free(probs);
 
         var state = State{};
+        score(self, pcm_16k, probs, &state, &fft256);
+        return spansFromScores(allocator, probs, pcm_16k.len, threshold, opts);
+    }
+
+    pub fn score(self: *const SileroVad, pcm_16k: []const f32, probs: []f32, state: *State, fft256: *audio.FFT) void {
+        for (0..probs.len) |ci| {
+            const samples = pcm_16k[ci * 512 .. @min(pcm_16k.len, (ci + 1) * 512)];
+            var tail: [512]f32 = undefined;
+            if (samples.len < 512) {
+                @memcpy(tail[0..samples.len], samples);
+                @memset(tail[samples.len..], 0);
+            }
+            const prob = self.step512WithFft(if (samples.len == 512) samples[0..512] else &tail, state, fft256);
+            probs[ci] = prob;
+        }
+    }
+
+    pub fn spansFromScores(allocator: std.mem.Allocator, probs: []const f32, length: usize, threshold: f32, opts: vad.VadOptions) ![]vad.SpeechSpan {
+        const n_chunks = probs.len;
         var raw_spans: std.ArrayList(vad.SpeechSpan) = .empty;
         defer raw_spans.deinit(allocator);
 
@@ -334,15 +353,8 @@ pub const SileroVad = struct {
         var start_c: usize = 0;
         var silence_c: usize = 0;
 
-        for (0..n_chunks) |ci| {
-            const samples = pcm_16k[ci * 512 .. @min(pcm_16k.len, (ci + 1) * 512)];
-            var tail: [512]f32 = undefined;
-            if (samples.len < 512) {
-                @memcpy(tail[0..samples.len], samples);
-                @memset(tail[samples.len..], 0);
-            }
-            const prob = self.step512WithFft(if (samples.len == 512) samples[0..512] else &tail, &state, &fft256);
-            probs[ci] = prob;
+        for (probs, 0..) |prob, ci| {
+            const frame_len = @min(512, length - ci * 512);
             if (prob >= threshold) {
                 if (!in_speech) {
                     in_speech = true;
@@ -351,11 +363,11 @@ pub const SileroVad = struct {
                 silence_c = 0;
             } else if (in_speech) {
                 silence_c += 1;
-                if ((silence_c - 1) * 512 + samples.len >= min_silence_samples) {
+                if ((silence_c - 1) * 512 + frame_len >= min_silence_samples) {
                     const end_c = ci - silence_c + 1;
-                    if (@min(end_c * 512, pcm_16k.len) - start_c * 512 >= min_speech_samples) {
+                    if (@min(end_c * 512, length) - start_c * 512 >= min_speech_samples) {
                         const s = if (start_c * 512 > pad_samples) start_c * 512 - pad_samples else 0;
-                        const e = @min(pcm_16k.len, end_c * 512 + pad_samples);
+                        const e = @min(length, end_c * 512 + pad_samples);
                         try raw_spans.append(allocator, .{ .start_sample = s, .end_sample = e });
                     }
                     in_speech = false;
@@ -365,9 +377,9 @@ pub const SileroVad = struct {
         }
         if (in_speech) {
             const end_c = n_chunks - silence_c;
-            if (end_c > start_c and @min(end_c * 512, pcm_16k.len) - start_c * 512 >= min_speech_samples) {
+            if (end_c > start_c and @min(end_c * 512, length) - start_c * 512 >= min_speech_samples) {
                 const s = if (start_c * 512 > pad_samples) start_c * 512 - pad_samples else 0;
-                const e = @min(pcm_16k.len, end_c * 512 + pad_samples);
+                const e = @min(length, end_c * 512 + pad_samples);
                 try raw_spans.append(allocator, .{ .start_sample = s, .end_sample = e });
             }
         }

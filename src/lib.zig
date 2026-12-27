@@ -16,6 +16,7 @@ pub const eval = @import("eval.zig");
 
 pub const audio = struct {
     pub const ingest = @import("audio/ingest.zig");
+    pub const windows = @import("audio/windows.zig");
     pub const mel = @import("audio/mel.zig");
     pub const vad = @import("audio/vad.zig");
     pub const silero_vad = @import("audio/silero_vad.zig");
