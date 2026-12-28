@@ -8,7 +8,7 @@
 import { existsSync } from 'node:fs'
 import { arch, platform } from 'node:os'
 import { join } from 'node:path'
-import { CString, dlopen, FFIType, ptr, read, suffix } from 'bun:ffi'
+import { CString, JSCallback, toArrayBuffer, dlopen, FFIType, ptr, read, suffix } from 'bun:ffi'
 
 const NAME = 'zig-speech-recognition'
 const LIB_FILE = suffix === 'dll' ? `${NAME}.dll` : `lib${NAME}.${suffix}`
@@ -54,6 +54,7 @@ const symbols = {
   zsr_model_info_v1: { args: [FFIType.ptr, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
   zsr_model_save_v1: { args: [FFIType.ptr, FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.u64], returns: FFIType.i32 },
   zsr_model_free_v1: { args: [FFIType.ptr], returns: FFIType.void },
+  zsr_transcribe_reader_v1: { args: [FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
   zsr_transcribe_file_v1: { args: [FFIType.ptr, FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
   zsr_transcribe_bytes_v1: { args: [FFIType.ptr, FFIType.ptr, FFIType.u64, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
   zsr_transcribe_pcm_f32_v1: { args: [FFIType.ptr, FFIType.ptr, FFIType.u64, FFIType.u32, FFIType.u8, FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
@@ -464,6 +465,43 @@ export class SpeechModel {
     checkStatus(lib.symbols.zsr_transcribe_file_v1(Number(this.rawHandle) as any, ptr(pBytes), pBytes.byteLength, ptr(buf), ptr(out)))
     void refs
     return readResult(out[0]!, opts)
+  }
+
+  /** Fill a borrowed buffer synchronously. Return 0 at EOF or throw to cancel.
+   * With onSegment the return value is a summary with no retained segments. */
+  transcribeReader(readInto: (buffer: Uint8Array) => number, opts?: TranscribeOptions,
+    onSegment?: (segment: Pick<TranscriptSegment, 'id' | 'text' | 'start' | 'end'>) => boolean | void): Transcript {
+    if (onSegment && opts?.format) throw new TypeError('Segment delivery cannot retain a formatted transcript')
+    const { buf, refs } = packOptions(opts)
+    const out = new BigUint64Array(1)
+    let failure: unknown
+    const pull = new JSCallback((_, dest, capacity) => {
+      try {
+        const n = readInto(new Uint8Array(toArrayBuffer(dest, 0, capacity)))
+        if (!Number.isInteger(n) || n < 0 || n > capacity) throw new RangeError('Invalid reader byte count')
+        return n
+      }
+      catch (e) {
+        failure = e
+        return 0xffffffff
+      }
+    }, { args: [FFIType.ptr, FFIType.ptr, FFIType.u32], returns: FFIType.u32 })
+    let emit: JSCallback | undefined
+    try {
+      if (onSegment) emit = new JSCallback((_, data, len) => {
+        try { return onSegment(JSON.parse(new CString(data, 0, Number(len)).toString())) !== false }
+        catch (e) { failure = e; return false }
+      }, { args: [FFIType.ptr, FFIType.ptr, FFIType.u64], returns: FFIType.bool })
+      const status = lib.symbols.zsr_transcribe_reader_v1(Number(this.rawHandle) as any, null, pull.ptr, emit?.ptr ?? null, ptr(buf), ptr(out))
+      void refs
+      if (failure !== undefined) throw failure
+      checkStatus(status)
+      return readResult(out[0]!, opts)
+    }
+    finally {
+      emit?.close()
+      pull.close()
+    }
   }
 
   /** Transcribe any in-memory audio file bytes. */

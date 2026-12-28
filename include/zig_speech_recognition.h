@@ -126,6 +126,13 @@ void zsr_model_free_v1(zsr_model_t *model);
 
 /* Offline transcription, format rendering & language detection (any format decoded by zig-audio or raw PCM). */
 zsr_status_t zsr_transcribe_file_v1(const zsr_model_t *model, const char *path, size_t path_len, const zsr_transcribe_options_v1 *opts, zsr_result_v1 **out_result);
+/* Synchronous callbacks, borrowed bytes valid only for that callback.
+ * Return the number of bytes filled, zero for EOF or UINT32_MAX to cancel.
+ * A non-null segment callback receives one JSON object at a time, returns
+ * false to cancel, and leaves only summary metadata in the final result. */
+typedef uint32_t (*zsr_read_fn_v1)(void *, uint8_t *, uint32_t);
+typedef bool (*zsr_emit_fn_v1)(void *, const char *, size_t);
+zsr_status_t zsr_transcribe_reader_v1(zsr_model_t *model, void *ctx, zsr_read_fn_v1 read_fn, zsr_emit_fn_v1 emit_fn, const zsr_transcribe_options_v1 *opts, zsr_result_v1 **out_result);
 zsr_status_t zsr_transcribe_bytes_v1(const zsr_model_t *model, const uint8_t *data, size_t data_len, const zsr_transcribe_options_v1 *opts, zsr_result_v1 **out_result);
 zsr_status_t zsr_transcribe_pcm_f32_v1(const zsr_model_t *model, const float *samples, size_t sample_count, uint32_t sample_rate, uint8_t channels, const zsr_transcribe_options_v1 *opts, zsr_result_v1 **out_result);
 zsr_status_t zsr_transcribe_pcm_s16le_v1(const zsr_model_t *model, const int16_t *samples, size_t sample_count, uint32_t sample_rate, uint8_t channels, const zsr_transcribe_options_v1 *opts, zsr_result_v1 **out_result);

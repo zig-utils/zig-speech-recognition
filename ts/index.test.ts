@@ -77,3 +77,28 @@ test('stream privacy, reset and change notifications share one lifetime', () => 
   expect(stream.pushPcm(block.subarray(0, 320)).audioCursorMs).toEqual(20)
   expect(stream.flush().tentativeText).toEqual('')
 })
+
+test('encoded readers handle short reads, trailing MP4 and callback cancellation', async () => {
+  using model = SpeechModel.synthetic()
+  for (const name of ['pulse.flac', 'late.m4a']) {
+    const data = new Uint8Array(await Bun.file(new URL('../src/audio/fixtures/' + name, import.meta.url)).arrayBuffer())
+    const opts = { useVad: false, threads: 1 }
+    const expected = model.transcribeBytes(data, opts)
+    let offset = 0
+    const pull = (buf: Uint8Array) => {
+      const n = Math.min(data.length - offset, buf.length, 37)
+      buf.set(data.subarray(offset, offset + n))
+      offset += n
+      return n
+    }
+    const actual = model.transcribeReader(pull, opts)
+    expect(actual.duration).toBe(expected.duration)
+    expect(actual.text).toBe(expected.text)
+    offset = 0
+    const texts: string[] = []
+    const summary = model.transcribeReader(pull, opts, seg => { texts.push(seg.text) })
+    expect(texts).toEqual(expected.segments.map(seg => seg.text))
+    expect(summary.segments.length).toBe(0)
+  }
+  expect(() => model.transcribeReader(() => { throw new Error('cancel read') })).toThrow('cancel read')
+})

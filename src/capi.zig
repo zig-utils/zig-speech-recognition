@@ -728,6 +728,72 @@ export fn zsr_result_format_v1(
     return .ok;
 }
 
+const ReadFn = *const fn (?*anyopaque, [*]u8, u32) callconv(.c) u32;
+const EmitFn = *const fn (?*anyopaque, [*]const u8, usize) callconv(.c) bool;
+const InputCallbacks = struct {
+    reader: std.Io.Reader,
+    context: ?*anyopaque,
+    pull: ReadFn,
+    emit: ?EmitFn,
+    aborted: bool = false,
+
+    fn stream(r: *std.Io.Reader, w: *std.Io.Writer, limit: std.Io.Limit) std.Io.Reader.StreamError!usize {
+        const self: *InputCallbacks = @fieldParentPtr("reader", r);
+        const buf = try w.writableSliceGreedy(1);
+        const capacity: u32 = @intCast(limit.minInt(@min(buf.len, 32768)));
+        if (capacity == 0) return 0;
+        const n = self.pull(self.context, buf.ptr, capacity);
+        if (n > capacity) {
+            self.aborted = true;
+            return error.ReadFailed;
+        }
+        if (n == 0) return error.EndOfStream;
+        w.advance(n);
+        return n;
+    }
+
+    fn publish(raw: *anyopaque, seg: *const speech.Segment) !void {
+        const self: *InputCallbacks = @ptrCast(@alignCast(raw));
+        var copy = seg.*;
+        const line = try speech.formats.renderJsonl(capiAllocator(), .{ .text = &.{}, .language = &.{}, .language_prob = 0, .duration_ms = 0, .processing_ms = 0, .rtf = 0, .segments = (&copy)[0..1] });
+        defer capiAllocator().free(line);
+        if (!self.emit.?(self.context, line.ptr, line.len)) return error.Cancelled;
+    }
+};
+
+export fn zsr_transcribe_reader_v1(model: ?*ModelHandle, ctx: ?*anyopaque, pull: ?ReadFn, emit: ?EmitFn, opts: ?*const TranscribeOptionsC, out_result: ?*?*ResultC) Status {
+    clearLastError();
+    const h = model orelse return mapError(error.InvalidArgument);
+    const out = out_result orelse return mapError(error.InvalidArgument);
+    out.* = null;
+    if (opts) |c| if (c.size < @sizeOf(TranscribeOptionsC)) return mapError(error.InvalidOptionsSize);
+    const a = capiAllocator();
+    var buf: [32768]u8 = undefined;
+    var input = InputCallbacks{ .reader = .{ .buffer = &buf, .seek = 0, .end = 0, .vtable = &.{ .stream = InputCallbacks.stream } }, .context = ctx, .pull = pull orelse return mapError(error.InvalidArgument), .emit = emit };
+    var hw: std.ArrayList([]const u8) = .empty;
+    defer hw.deinit(a);
+    var rc: std.ArrayList(speech.decode.redact.RedactCategory) = .empty;
+    defer rc.deinit(a);
+    var options = parseCOpts(a, opts, &hw, &rc) catch |err| return mapError(err);
+    if (emit != null) {
+        options.segment_cb = .{ .ctx = &input, .write = InputCallbacks.publish };
+        options.callback_only = true;
+    }
+    // User callbacks may release their model references during the call.
+    _ = h.refs.fetchAdd(1, .monotonic);
+    defer zsr_model_free_v1(h);
+    const draft = if (opts) |c| c.draft_model else null;
+    if (draft) |d| _ = @constCast(d).refs.fetchAdd(1, .monotonic);
+    defer if (draft) |d| zsr_model_free_v1(@constCast(d));
+    var threaded = std.Io.Threaded.init(a, .{});
+    defer threaded.deinit();
+    const tr = speech.decode.Transcriber.transcribe(a, &h.model, .{ .reader = .{ .input = &input.reader, .io = threaded.io() } }, parsePreprocessOpts(opts), options) catch |err| return mapError(if (input.aborted) error.Cancelled else err);
+    defer tr.deinit(a);
+    const owned = buildResult(a, tr, resultMode(opts)) catch |err| return mapError(err);
+    out.* = &owned.c_res;
+    return .ok;
+}
+
 export fn zsr_transcribe_bytes_v1(
     model: ?*const ModelHandle,
     data: ?[*]const u8,
