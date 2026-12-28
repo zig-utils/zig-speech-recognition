@@ -1,4 +1,4 @@
-//! OpenAI-Compatible Audio API HTTP/1.1 + Live SSE Server powered by Pantry `zig-http` and `zig-mime`!
+//! OpenAI-Compatible Audio API HTTP/1.1 + Live SSE Server powered by `zig-http` and `zig-mime`!
 //!
 //! Endpoints:
 //! - `GET  /health`                   -> `{"status":"ok","model":"...","version":"..."}`
@@ -521,6 +521,7 @@ const LiveStream = struct {
     complete_ok: bool = false,
     wait_ns: u64 = 0,
     started: bool = false,
+    poller: ?http.io.Poller = null,
 
     fn emit(raw: *anyopaque, seg: *const speech.Segment) !void {
         const self: *LiveStream = @ptrCast(@alignCast(raw));
@@ -532,19 +533,36 @@ const LiveStream = struct {
         defer self.a.free(text);
         try speech.formats.appendJsonStr(self.a, &event, text);
         try event.print(self.a, ",\"start\":{d:.3},\"end\":{d:.3}}}", .{ @as(f64, @floatFromInt(seg.start_ms)) / 1000, @as(f64, @floatFromInt(seg.end_ms)) / 1000 });
-        try self.send("transcript.text.delta", event.items);
+        try self.send("transcript.text.delta", event.items, deadlineNs());
         self.last_scalar = speech.unicode.lastScalar(seg.text);
     }
 
-    fn write(self: *LiveStream, bytes: []const u8) !void {
+    fn deadlineNs() u64 {
+        return monotonicNs() +| 5 * std.time.ns_per_s;
+    }
+
+    fn waitMs(now: u64, deadline: u64) !u32 {
+        if (now >= deadline) return error.SlowConsumer;
+        // Bound cancellation latency even when the peer never reads again.
+        return @intCast(@min(25, 1 + (deadline - now - 1) / std.time.ns_per_ms));
+    }
+
+    fn write(self: *LiveStream, bytes: []const u8, deadline: u64) !void {
+        // After a partial write the wire may be inside a chunk. Appending
+        // another SSE error event would corrupt the HTTP framing.
+        errdefer self.cancelled.store(true, .release);
         var off: usize = 0;
-        const deadline = monotonicNs() + 5 * std.time.ns_per_s;
         while (off < bytes.len) {
             if (self.cancelled.load(.acquire)) return error.Cancelled;
-            if (monotonicNs() >= deadline) return error.SlowConsumer;
+            const timeout = try waitMs(monotonicNs(), deadline);
             const n = self.later.conn.stream.write(bytes[off..]) catch |err| switch (err) {
                 error.WouldBlock => {
-                    http.io.sleepMs(1);
+                    if (self.poller == null) self.poller = try http.io.Poller.init();
+                    const poller = &self.poller.?;
+                    var events: [1]http.io.Event = undefined;
+                    try poller.arm(self.later.conn.stream.fd, 1, .write);
+                    const ready = try poller.wait(&events, timeout);
+                    if (ready.len != 0 and !ready[0].writable and ready[0].hangup) return error.Disconnected;
                     continue;
                 },
                 else => return err,
@@ -556,17 +574,18 @@ const LiveStream = struct {
 
     // JSON is compact and contains no unescaped newlines. Frame it directly
     // to enforce a write deadline and avoid retaining events in Later's arena.
-    fn send(self: *LiveStream, kind: []const u8, data: []const u8) !void {
+    fn send(self: *LiveStream, kind: []const u8, data: []const u8, deadline: u64) !void {
         var frame: std.ArrayList(u8) = .empty;
         defer frame.deinit(self.a);
         const len = "event: \ndata: \n\n".len + kind.len + data.len;
         try frame.ensureTotalCapacity(self.a, len + 32);
         try frame.print(self.a, "{x}\r\nevent: {s}\ndata: {s}\n\n\r\n", .{ len, kind, data });
-        try self.write(frame.items);
+        try self.write(frame.items, deadline);
     }
 
     const Completion = struct {
         stream: *LiveStream,
+        deadline: u64,
         first: bool = true,
         fn chunk(raw: *anyopaque, bytes: []const u8) !void {
             const self: *Completion = @ptrCast(@alignCast(raw));
@@ -575,34 +594,37 @@ const LiveStream = struct {
             self.first = false;
             var buf: [128]u8 = undefined;
             const header = try std.fmt.bufPrint(&buf, "{x}\r\n{s}", .{ prefix.len + body.len, prefix });
-            try self.stream.write(header);
-            try self.stream.write(body);
-            try self.stream.write("\r\n");
+            try self.stream.write(header, self.deadline);
+            try self.stream.write(body, self.deadline);
+            try self.stream.write("\r\n", self.deadline);
         }
     };
 
     fn complete(self: *LiveStream, tr: speech.Transcript) !void {
+        const deadline = deadlineNs();
         if (self.compact) {
             var buf: [256]u8 = undefined;
             const json = try std.fmt.bufPrint(&buf, "{{\"type\":\"transcript.text.done\",\"duration_ms\":{d},\"segment_count\":{d}}}", .{ tr.duration_ms, tr.segment_count });
-            try self.send("transcript.text.done", json);
+            try self.send("transcript.text.done", json, deadline);
         } else {
-            var completion = Completion{ .stream = self };
+            var completion = Completion{ .stream = self, .deadline = deadline };
             try speech.formats.streamVerboseJson(self.a, tr, .{ .ctx = &completion, .write = Completion.chunk });
-            try self.write("2\r\n\n\n\r\n");
+            try self.write("2\r\n\n\n\r\n", deadline);
         }
-        try self.write("0\r\n\r\n");
+        try self.write("0\r\n\r\n", deadline);
         self.complete_ok = true;
     }
 
     fn close(self: *LiveStream, state: *AppState) void {
+        defer if (self.poller) |*poller| poller.deinit();
         if (self.complete_ok) {
             _ = state.streams_delivered.fetchAdd(1, .monotonic);
         } else {
             _ = state.streams_failed.fetchAdd(1, .monotonic);
             if (!self.cancelled.load(.acquire)) {
-                self.send("transcript.text.error", "{\"type\":\"transcript.text.error\",\"error\":\"Transcription interrupted\"}") catch return;
-                self.write("0\r\n\r\n") catch {};
+                const deadline = deadlineNs();
+                self.send("transcript.text.error", "{\"type\":\"transcript.text.error\",\"error\":\"Transcription interrupted\"}", deadline) catch return;
+                self.write("0\r\n\r\n", deadline) catch {};
             }
         }
     }
@@ -1076,4 +1098,39 @@ test "reject malformed and nonfinite HTTP options" {
     try std.testing.expectError(error.InvalidBoolean, boolean("yes"));
     try std.testing.expectError(error.InvalidNumber, bounded(f32, "nan", 0, 2));
     try std.testing.expectError(error.OutOfRange, bounded(usize, "33", 1, 32));
+}
+
+test "SSE writes share one event deadline and bound cancellation latency" {
+    const end = 5 * std.time.ns_per_s;
+    try std.testing.expectEqual(25, try LiveStream.waitMs(1, end));
+    try std.testing.expectEqual(2, try LiveStream.waitMs(end - std.time.ns_per_ms - 1, end));
+    try std.testing.expectEqual(1, try LiveStream.waitMs(end - 1, end));
+    try std.testing.expectError(error.SlowConsumer, LiveStream.waitMs(end, end));
+}
+
+test "a stalled SSE reader cancels delivery without appending another frame" {
+    const listener = try http.io.Listener.listen(.loopback_any_port, .{});
+    defer listener.close();
+    const peer = try http.io.Stream.connect(.loopback(try listener.port()));
+    defer peer.close();
+    const stream = try listener.accept();
+    defer stream.close();
+    try stream.setNonblocking();
+
+    var later: http.server.Later = undefined;
+    var conn: @TypeOf(later.conn.*) = .{ .stream = stream, .last_active_ns = monotonicNs() };
+    later.conn = &conn;
+    var live = LiveStream{ .a = std.testing.allocator, .later = &later };
+    defer if (live.poller) |*poller| poller.deinit();
+    // Leave the peer open and unread. All chunks belong to one event.
+    const until = monotonicNs() + 100 * std.time.ns_per_ms;
+    const block: [32768]u8 = @splat('x');
+    while (true) {
+        live.write(&block, until) catch |err| {
+            try std.testing.expectEqual(error.SlowConsumer, err);
+            break;
+        };
+    }
+    try std.testing.expect(live.cancelled.load(.acquire));
+    try std.testing.expectError(error.Cancelled, live.write("next", LiveStream.deadlineNs()));
 }
