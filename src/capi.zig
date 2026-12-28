@@ -1176,3 +1176,64 @@ test "partial nested C results release every initialized word and segment" {
     };
     try std.testing.checkAllAllocationFailures(std.testing.allocator, Check.run, .{});
 }
+
+test "C ABI accepts Philippine language aliases for transcription and streaming" {
+    const a = capiAllocator();
+    const h = try a.create(ModelHandle);
+    h.* = .{ .model = try speech.model.WhisperModel.initSyntheticTerminating(a, .{
+        .n_vocab = 51_866,
+        .n_audio_ctx = 64,
+        .n_audio_state = 16,
+        .n_audio_head = 2,
+        .n_audio_layer = 1,
+        .n_text_ctx = 128,
+        .n_text_state = 16,
+        .n_text_head = 2,
+        .n_text_layer = 1,
+        .n_mels = 80,
+    }) };
+    defer zsr_model_free_v1(h);
+
+    var pcm: [8000]f32 = undefined;
+    for (&pcm, 0..) |*v, i| v.* = 0.2 * @sin(2.0 * std.math.pi * 440.0 * @as(f32, @floatFromInt(i)) / 16000.0);
+    var opts = zsr_default_options_v1();
+    opts.use_vad = 0;
+    opts.threads = 1;
+    const cases = [_]struct { spec: [:0]const u8, tag: []const u8 }{
+        .{ .spec = "fil-PH", .tag = "tl" },
+        .{ .spec = "tagalog", .tag = "tl" },
+        .{ .spec = "ceb", .tag = "ceb" },
+        .{ .spec = "bisaya", .tag = "ceb" },
+        .{ .spec = "en-PH", .tag = "en" },
+    };
+    for (cases) |case| {
+        opts.language = case.spec.ptr;
+        var res: ?*ResultC = null;
+        try std.testing.expectEqual(Status.ok, zsr_transcribe_pcm_f32_v1(h, &pcm, pcm.len, 16000, 1, &opts, &res));
+        defer zsr_result_free_v1(res);
+        const r = res.?;
+        const reported = r.language[0..r.language_len];
+        // A silent result reports `und`. Otherwise the alias reports its tag, never Malay or Spanish.
+        if (r.text_len != 0) try std.testing.expectEqualStrings(case.tag, reported) else try std.testing.expectEqualStrings("und", reported);
+    }
+    opts.language = "tl,en";
+    var listed: ?*ResultC = null;
+    try std.testing.expectEqual(Status.ok, zsr_transcribe_pcm_f32_v1(h, &pcm, pcm.len, 16000, 1, &opts, &listed));
+    const lr = listed.?;
+    const listed_lang = lr.language[0..lr.language_len];
+    try std.testing.expect(std.mem.eql(u8, listed_lang, "tl") or std.mem.eql(u8, listed_lang, "en") or std.mem.eql(u8, listed_lang, "und"));
+    zsr_result_free_v1(listed);
+
+    opts.language = "xx-PH";
+    var rejected: ?*ResultC = null;
+    try std.testing.expectEqual(Status.invalid_argument, zsr_transcribe_pcm_f32_v1(h, &pcm, pcm.len, 16000, 1, &opts, &rejected));
+    try std.testing.expectEqualStrings("UnsupportedLanguage", std.mem.span(zsr_last_error_v1()));
+
+    for ([_][:0]const u8{ "ceb-PH", "filipino", "taglish", "tl,en" }) |spec| {
+        var stream: ?*StreamHandle = null;
+        try std.testing.expectEqual(Status.ok, zsr_stream_new_ex_v1(h, 500, 2, 0, 1, spec.ptr, &stream));
+        zsr_stream_free_v1(stream);
+    }
+    var bad_stream: ?*StreamHandle = null;
+    try std.testing.expectEqual(Status.invalid_argument, zsr_stream_new_ex_v1(h, 500, 2, 0, 1, "cebu", &bad_stream));
+}

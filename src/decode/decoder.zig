@@ -14,6 +14,7 @@ const engine = @import("../model/Engine.zig");
 const ops = @import("../tensor/ops.zig");
 const kv_mod = @import("../tensor/kv_cache.zig");
 const hotwords_mod = @import("hotwords.zig");
+const tok_mod = @import("../model/tokenizer.zig");
 
 const VecLen: usize = if (builtin.cpu.arch == .x86_64) 8 else 4;
 const Vec = @Vector(VecLen, f32);
@@ -28,12 +29,49 @@ pub const Task = enum {
 };
 
 pub fn validateLanguage(model: *const WhisperModel, language: ?[]const u8, task: Task) !void {
-    const sp = model.tokenizer.special;
+    return validateLanguageFor(model.tokenizer.special, language, task);
+}
+
+/// Accepts `auto`, one language, or a comma-separated candidate list such as
+/// `tl,en` that restricts automatic detection to those languages.
+pub fn validateLanguageFor(sp: tok_mod.SpecialTokens, language: ?[]const u8, task: Task) !void {
     if (task == .translate and !sp.is_multilingual) return error.UnsupportedTask;
     const lang = language orelse return;
     if (std.ascii.eqlIgnoreCase(lang, "auto")) return;
-    if (!sp.is_multilingual and (std.ascii.eqlIgnoreCase(lang, "en") or std.ascii.eqlIgnoreCase(lang, "english"))) return;
-    if (sp.languageToken(lang) == null) return error.UnsupportedLanguage;
+    var parts = std.mem.splitScalar(u8, lang, ',');
+    while (parts.next()) |part| {
+        const resolved = tok_mod.resolveLanguage(part) orelse return error.UnsupportedLanguage;
+        if (!sp.is_multilingual) {
+            if (!std.mem.eql(u8, resolved.code, "en")) return error.UnsupportedLanguage;
+        } else if (sp.languageToken(resolved.code) == null) return error.UnsupportedLanguage;
+    }
+}
+
+pub const LanguageChoice = struct {
+    token: u32,
+    tag: []const u8,
+    prob: f32,
+    steer: ?[]const u8,
+};
+
+/// Pick the most probable detected language among `candidates`. Probability is
+/// renormalized over the candidates, so a Taglish clip restricted to `tl,en`
+/// cannot drift to Malay, Indonesian or Spanish.
+pub fn chooseCandidate(sp: tok_mod.SpecialTokens, probs: []const engine.LanguageProb, candidates: []const u8) ?LanguageChoice {
+    var total: f32 = 0;
+    var best: ?LanguageChoice = null;
+    for (probs) |p| {
+        var parts = std.mem.splitScalar(u8, candidates, ',');
+        while (parts.next()) |part| {
+            const r = tok_mod.resolveLanguage(part) orelse continue;
+            if (!std.mem.eql(u8, r.code, p.code) or sp.languageToken(r.code) != p.token_id) continue;
+            total += p.prob;
+            if (best == null or p.prob > best.?.prob) best = .{ .token = p.token_id, .tag = r.tag, .prob = p.prob, .steer = r.steer };
+            break;
+        }
+    }
+    if (best) |*b| b.prob = if (total > 0) b.prob / total else 1;
+    return best;
 }
 
 pub fn validateSearch(beam: usize, best: usize, patience: f32, temp: f32) !void {
@@ -352,6 +390,16 @@ fn applyRules(
 }
 
 /// Build the initial Whisper decoder token prompt (`[<|startofprev|> ... ] <|sot|> [<|lang|>] <|task|> [<|notimestamps|>]`).
+/// Encode a steering prompt. A vocabulary that cannot represent it yields no
+/// prompt rather than an error, so synthetic and partial vocabularies decode.
+pub fn steerTokens(allocator: std.mem.Allocator, tokenizer: *const tok_mod.Tokenizer, steer: ?[]const u8) ![]u32 {
+    const text = steer orelse return allocator.alloc(u32, 0);
+    return tokenizer.encode(allocator, text) catch |err| switch (err) {
+        error.OutOfMemory => return err,
+        else => allocator.alloc(u32, 0),
+    };
+}
+
 pub fn buildInitialPrompt(
     allocator: std.mem.Allocator,
     model: *const WhisperModel,
@@ -497,20 +545,32 @@ pub fn decodeWithScratch(allocator: std.mem.Allocator, model: *const WhisperMode
     var lang_code: []const u8 = "en";
     var lang_prob: f32 = 1.0;
     var lang_tok: ?u32 = null;
+    var steer: ?[]const u8 = null;
 
     if (sp.is_multilingual) {
+        var candidates: ?[]const u8 = null;
         if (opts.language) |req| {
-            if (!std.ascii.eqlIgnoreCase(req, "auto") and req.len > 0) {
-                if (sp.languageToken(req)) |tid| {
+            if (std.mem.indexOfScalar(u8, req, ',') != null) {
+                candidates = req;
+            } else if (!std.ascii.eqlIgnoreCase(req, "auto") and req.len > 0) {
+                if (tok_mod.resolveLanguage(req)) |r| if (sp.languageToken(r.code)) |tid| {
                     lang_tok = tid;
-                    lang_code = sp.languageCodeFromToken(tid) orelse req;
-                }
+                    lang_code = r.tag;
+                    steer = r.steer;
+                };
             }
         }
         if (lang_tok == null) {
             const probs = try engine.detectLanguage(allocator, model, cross_kv, opts.n_threads);
             defer allocator.free(probs);
-            if (probs.len > 0) {
+            if (candidates) |list| {
+                if (chooseCandidate(sp, probs, list)) |c| {
+                    lang_code = c.tag;
+                    lang_tok = c.token;
+                    lang_prob = c.prob;
+                    steer = c.steer;
+                }
+            } else if (probs.len > 0) {
                 lang_code = probs[0].code;
                 lang_tok = probs[0].token_id;
                 lang_prob = probs[0].prob;
@@ -518,7 +578,13 @@ pub fn decodeWithScratch(allocator: std.mem.Allocator, model: *const WhisperMode
         }
     }
 
-    const prompt = try buildInitialPrompt(allocator, model, lang_tok, opts);
+    // A proxied or code-switched language without caller context starts from
+    // a short prompt in its own orthography.
+    const steer_ids = try steerTokens(allocator, &model.tokenizer, if (opts.prompt_tokens.len == 0) steer else null);
+    defer allocator.free(steer_ids);
+    var prompt_opts = opts;
+    if (steer_ids.len != 0) prompt_opts.prompt_tokens = steer_ids;
+    const prompt = try buildInitialPrompt(allocator, model, lang_tok, prompt_opts);
     defer allocator.free(prompt);
 
     if (opts.max_tokens == 0 or prompt.len >= model.hparams.n_text_ctx) return .{
@@ -1572,4 +1638,61 @@ test "sampling seeds separate windows, temperatures and all 32 draws" {
     try std.testing.expectError(error.InvalidArgument, validateSchedule(2, 1, 1, 0.2, true));
     try std.testing.expectError(error.InvalidArgument, validateSchedule(1, 3, 1, 0, false));
     try validateSchedule(2, 3, 1, 0, true);
+}
+
+test "language validation accepts Philippine aliases and candidate lists" {
+    const v3 = tok_mod.SpecialTokens.fromVocabSize(51_866);
+    const en_only = tok_mod.SpecialTokens.fromVocabSize(51_864);
+    for ([_][]const u8{ "auto", "AUTO", "tl", "fil", "fil-PH", "tl-PH", "tagalog", "filipino", "ceb", "cebuano", "bisaya", "visayan", "ceb-PH", "en-PH", "english", "taglish", "bislish", "tl,en", "fil,en-PH", "ceb,tl,en" }) |lang| {
+        try validateLanguageFor(v3, lang, .transcribe);
+    }
+    for ([_][]const u8{ "", "xx", "tl,", ",en", "tl,,en", "tl,xx", "ceb-", "fil--PH" }) |bad| {
+        try std.testing.expectError(error.UnsupportedLanguage, validateLanguageFor(v3, bad, .transcribe));
+    }
+    for ([_][]const u8{ "en", "en-PH", "english", "eng", "auto" }) |lang| try validateLanguageFor(en_only, lang, .transcribe);
+    for ([_][]const u8{ "fil", "ceb", "tl,en" }) |lang| try std.testing.expectError(error.UnsupportedLanguage, validateLanguageFor(en_only, lang, .transcribe));
+    try std.testing.expectError(error.UnsupportedTask, validateLanguageFor(en_only, "en", .translate));
+}
+
+test "candidate detection keeps code-switched speech away from Malay, Indonesian and Spanish" {
+    const sp = tok_mod.SpecialTokens.fromVocabSize(51_866);
+    // Taglish often scores Malay or Indonesian first. The candidates win.
+    const probs = [_]engine.LanguageProb{
+        .{ .code = "ms", .token_id = sp.languageToken("ms").?, .prob = 0.40 },
+        .{ .code = "id", .token_id = sp.languageToken("id").?, .prob = 0.25 },
+        .{ .code = "es", .token_id = sp.languageToken("es").?, .prob = 0.15 },
+        .{ .code = "tl", .token_id = sp.languageToken("tl").?, .prob = 0.15 },
+        .{ .code = "en", .token_id = sp.languageToken("en").?, .prob = 0.05 },
+    };
+    const tl = chooseCandidate(sp, &probs, "tl,en").?;
+    try std.testing.expectEqual(sp.languageToken("tl").?, tl.token);
+    try std.testing.expectEqualStrings("tl", tl.tag);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.75), tl.prob, 1e-6);
+    try std.testing.expect(tl.steer == null);
+    const en = chooseCandidate(sp, &probs, "en,fil-PH").?;
+    try std.testing.expectEqualStrings("tl", en.tag);
+    // Cebuano shares the Tagalog token, reports `ceb` and carries its prompt.
+    const ceb = chooseCandidate(sp, &probs, "ceb,en").?;
+    try std.testing.expectEqualStrings("ceb", ceb.tag);
+    try std.testing.expectEqualStrings(tok_mod.cebuano_steer, ceb.steer.?);
+    try std.testing.expect(chooseCandidate(sp, probs[0..3], "tl,en") == null);
+}
+
+test "steering prompts encode once and vanish when the vocabulary cannot spell them" {
+    const a = std.testing.allocator;
+    var tok = try tok_mod.Tokenizer.initSynthetic(a, 256);
+    defer tok.deinit(a);
+    for ([_][]const u8{ tok_mod.cebuano_steer, tok_mod.taglish_steer, tok_mod.bislish_steer }) |text| {
+        const ids = try steerTokens(a, &tok, text);
+        defer a.free(ids);
+        const back = try tok.decode(a, ids);
+        defer a.free(back);
+        try std.testing.expectEqualStrings(text, back);
+    }
+    const none = try steerTokens(a, &tok, null);
+    defer a.free(none);
+    try std.testing.expectEqual(0, none.len);
+    const unmapped = try steerTokens(a, &tok, "Salamat, Señor");
+    defer a.free(unmapped);
+    try std.testing.expectEqual(0, unmapped.len);
 }

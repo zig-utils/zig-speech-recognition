@@ -113,6 +113,59 @@ pub const languages = [_]LanguageInfo{
     .{ .code = "yue", .name = "cantonese" },
 };
 
+/// How a requested language reaches the decoder. `code` selects the Whisper
+/// language token. `tag` is the language reported in transcripts and differs
+/// from `code` only for a proxied language. `steer` is a short orthography
+/// prompt used when the caller gives no prompt and no history exists yet.
+pub const ResolvedLanguage = struct {
+    code: []const u8,
+    tag: []const u8,
+    steer: ?[]const u8 = null,
+};
+
+/// Cebuano has no Whisper token. It is decoded with the Tagalog token, the
+/// closest Central Philippine language in Whisper's training data, and a
+/// Cebuano prompt keeps spelling and function words in Cebuano instead of
+/// drifting toward Tagalog, Malay, Indonesian or Spanish.
+pub const cebuano_steer = "Maayong buntag sa tanan. Unsa may atong hisgotan karon? Salamat kaayo.";
+pub const taglish_steer = "Okay, so kailangan natin i-check 'yung schedule bago mag-meeting bukas.";
+pub const bislish_steer = "Okay ra, pero kinahanglan nato i-check ang schedule before sa meeting ugma.";
+
+const LanguageAlias = struct { names: []const []const u8, resolved: ResolvedLanguage };
+const language_aliases = [_]LanguageAlias{
+    .{ .names = &.{ "fil", "filipino", "pilipino", "tgl" }, .resolved = .{ .code = "tl", .tag = "tl" } },
+    .{ .names = &.{"taglish"}, .resolved = .{ .code = "tl", .tag = "tl", .steer = taglish_steer } },
+    .{ .names = &.{ "ceb", "cebuano", "bisaya", "binisaya", "visayan", "sugbuanon" }, .resolved = .{ .code = "tl", .tag = "ceb", .steer = cebuano_steer } },
+    .{ .names = &.{"bislish"}, .resolved = .{ .code = "tl", .tag = "ceb", .steer = bislish_steer } },
+    .{ .names = &.{"eng"}, .resolved = .{ .code = "en", .tag = "en" } },
+};
+
+fn resolveExact(name: []const u8) ?ResolvedLanguage {
+    for (language_aliases) |alias| for (alias.names) |n| {
+        if (std.ascii.eqlIgnoreCase(n, name)) return alias.resolved;
+    };
+    for (languages) |lang| {
+        if (std.ascii.eqlIgnoreCase(lang.code, name) or std.ascii.eqlIgnoreCase(lang.name, name)) return .{ .code = lang.code, .tag = lang.code };
+    }
+    return null;
+}
+
+/// Resolve a Whisper code, English language name, ISO 639-3 alias or BCP-47
+/// tag (`fil-PH`, `en_PH`, `ceb-Latn-PH`). Region, script and variant subtags
+/// are accepted and ignored. Returns null for unknown languages.
+pub fn resolveLanguage(spec: []const u8) ?ResolvedLanguage {
+    const name = std.mem.trim(u8, spec, " \t");
+    if (name.len == 0) return null;
+    if (resolveExact(name)) |r| return r;
+    const cut = std.mem.indexOfAny(u8, name, "-_") orelse return null;
+    var subtags = std.mem.splitAny(u8, name[cut + 1 ..], "-_");
+    while (subtags.next()) |sub| {
+        if (sub.len < 2 or sub.len > 8) return null;
+        for (sub) |c| if (!std.ascii.isAlphanumeric(c)) return null;
+    }
+    return resolveExact(name[0..cut]);
+}
+
 pub const SpecialTokens = struct {
     eot: u32,
     sot: u32,
@@ -199,11 +252,12 @@ pub const SpecialTokens = struct {
 
     pub fn languageToken(self: SpecialTokens, code_or_name: []const u8) ?u32 {
         if (!self.is_multilingual) {
-            return if (std.ascii.eqlIgnoreCase(code_or_name, "en") or std.ascii.eqlIgnoreCase(code_or_name, "english")) null else null;
+            return null;
         }
+        const resolved = resolveLanguage(code_or_name) orelse return null;
         const limit = @min(@as(usize, self.n_langs), languages.len);
         for (languages[0..limit], 0..) |lang, idx| {
-            if (std.ascii.eqlIgnoreCase(lang.code, code_or_name) or std.ascii.eqlIgnoreCase(lang.name, code_or_name)) {
+            if (std.mem.eql(u8, lang.code, resolved.code)) {
                 return self.lang_start + @as(u32, @intCast(idx));
             }
         }
@@ -707,4 +761,61 @@ test "long BPE merges preserve rank and leftmost tie order" {
     try std.testing.expectEqualSlices(u32, &.{ 1, 0 }, ids[256..]);
     try std.testing.expect(std.mem.indexOfScalar(u32, tok.non_speech_tokens, 3) == null);
     try std.testing.expect(std.mem.indexOfScalar(u32, tok.non_speech_tokens, 4) != null);
+}
+
+test "Philippine language aliases resolve to Whisper tokens and reported tags" {
+    const v3 = SpecialTokens.fromVocabSize(51_866);
+    const v2 = SpecialTokens.fromVocabSize(51_865);
+    const tl = v3.languageToken("tl").?;
+    for ([_][]const u8{ "tl", "TL", "tagalog", "Tagalog", "fil", "FIL", "filipino", "Filipino", "pilipino", "tgl", "tl-PH", "tl-ph", "tl_PH", "fil-PH", "fil-ph", "fil_PH", "fil-Latn-PH", "taglish", " fil " }) |name| {
+        try std.testing.expectEqual(tl, v3.languageToken(name).?);
+        try std.testing.expectEqual(v2.languageToken("tl").?, v2.languageToken(name).?);
+        try std.testing.expectEqualStrings("tl", resolveLanguage(name).?.tag);
+    }
+    for ([_][]const u8{ "ceb", "CEB", "cebuano", "Cebuano", "bisaya", "Bisaya", "binisaya", "visayan", "sugbuanon", "ceb-PH", "ceb-ph", "ceb_PH", "bislish" }) |name| {
+        const r = resolveLanguage(name).?;
+        try std.testing.expectEqualStrings("tl", r.code);
+        try std.testing.expectEqualStrings("ceb", r.tag);
+        try std.testing.expect(r.steer != null);
+        try std.testing.expectEqual(tl, v3.languageToken(name).?);
+    }
+    for ([_][]const u8{ "en", "english", "English", "eng", "en-PH", "en-ph", "en_PH", "en-US", "en-GB" }) |name| {
+        try std.testing.expectEqual(v3.languageToken("en").?, v3.languageToken(name).?);
+        try std.testing.expectEqualStrings("en", resolveLanguage(name).?.tag);
+        try std.testing.expect(resolveLanguage(name).?.steer == null);
+    }
+    // Plain Tagalog and English never receive an injected prompt.
+    try std.testing.expect(resolveLanguage("tl").?.steer == null);
+    try std.testing.expect(resolveLanguage("fil-PH").?.steer == null);
+    try std.testing.expectEqualStrings("ceb", resolveLanguage("bislish").?.tag);
+    try std.testing.expect(std.mem.indexOf(u8, resolveLanguage("bislish").?.steer.?, "kinahanglan") != null);
+    // Proxying never lands on the languages Philippine speech commonly drifts to.
+    for ([_][]const u8{ "ceb", "fil", "taglish", "bislish" }) |name| {
+        const tok = v3.languageToken(name).?;
+        for ([_][]const u8{ "ms", "id", "es", "jw" }) |drift| try std.testing.expect(tok != v3.languageToken(drift).?);
+    }
+    for ([_][]const u8{ "", "-", "fil-", "-PH", "xx", "xx-PH", "fil-P!", "fil-PHILIPPINES", "tl,en", "cebu" }) |bad| {
+        try std.testing.expect(v3.languageToken(bad) == null);
+    }
+    // English-only models have no language tokens at all.
+    try std.testing.expect(SpecialTokens.fromVocabSize(51_864).languageToken("fil") == null);
+    try std.testing.expectEqualStrings("tl", v3.languageCodeFromToken(v3.languageToken("ceb").?).?);
+}
+
+test "Philippine steering prompts encode with byte-level BPE" {
+    const a = std.testing.allocator;
+    // A byte-only vocabulary maps every UTF-8 byte, so every steer prompt encodes.
+    const raw = try a.alloc([]u8, 256);
+    for (raw, 0..) |*piece, i| piece.* = try a.dupe(u8, &.{@intCast(i)});
+    var tok = try Tokenizer.initFromTokens(a, raw, 300);
+    defer tok.deinit(a);
+    for ([_][]const u8{ cebuano_steer, taglish_steer, bislish_steer }) |text| {
+        try std.testing.expect(std.unicode.utf8ValidateSlice(text));
+        try std.testing.expect(std.mem.indexOf(u8, text, "\u{2014}") == null);
+        const ids = try tok.encode(a, text);
+        defer a.free(ids);
+        const back = try tok.decode(a, ids);
+        defer a.free(back);
+        try std.testing.expectEqualStrings(text, back);
+    }
 }
