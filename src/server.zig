@@ -911,6 +911,10 @@ fn executeTranscription(
         writeJsonError(res, 400, "Invalid patience");
         return false;
     } else 1;
+    speech.decode.decoder.validateSchedule(beam_size, best_of, patience, temperature, true) catch {
+        writeJsonError(res, 400, "Inactive search setting for this temperature");
+        return false;
+    };
     const max_line_width: usize = if (form.getText("max_line_width")) |v| bounded(usize, v, 1, 4096) catch {
         writeJsonError(res, 400, "Invalid max_line_width");
         return false;

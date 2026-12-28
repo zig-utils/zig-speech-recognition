@@ -131,7 +131,7 @@ fn recognitionOptions(ctx: *cli.BaseCommand.ParseContext) !speech.TranscribeOpti
         std.fmt.parseFloat(f32, lt) catch return error.InvalidArgument
     else
         -1.0;
-    try speech.decode.decoder.validateSearch(beam_size, best_of, patience, temperature);
+    try speech.decode.decoder.validateSchedule(beam_size, best_of, patience, temperature, true);
     if (threads == 0) return error.InvalidArgument;
     for ([_]f32{ repetition_penalty, hotword_boost, no_speech_th, comp_th, lp_th }) |x| if (!std.math.isFinite(x)) return error.InvalidArgument;
     return .{
@@ -140,6 +140,7 @@ fn recognitionOptions(ctx: *cli.BaseCommand.ParseContext) !speech.TranscribeOpti
         .hotword_boost = hotword_boost,
         .beam_size = beam_size,
         .best_of = best_of,
+        .seed = try std.fmt.parseInt(u64, ctx.getOption("seed") orelse "0", 10),
         .patience = patience,
         .repetition_penalty = repetition_penalty,
         .temperature = temperature,
@@ -957,6 +958,7 @@ fn actionEval(ctx: *cli.BaseCommand.ParseContext) !void {
                         .threads = options.n_threads,
                         .beam_size = options.beam_size,
                         .best_of = options.best_of,
+                        .seed = options.seed,
                         .temperature = options.temperature,
                         .patience = options.patience,
                         .repetition_penalty = options.repetition_penalty,
@@ -1433,8 +1435,9 @@ fn addRecognitionOptions(cmd: *cli.BaseCommand) !void {
     _ = try cmd.addOption(cli.Option.init("hotword-boost", "hotword-boost", "Logit boost applied to --hotword continuations (default 2.5)", .float));
     _ = try cmd.addOption(cli.Option.init("vad-min-silence-ms", "vad-min-silence-ms", "VAD silence duration to split speech turns in ms (default 400)", .int));
     _ = try cmd.addOption(cli.Option.init("vad-speech-pad-ms", "vad-speech-pad-ms", "VAD padding added around speech spans in ms (default 200)", .int));
-    _ = try cmd.addOption(cli.Option.init("beam-size", "beam-size", "Beam search width (1 = greedy)", .int));
-    _ = try cmd.addOption(cli.Option.init("best-of", "best-of", "Number of candidates when temperature > 0 (default 1)", .int));
+    _ = try cmd.addOption(cli.Option.init("seed", "seed", "Reproducible sampling seed (default 0)", .int));
+    _ = try cmd.addOption(cli.Option.init("beam-size", "beam-size", "Zero-temperature beam width (1 = greedy)", .int));
+    _ = try cmd.addOption(cli.Option.init("best-of", "best-of", "Samples per positive-temperature pass including fallback (default 1)", .int));
     _ = try cmd.addOption(cli.Option.init("patience", "patience", "Beam search patience factor (default 1.0, e.g. 2.0 explores 2x finished beams)", .float));
     _ = try cmd.addOption(cli.Option.init("temperature", "temperature", "Initial decoding temperature (default 0.0)", .float));
     _ = try cmd.addOption(cli.Option.init("repetition-penalty", "repetition-penalty", "Repetition penalty for recent text tokens (default 1.0, e.g. 1.1)", .float));
