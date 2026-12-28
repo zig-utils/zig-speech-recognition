@@ -1,0 +1,85 @@
+# Philippine languages
+
+This guide covers Filipino and Tagalog (`tl`, `fil`), Cebuano or Bisaya
+(`ceb`), Philippine English (`en-PH`) and code-switched Taglish and Bislish.
+
+## Choosing a language
+
+`-l` / `--language` on the CLI, the `language` field of
+`/v1/audio/transcriptions` (multipart or raw query), the C `language` option
+and the Bun `language` option all go through one resolver. Matching ignores
+case. Region, script and variant subtags are accepted and ignored, with `-`
+or `_` as the separator.
+
+| You pass | Decoder token | Reported language | Extra prompt |
+| --- | --- | --- | --- |
+| `tl`, `tagalog`, `fil`, `filipino`, `pilipino`, `tgl`, `tl-PH`, `fil-PH` | Tagalog | `tl` | none |
+| `taglish` | Tagalog | `tl` | Taglish prompt |
+| `ceb`, `cebuano`, `bisaya`, `binisaya`, `visayan`, `sugbuanon`, `ceb-PH` | Tagalog | `ceb` | Cebuano prompt |
+| `bislish` | Tagalog | `ceb` | Bislish prompt |
+| `en`, `english`, `eng`, `en-PH`, `en-US` | English | `en` | none |
+| `tl,en`, `ceb,en`, any comma list | detected among the list | the winning entry | that entry's prompt |
+| `auto` or nothing | detected among all languages | detected code | none |
+
+Unknown names fail with `UnsupportedLanguage` (HTTP 400, C
+`ZSR_INVALID_ARGUMENT`) instead of falling back to detection.
+
+### Cebuano strategy
+
+Whisper's 100-language table has no Cebuano token. Left to automatic
+detection, Cebuano often scores as Tagalog, Malay, Indonesian, Javanese or
+Spanish, and the transcript drifts into that language's spelling. Requesting
+`ceb` instead:
+
+1. conditions the decoder on the Tagalog token, the closest Central
+   Philippine language Whisper was trained on, so it never selects Malay,
+   Indonesian or Spanish;
+2. starts each window that has no caller prompt and no history with a short
+   Cebuano sentence as `<|startofprev|>` context, so spelling and function
+   words (`ang`, `sa`, `ug`, `kaayo`) stay Cebuano;
+3. reports `ceb` in transcripts, `X-Detected-Language`, C and
+   Bun results, and evaluation reports.
+
+A `--prompt` you pass replaces the built-in prompt. Training rows labeled
+`ceb` use the same Tagalog token, so a LoRA adapter trained on Cebuano is
+conditioned exactly as inference conditions it.
+
+### Code-switched speech
+
+For Taglish and Bislish, prefer a fixed language over `auto`:
+
+- `-l taglish` or `-l bislish` keeps the Tagalog token and adds a short
+  code-switched prompt, so English words stay in English spelling.
+- `-l tl,en` (or `ceb,en`) still detects, but only among the listed
+  languages, with the probability renormalized over them. The first window
+  with speech fixes the language for the rest of the recording.
+
+## Scoring Filipino and Cebuano
+
+`asr eval --language tl` (or `fil`, `ceb`, `taglish`, `tl,en`, ...) applies
+the Philippine normalizer to both the reference and the hypothesis. Corpus
+evaluation without `--language` uses each recording's reported language, so
+Cebuano recordings decoded with `-l ceb` score with Cebuano rules.
+
+| Rule | Example | Normalized |
+| --- | --- | --- |
+| Elisions and contractions expand | `'yung`, `sa'n`, `n'yo`, `ba't`, `'pag`, `'wag` | `iyong`, `saan`, `ninyo`, `bakit`, `kapag`, `huwag` |
+| Bare ASR spellings match | `yung`, `nyo`, `niyo`, `bat`, `pag`, `wag` | same full forms |
+| Tagalog `'di` and Cebuano `di'` | `'di ko alam`, `di' ko` | `hindi` (tl), `dili` (ceb) |
+| Cebuano `wa'y` | `wa'y problema` | `walay problema` |
+| `'t` and `'y` linkers | `bata't matanda`, `ako'y` | `bata at matanda`, `ako ay` |
+| Hyphenated affixes join | `mag-aral`, `nag-usap`, `pag-ibig` | `magaral`, `nagusap`, `pagibig` |
+| Reduplication is one word | `araw-araw`, `araw araw`, `isa-isa` | `arawaraw`, `isaisa` |
+| Accents and `ñ` fold | `Parañaque`, `bakâ`, `pô` | `paranaque`, `baka`, `po` |
+| Tagalog numbers | `dalawampu't isa`, `apat na raan`, `labing-isa` | `21`, `400`, `11` |
+| Cebuano numbers | `napulog usa`, `kawhaan ug lima`, `usa ka gatos` | `11`, `25`, `100` |
+| Spanish loans | `alas singko`, `bente singko` | `alas 5`, `25` |
+| Ordinals | `ika-5`, `ikalima`, `ikalawa`, `pangatlo` | `5th`, `5th`, `2nd`, `3rd` |
+| Peso amounts | `₱25`, `bente singko piso` | `25 pesos` |
+
+English words keep the English rules, so Taglish `I'll` still becomes
+`i will` and `twenty five` becomes `25`. Words that look like Philippine
+forms but are English (`to`, `no`) only expand with the apostrophe (`'to`,
+`'no`). Cebuano `daan` (old) and Tagalog `tulo` (drip) are left alone in the
+other language. Pass `--accents preserve` to score `ñ` and accents as
+distinct letters.

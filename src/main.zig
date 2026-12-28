@@ -1559,7 +1559,7 @@ fn buildRootCommand(allocator: std.mem.Allocator) !*cli.BaseCommand {
     _ = try eval_cmd.addOption(cli.Option.init("lora", "lora", "Optional LoRA adapter path (for --manifest corpus eval)", .string));
     try addRecognitionOptions(eval_cmd);
     _ = try eval_cmd.addOption(cli.Option.init("report", "report", "Write per-recording results and settings to JSONL", .string));
-    _ = try eval_cmd.addOption(cli.Option.init("accents", "accents", "Accent policy (auto, strip, preserve)", .string));
+    _ = try eval_cmd.addOption(cli.Option.init("accents", "accents", "Accent policy (auto, strip, preserve). Auto strips for English, Filipino and Cebuano", .string));
     eval_cmd.action = actionEval;
     _ = try root.addCommand(eval_cmd);
 
