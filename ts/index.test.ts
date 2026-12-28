@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { SpeechModel, version } from './index.ts'
+import { SpeechModel, SpeechWorker, version } from './index.ts'
 
 describe('zig-speech-recognition Bun FFI', () => {
   test('reports library version >= 0.1.0', () => {
@@ -101,4 +101,28 @@ test('encoded readers handle short reads, trailing MP4 and callback cancellation
     expect(summary.segments.length).toBe(0)
   }
   expect(() => model.transcribeReader(() => { throw new Error('cancel read') })).toThrow('cancel read')
+})
+
+test('worker keeps the event loop responsive, bounds pending work and drains on close', async () => {
+  const worker = await SpeechWorker.synthetic()
+  try {
+    await worker.createStream({ stepMs: 200, threads: 1 })
+    const pcm = new Float32Array(32000)
+    for (let i = 0; i < pcm.length; i++) pcm[i] = 0.25 * Math.sin(i * 0.1)
+    let ticks = 0
+    const timer = setInterval(() => ticks++, 1)
+    try {
+      const pending = worker.pushPcm(pcm)
+      await expect(worker.pushPcm(pcm)).rejects.toThrow('busy')
+      const update = await pending
+      expect(update.audioCursorMs).toBe(2000)
+      expect(ticks).toBeGreaterThan(0)
+    }
+    finally { clearInterval(timer) }
+    const final = worker.flush()
+    await worker.close()
+    await final
+    await expect(worker.reset()).rejects.toThrow('closed')
+  }
+  finally { await worker.close() }
 })

@@ -635,3 +635,103 @@ export class StreamSession {
     this.free()
   }
 }
+
+type WorkerOptions = Omit<TranscribeOptions, 'draftModel'>
+
+/** One worker owns its model and live session. Await each operation before
+ * submitting the next chunk. Overlapping submissions fail before copying PCM. */
+export class SpeechWorker {
+  private readonly worker = new Worker(new URL('./worker.ts', import.meta.url))
+  private pending?: { resolve: (result: any) => void, reject: (error: Error) => void }
+  private closing?: Promise<void>
+  private finishClose?: () => void
+  private stopped = false
+
+  private constructor() {
+    this.worker.onmessage = ({ data }) => {
+      const call = this.pending
+      this.pending = undefined
+      if (data.closed) this.stop()
+      else if (data.error !== undefined) call?.reject(new Error(data.error))
+      else call?.resolve(data.value)
+      if (this.closing && !this.stopped) this.worker.postMessage({ op: 'close' })
+    }
+    this.worker.onerror = (event) => {
+      this.pending?.reject(new Error(event.message || 'Speech worker failed'))
+      this.pending = undefined
+      this.stop()
+    }
+  }
+
+  static async loadFile(path: string): Promise<SpeechWorker> {
+    return this.start(path)
+  }
+
+  static async synthetic(): Promise<SpeechWorker> {
+    return this.start()
+  }
+
+  private static async start(path?: string): Promise<SpeechWorker> {
+    const client = new SpeechWorker()
+    try {
+      await client.call('init', path)
+      return client
+    }
+    catch (e) {
+      await client.close()
+      throw e
+    }
+  }
+
+  private call<T>(op: string, ...args: unknown[]): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      if (this.closing || this.stopped) throw new Error('Speech worker is closed')
+      if (this.pending) throw new Error('Speech worker is busy, await the previous operation')
+      this.worker.postMessage({ op, args })
+      this.pending = { resolve, reject }
+    })
+  }
+
+  transcribeFile(path: string, opts?: WorkerOptions): Promise<Transcript> {
+    return this.call('file', path, opts)
+  }
+
+  transcribeBytes(bytes: Uint8Array, opts?: WorkerOptions): Promise<Transcript> {
+    return this.call('bytes', bytes, opts)
+  }
+
+  transcribePcm(samples: Float32Array, sampleRate = 16000, channels = 1, opts?: WorkerOptions): Promise<Transcript> {
+    return this.call('pcm', samples, sampleRate, channels, opts)
+  }
+
+  createStream(opts?: StreamOptions): Promise<void> {
+    return this.call('stream', opts)
+  }
+
+  pushPcm(samples16k: Float32Array): Promise<StreamUpdate> {
+    return this.call('push', samples16k)
+  }
+
+  pushPcmS16(samples: Int16Array, rate = 16000, channels = 1): Promise<StreamUpdate> {
+    return this.call('push16', samples, rate, channels)
+  }
+
+  flush(): Promise<StreamUpdate> { return this.call('flush') }
+  reset(): Promise<void> { return this.call('reset') }
+
+  private stop(): void {
+    this.stopped = true
+    this.worker.terminate()
+    this.finishClose?.()
+  }
+
+  close(): Promise<void> {
+    if (this.stopped) return Promise.resolve()
+    return this.closing ??= new Promise<void>((resolve) => {
+      this.finishClose = resolve
+      if (!this.pending) this.worker.postMessage({ op: 'close' })
+    })
+  }
+
+  [Symbol.asyncDispose](): Promise<void> { return this.close() }
+}

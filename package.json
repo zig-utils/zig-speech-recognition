@@ -24,7 +24,8 @@
     "include",
     "prebuilt",
     "src",
-    "ts/index.ts"
+    "ts/index.ts",
+    "ts/worker.ts"
   ],
   "scripts": {
     "build": "zig build -Doptimize=fast",
