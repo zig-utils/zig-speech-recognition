@@ -540,6 +540,7 @@ const LiveStream = struct {
         var off: usize = 0;
         const deadline = monotonicNs() + 5 * std.time.ns_per_s;
         while (off < bytes.len) {
+            if (self.cancelled.load(.acquire)) return error.Cancelled;
             if (monotonicNs() >= deadline) return error.SlowConsumer;
             const n = self.later.conn.stream.write(bytes[off..]) catch |err| switch (err) {
                 error.WouldBlock => {
@@ -564,17 +565,31 @@ const LiveStream = struct {
         try self.write(frame.items);
     }
 
+    const Completion = struct {
+        stream: *LiveStream,
+        first: bool = true,
+        fn chunk(raw: *anyopaque, bytes: []const u8) !void {
+            const self: *Completion = @ptrCast(@alignCast(raw));
+            const prefix = if (self.first) "event: transcript.text.done\ndata: {\"type\":\"transcript.text.done\"," else "";
+            const body = if (self.first) bytes[1..] else bytes;
+            self.first = false;
+            var buf: [128]u8 = undefined;
+            const header = try std.fmt.bufPrint(&buf, "{x}\r\n{s}", .{ prefix.len + body.len, prefix });
+            try self.stream.write(header);
+            try self.stream.write(body);
+            try self.stream.write("\r\n");
+        }
+    };
+
     fn complete(self: *LiveStream, tr: speech.Transcript) !void {
         if (self.compact) {
             var buf: [256]u8 = undefined;
             const json = try std.fmt.bufPrint(&buf, "{{\"type\":\"transcript.text.done\",\"duration_ms\":{d},\"segment_count\":{d}}}", .{ tr.duration_ms, tr.segment_count });
             try self.send("transcript.text.done", json);
         } else {
-            const json = try speech.formats.renderVerboseJson(self.a, tr);
-            defer self.a.free(json);
-            const body = try std.mem.concat(self.a, u8, &.{ "{\"type\":\"transcript.text.done\",", json[1..] });
-            defer self.a.free(body);
-            try self.send("transcript.text.done", body);
+            var completion = Completion{ .stream = self };
+            try speech.formats.streamVerboseJson(self.a, tr, .{ .ctx = &completion, .write = Completion.chunk });
+            try self.write("2\r\n\n\n\r\n");
         }
         try self.write("0\r\n\r\n");
         self.complete_ok = true;

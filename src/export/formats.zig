@@ -76,6 +76,10 @@ pub const OutputFormat = enum {
 pub fn appendJsonStr(a: std.mem.Allocator, out: *std.ArrayList(u8), s: []const u8) !void {
     try out.ensureUnusedCapacity(a, s.len + 2);
     out.appendAssumeCapacity('"');
+    try appendEscaped(a, out, s);
+    try out.append(a, '"');
+}
+fn appendEscaped(a: std.mem.Allocator, out: *std.ArrayList(u8), s: []const u8) !void {
     var span_start: usize = 0;
     for (s, 0..) |c, i| {
         const esc: ?[]const u8 = switch (c) {
@@ -96,7 +100,6 @@ pub fn appendJsonStr(a: std.mem.Allocator, out: *std.ArrayList(u8), s: []const u
         span_start = i + 1;
     }
     if (span_start < s.len) try out.appendSlice(a, s[span_start..]);
-    try out.append(a, '"');
 }
 
 pub const RenderOptions = struct {
@@ -337,21 +340,38 @@ pub fn renderJson(allocator: std.mem.Allocator, t: Transcript) ![]u8 {
 }
 
 pub fn renderVerboseJson(allocator: std.mem.Allocator, t: Transcript) ![]u8 {
-    var out = try verboseBuffer(allocator, t);
+    var out = try verboseBuffer(allocator, t, null);
     errdefer out.deinit(allocator);
     return out.toOwnedSlice(allocator);
 }
 
 pub fn renderVerboseJsonZ(allocator: std.mem.Allocator, t: Transcript) ![:0]u8 {
-    var out = try verboseBuffer(allocator, t);
+    var out = try verboseBuffer(allocator, t, null);
     errdefer out.deinit(allocator);
     return out.toOwnedSliceSentinel(allocator, 0);
 }
 
-fn verboseBuffer(allocator: std.mem.Allocator, t: Transcript) !std.ArrayList(u8) {
+pub const JsonOutput = struct {
+    ctx: *anyopaque,
+    write: *const fn (*anyopaque, []const u8) anyerror!void,
+    fn drain(self: JsonOutput, buf: *std.ArrayList(u8)) !void {
+        if (buf.items.len != 0) try self.write(self.ctx, buf.items);
+        buf.clearRetainingCapacity();
+    }
+};
+
+/// Write the compact object as a series of borrowed byte slices. No
+/// delimiter is included, so the caller controls the surrounding framing.
+pub fn streamVerboseJson(allocator: std.mem.Allocator, t: Transcript, output: JsonOutput) !void {
+    var buf = try verboseBuffer(allocator, t, output);
+    defer buf.deinit(allocator);
+    try output.drain(&buf);
+}
+
+fn verboseBuffer(allocator: std.mem.Allocator, t: Transcript, output: ?JsonOutput) !std.ArrayList(u8) {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(allocator);
-    try out.ensureTotalCapacity(allocator, 384 + t.text.len * 2 + t.segments.len * 192);
+    try out.ensureTotalCapacity(allocator, if (output != null) 8192 else 384 + t.text.len * 2 + t.segments.len * 192);
 
     try out.appendSlice(allocator, "{\"task\":");
     try appendJsonStr(allocator, &out, if (t.task.len > 0) t.task else "transcribe");
@@ -378,11 +398,22 @@ fn verboseBuffer(allocator: std.mem.Allocator, t: Transcript) !std.ArrayList(u8)
         t.timings.retry_ms,
         t.timings.other_ms,
     });
-    try appendJsonStr(allocator, &out, t.text);
+    if (output) |dest| {
+        try out.append(allocator, '"');
+        var rest = t.text;
+        while (rest.len > 0) {
+            const n = @min(rest.len, 4096);
+            try appendEscaped(allocator, &out, rest[0..n]);
+            if (out.items.len >= 4096) try dest.drain(&out);
+            rest = rest[n..];
+        }
+        try out.append(allocator, '"');
+    } else try appendJsonStr(allocator, &out, t.text);
 
     // Segments
     try out.appendSlice(allocator, ",\"segments\":[");
     for (t.segments, 0..) |seg, i| {
+        if (output) |dest| if (out.items.len >= 4096) try dest.drain(&out);
         if (i > 0) try out.append(allocator, ',');
         try out.print(allocator, "{{\"id\":{d},\"start\":{d:.3},\"end\":{d:.3},\"text\":", .{
             seg.id,
@@ -402,6 +433,7 @@ fn verboseBuffer(allocator: std.mem.Allocator, t: Transcript) !std.ArrayList(u8)
             try out.appendSlice(allocator, ",\"words\":[");
             for (seg.words, 0..) |w, wi| {
                 if (wi > 0) try out.append(allocator, ',');
+                if (output) |dest| if (out.items.len >= 4096) try dest.drain(&out);
                 try out.appendSlice(allocator, "{\"word\":");
                 try appendJsonStr(allocator, &out, w.text);
                 try out.print(allocator, ",\"start\":{d:.3},\"end\":{d:.3},\"probability\":{d:.4},\"approximate\":{}}}", .{
@@ -429,6 +461,7 @@ fn verboseBuffer(allocator: std.mem.Allocator, t: Transcript) !std.ArrayList(u8)
             for (seg.words) |w| {
                 if (!first_w) try out.append(allocator, ',');
                 first_w = false;
+                if (output) |dest| if (out.items.len >= 4096) try dest.drain(&out);
                 try out.appendSlice(allocator, "{\"word\":");
                 try appendJsonStr(allocator, &out, w.text);
                 try out.print(allocator, ",\"start\":{d:.3},\"end\":{d:.3},\"probability\":{d:.4},\"approximate\":{}}}", .{
@@ -440,7 +473,7 @@ fn verboseBuffer(allocator: std.mem.Allocator, t: Transcript) !std.ArrayList(u8)
             }
         }
     }
-    try out.appendSlice(allocator, "]}\n");
+    try out.appendSlice(allocator, if (output == null) "]}\n" else "]}");
     return out;
 }
 
@@ -898,4 +931,28 @@ test "caption wrapping preserves combining and joined emoji sequences" {
     defer out.deinit(a);
     try appendWrappedCaption(a, &out, "e\u{301}e\u{301}👩🏽‍💻🇵🇹界", 2);
     try std.testing.expectEqualStrings("e\u{301}e\u{301}\n👩🏽‍💻\n🇵🇹\n界", out.items);
+}
+
+test "streamed completion preserves escaped text across output chunks" {
+    const a = std.testing.allocator;
+    var body: [19001]u8 = @splat('a');
+    body[4095] = '\n';
+    body[4096] = '"';
+    const tr = Transcript{ .text = &body, .language = @constCast("en"), .language_prob = 1, .duration_ms = 1, .processing_ms = 1, .rtf = 1, .segments = &.{} };
+    const expected = try renderVerboseJson(a, tr);
+    defer a.free(expected);
+    const Capture = struct {
+        out: std.ArrayList(u8) = .empty,
+        count: usize = 0,
+        fn write(raw: *anyopaque, bytes: []const u8) !void {
+            const self: *@This() = @ptrCast(@alignCast(raw));
+            self.count += 1;
+            try self.out.appendSlice(std.testing.allocator, bytes);
+        }
+    };
+    var capture: Capture = .{};
+    defer capture.out.deinit(a);
+    try streamVerboseJson(a, tr, .{ .ctx = &capture, .write = Capture.write });
+    try std.testing.expect(capture.count >= 4);
+    try std.testing.expectEqualStrings(expected[0 .. expected.len - 1], capture.out.items);
 }
