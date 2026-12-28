@@ -1134,3 +1134,25 @@ test "a stalled SSE reader cancels delivery without appending another frame" {
     try std.testing.expect(live.cancelled.load(.acquire));
     try std.testing.expectError(error.Cancelled, live.write("next", LiveStream.deadlineNs()));
 }
+
+test "HTTP language fields accept Philippine aliases in multipart and raw queries" {
+    const a = std.testing.allocator;
+    const v3 = speech.model.tokenizer.SpecialTokens.fromVocabSize(51_866);
+    const accepted = [_][]const u8{ "fil", "fil-PH", "tl-PH", "tagalog", "filipino", "ceb", "ceb-PH", "cebuano", "bisaya", "visayan", "en-PH", "english", "taglish", "bislish", "tl,en", "ceb,en", "auto" };
+    for (accepted) |lang| {
+        const body = try std.fmt.allocPrint(a, "--zsr\r\nContent-Disposition: form-data; name=\"language\"\r\n\r\n{s}\r\n--zsr\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.wav\"\r\nContent-Type: audio/wav\r\n\r\nRIFF\r\n--zsr--\r\n", .{lang});
+        defer a.free(body);
+        var form = try mime.multipart.parseFormData(a, "multipart/form-data; boundary=zsr", body, .{});
+        defer form.deinit(a);
+        try std.testing.expectEqualStrings(lang, form.getText("language").?);
+        try speech.decode.decoder.validateLanguageFor(v3, form.getText("language"), .transcribe);
+
+        const Pair = struct { key: []const u8, value: []const u8 };
+        const q = try extractRawAudioQuery(@as([]const Pair, &.{ .{ .key = "language", .value = lang }, .{ .key = "stream", .value = "true" } }));
+        try std.testing.expectEqualStrings(lang, q.language.?);
+        try speech.decode.decoder.validateLanguageFor(v3, q.language, .transcribe);
+    }
+    for ([_][]const u8{ "xx", "fil-", "tl,", "cebu" }) |bad| {
+        try std.testing.expectError(error.UnsupportedLanguage, speech.decode.decoder.validateLanguageFor(v3, bad, .transcribe));
+    }
+}

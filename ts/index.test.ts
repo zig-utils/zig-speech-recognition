@@ -126,3 +126,17 @@ test('worker keeps the event loop responsive, bounds pending work and drains on 
   }
   finally { await worker.close() }
 })
+
+test('accepts Philippine English spellings and rejects languages the model cannot decode', () => {
+  using model = SpeechModel.synthetic()
+  const pcm = new Float32Array(4000).fill(0.1)
+  // The synthetic model is English-only: every English spelling works, Tagalog and Cebuano do not.
+  for (const language of ['en', 'en-PH', 'en_PH', 'english', 'eng', 'auto']) {
+    const tr = model.transcribePcm(pcm, 16000, 1, { language, useVad: false, threads: 1 })
+    expect(typeof tr.language).toBe('string')
+    using stream = model.createStream({ language, stepMs: 500, threads: 1 })
+    expect(stream.pushPcm(pcm).audioCursorMs).toBe(250)
+  }
+  for (const language of ['fil', 'fil-PH', 'ceb', 'bisaya', 'tl,en', 'cebu'])
+    expect(() => model.transcribePcm(pcm, 16000, 1, { language, useVad: false, threads: 1 })).toThrow()
+})

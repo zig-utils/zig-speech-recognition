@@ -34,7 +34,7 @@ typedef struct zsr_transcribe_options_v1 {
     uint8_t without_timestamps;   /* 1 = omit timestamp tokens */
     float temperature;
     uint32_t threads;
-    const char *language;         /* NULL for auto-detect, or ISO code ("en", "es", ...) */
+    const char *language;         /* NULL for auto-detect, a code, name or BCP-47 tag ("en", "fil-PH", "ceb"), or a candidate list ("tl,en") */
     const char *prompt;           /* Optional initial prompt */
     const char *hotwords;         /* Comma-separated hotwords to boost */
     const char *redact;           /* Comma-separated PII categories: email,phone,ssn,card,ip,url,dob or all */

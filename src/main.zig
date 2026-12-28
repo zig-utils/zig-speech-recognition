@@ -83,6 +83,19 @@ fn loadModelWithOptionalLora(
     return model;
 }
 
+/// Shared by transcribe, translate and stream so every entry point documents
+/// and parses Philippine aliases identically.
+fn languageOption() cli.Option {
+    return cli.Option.init("language", "language", "Language code, name or BCP-47 tag (en, tl, fil-PH, ceb, en-PH), a candidate list such as tl,en, or omit for auto", .string).withShort('l');
+}
+
+/// English-only decoders accept `auto` and any spelling of English, such as `en-PH`.
+fn englishOnlyLanguage(lang: []const u8) bool {
+    if (std.ascii.eqlIgnoreCase(lang, "auto")) return true;
+    const resolved = speech.model.tokenizer.resolveLanguage(lang) orelse return false;
+    return std.mem.eql(u8, resolved.code, "en");
+}
+
 fn recognitionOptions(ctx: *cli.BaseCommand.ParseContext) !speech.TranscribeOptions {
     const threads: usize = if (ctx.getOption("threads")) |ts|
         std.fmt.parseInt(usize, ts, 10) catch return error.InvalidArgument
@@ -468,7 +481,7 @@ fn maybeRunMoonshineTranscribe(
         return error.UnsupportedTask;
     }
     if (ctx.getOption("language")) |lang| {
-        if (!std.ascii.eqlIgnoreCase(lang, "en") and !std.ascii.eqlIgnoreCase(lang, "english") and !std.ascii.eqlIgnoreCase(lang, "auto")) {
+        if (!englishOnlyLanguage(lang)) {
             ctx.setDiagnostic("This Moonshine decoder supports English only");
             return error.UnsupportedLanguage;
         }
@@ -837,7 +850,7 @@ fn actionTrain(ctx: *cli.BaseCommand.ParseContext) !void {
         if (sp.is_multilingual) {
             try toks.append(a, sp.languageToken(language) orelse return error.UnsupportedLanguage);
             try toks.append(a, sp.transcribe);
-        } else if (!std.ascii.eqlIgnoreCase(language, "en") and !std.ascii.eqlIgnoreCase(language, "english")) return error.UnsupportedLanguage;
+        } else if (!englishOnlyLanguage(language) or std.ascii.eqlIgnoreCase(language, "auto")) return error.UnsupportedLanguage;
         try toks.append(a, sp.no_timestamps);
         const loss_start = toks.items.len - 1;
         try toks.appendSlice(a, encoded);
@@ -1429,7 +1442,7 @@ fn actionVersion(ctx: *cli.BaseCommand.ParseContext) !void {
 }
 
 fn addRecognitionOptions(cmd: *cli.BaseCommand) !void {
-    _ = try cmd.addOption(cli.Option.init("language", "language", "ISO-639-1 language code (e.g. en, es, ja) or omit for auto", .string).withShort('l'));
+    _ = try cmd.addOption(languageOption());
     _ = try cmd.addOption(cli.Option.init("highpass", "highpass", "Apply 80 Hz DC/wind rumble high-pass filter before ASR", .bool));
     _ = try cmd.addOption(cli.Option.init("normalize", "normalize", "Normalize quiet audio loudness to -20 dBFS RMS before ASR", .bool));
     _ = try cmd.addOption(cli.Option.init("prompt", "prompt", "Initial context prompt", .string));
@@ -1500,7 +1513,7 @@ fn buildRootCommand(allocator: std.mem.Allocator) !*cli.BaseCommand {
     _ = try stream.addArgument(cli.Argument.init("pcm", "Optional raw s16le PCM file (defaults to stdin)", .string).withRequired(false));
     _ = try stream.addOption(cli.Option.init("model", "model", "Whisper model path", .string).withShort('m'));
     _ = try stream.addOption(cli.Option.init("lora", "lora", "Optional LoRA adapter path", .string));
-    _ = try stream.addOption(cli.Option.init("language", "language", "ISO-639-1 language code", .string).withShort('l'));
+    _ = try stream.addOption(languageOption());
     _ = try stream.addOption(cli.Option.init("rate", "rate", "Input PCM sample rate (default 16000)", .int));
     _ = try stream.addOption(cli.Option.init("step-ms", "step-ms", "Decode step interval in ms (default 1000)", .int));
     _ = try stream.addOption(cli.Option.init("agreement-n", "agreement-n", "LocalAgreement-N passes required to confirm words (2..8, default 2)", .int));
@@ -1526,7 +1539,7 @@ fn buildRootCommand(allocator: std.mem.Allocator) !*cli.BaseCommand {
 
     const train_cmd = try cli.BaseCommand.init(allocator, "train", "Fine-tune a native LoRA adapter (.safetensors) on custom audio+transcripts");
     _ = try train_cmd.addOption(cli.Option.init("model", "model", "Base Whisper model path", .string).withShort('m'));
-    _ = try train_cmd.addOption(cli.Option.init("language", "language", "Default training language (en), overridden by the optional third TSV column", .string).withShort('l'));
+    _ = try train_cmd.addOption(cli.Option.init("language", "language", "Default training language (en, tl, fil, ceb), overridden by the optional third TSV column", .string).withShort('l'));
     _ = try train_cmd.addOption(cli.Option.init("manifest", "manifest", "TSV manifest (<audio_path>\\t<transcript>)", .string));
     _ = try train_cmd.addOption(cli.Option.init("output", "output", "Output LoRA .safetensors path", .string).withShort('o'));
     _ = try train_cmd.addOption(cli.Option.init("no-spec-augment", "no-spec-augment", "Disable random masks and cache frozen encoder outputs (128 MiB)", .bool));
@@ -1651,4 +1664,66 @@ test "buildRootCommand constructs CLI tree cleanly" {
         a.destroy(root);
     }
     try std.testing.expect(root.subcommands.items.len >= 9);
+}
+
+var cli_language_probe: ?[]const u8 = null;
+fn probeRecognitionLanguage(ctx: *cli.BaseCommand.ParseContext) !void {
+    const opts = try recognitionOptions(ctx);
+    try speech.decode.decoder.validateLanguageFor(speech.model.tokenizer.SpecialTokens.fromVocabSize(51_866), opts.language, .transcribe);
+    cli_language_probe = opts.language;
+}
+fn probeLanguageOption(ctx: *cli.BaseCommand.ParseContext) !void {
+    const lang = ctx.getOption("language");
+    try speech.decode.decoder.validateLanguageFor(speech.model.tokenizer.SpecialTokens.fromVocabSize(51_866), lang, .transcribe);
+    cli_language_probe = lang;
+}
+
+test "CLI -l and --language accept Philippine aliases on transcribe, stream and train" {
+    const a = std.testing.allocator;
+    // The full command tree also links the HTTP server. Build the same
+    // option sets here so this test stays independent of the server.
+    const root = try cli.BaseCommand.init(a, "asr", "test");
+    defer {
+        root.deinit();
+        a.destroy(root);
+    }
+    const transcribe = try cli.BaseCommand.init(a, "transcribe", "test");
+    try addCommonTranscribeOptions(transcribe);
+    transcribe.action = probeRecognitionLanguage;
+    _ = try root.addCommand(transcribe);
+    const stream = try cli.BaseCommand.init(a, "stream", "test");
+    _ = try stream.addOption(languageOption());
+    stream.action = probeLanguageOption;
+    _ = try root.addCommand(stream);
+    const train = try cli.BaseCommand.init(a, "train", "test");
+    _ = try train.addOption(languageOption());
+    train.action = probeLanguageOption;
+    _ = try root.addCommand(train);
+    var sink: [4096]u8 = undefined;
+    var out: std.Io.Writer = .fixed(&sink);
+    var err_sink: [4096]u8 = undefined;
+    var err: std.Io.Writer = .fixed(&err_sink);
+    for ([_][]const u8{ "fil", "filipino", "tl-PH", "fil-PH", "tagalog", "en-PH", "english", "ceb", "cebuano", "bisaya", "visayan", "ceb-PH", "taglish", "bislish", "tl,en" }) |lang| {
+        for ([_][]const u8{ "transcribe", "stream", "train" }) |cmd| {
+            // Training conditions each row on one language token.
+            if (std.mem.eql(u8, cmd, "train") and std.mem.indexOfScalar(u8, lang, ',') != null) continue;
+            for ([_][]const u8{ "-l", "--language" }) |flag| {
+                cli_language_probe = null;
+                out.end = 0;
+                err.end = 0;
+                const args: []const []const u8 = if (std.mem.eql(u8, cmd, "transcribe")) &.{ cmd, flag, lang, "clip.wav" } else &.{ cmd, flag, lang };
+                const code = cli.run(a, root, args, .{ .stdout = &out, .stderr = &err });
+                std.testing.expectEqual(@as(u8, 0), code) catch |e| {
+                    std.debug.print("{s} {s} {s}: {s}\n", .{ cmd, flag, lang, err.buffered() });
+                    return e;
+                };
+                try std.testing.expectEqualStrings(lang, cli_language_probe.?);
+            }
+        }
+    }
+    cli_language_probe = null;
+    try std.testing.expectEqual(@as(u8, 1), cli.run(a, root, &.{ "transcribe", "-l", "cebu", "clip.wav" }, .{ .stdout = &out, .stderr = &err }));
+    try std.testing.expect(cli_language_probe == null);
+    for ([_][]const u8{ "en", "en-PH", "English", "eng", "auto" }) |lang| try std.testing.expect(englishOnlyLanguage(lang));
+    for ([_][]const u8{ "fil", "ceb", "tl,en", "" }) |lang| try std.testing.expect(!englishOnlyLanguage(lang));
 }

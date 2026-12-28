@@ -177,6 +177,11 @@ export interface TranscribeOptions {
   normalize?: boolean
   conditionOnPreviousText?: boolean
   threads?: number
+  /**
+   * Language code, name or BCP-47 tag: `en`, `tl`, `fil`, `fil-PH`, `tagalog`, `ceb`, `bisaya`, `en-PH`.
+   * A comma list such as `tl,en` restricts automatic detection to those languages.
+   * Cebuano decodes with the Tagalog token and a Cebuano prompt and reports `ceb`.
+   */
   language?: string
   prompt?: string
   hotwords?: string[]
@@ -197,6 +202,11 @@ export interface StreamOptions {
   agreementN?: number
   silenceCommitMs?: number
   threads?: number
+  /**
+   * Language code, name or BCP-47 tag: `en`, `tl`, `fil`, `fil-PH`, `tagalog`, `ceb`, `bisaya`, `en-PH`.
+   * A comma list such as `tl,en` restricts automatic detection to those languages.
+   * Cebuano decodes with the Tagalog token and a Cebuano prompt and reports `ceb`.
+   */
   language?: string
 }
 
