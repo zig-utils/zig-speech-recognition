@@ -171,17 +171,16 @@ pub fn build(b: *std.Build) void {
     const test_filters = b.option([]const []const u8, "test-filter", "Run only tests matching this filter") orelse &.{};
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lib_mod, .filters = test_filters })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/capi.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{.{ .name = "speech", .module = lib_mod }},
-        }),
+        .root_module = capiModule(b, target, optimize, lib_mod, strip),
         .filters = test_filters,
     })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/server.zig"),
+            .strip = strip,
+            .unwind_tables = unwind_tables,
+            .error_tracing = error_tracing,
+            .omit_frame_pointer = omit_frame_pointer,
             .target = target,
             .optimize = optimize,
             .imports = &.{
@@ -193,17 +192,7 @@ pub fn build(b: *std.Build) void {
         .filters = test_filters,
     })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("src/main.zig"),
-            .target = target,
-            .optimize = optimize,
-            .imports = &.{
-                .{ .name = "speech", .module = lib_mod },
-                .{ .name = "cli", .module = cli_dep.module("zig_cli") },
-                .{ .name = "http", .module = http_dep.module("http") },
-                .{ .name = "mime", .module = mime_dep.module("mime") },
-            },
-        }),
+        .root_module = exe_mod,
         .filters = test_filters,
     })).step);
 
