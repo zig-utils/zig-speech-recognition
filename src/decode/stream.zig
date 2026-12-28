@@ -394,11 +394,11 @@ pub const StreamSession = struct {
         return tokens.len != 0 and probabilities.len == tokens.len;
     }
 
-    fn decodeCurrentBuffer(self: *StreamSession, slide: bool, forced: bool, committed: *std.ArrayList(u8)) !void {
+    fn decodeSpan(self: *StreamSession, pcm: []const f32, context: usize, offset: u64, cache: ?*mel_mod.FrameCache) !decoder.DecodedChunk {
         const h = self.model.hparams;
         // Dynamic audio_ctx: compute Mel + encode ONLY active speech length + 1.5s margin!
-        const active_enc_frames = @min(@as(usize, h.n_audio_ctx), @max(@as(usize, 100), (self.pcm_buf.items.len / 320) + 75));
-        const mel = if (self.model.mel_ranges.len != 0) try mel_mod.computeCached(self.allocator, self.pcm_buf.items, self.model.mel_filters, self.model.mel_ranges, active_enc_frames * 2, self.opts.decode.n_threads, &self.spectra) else try self.model.logMel(self.allocator, self.pcm_buf.items, active_enc_frames * 2, self.opts.decode.n_threads);
+        const active_enc_frames = @min(@as(usize, h.n_audio_ctx), @max(@as(usize, 100), (pcm.len / 320) + 75));
+        const mel = if (self.model.mel_ranges.len != 0) try mel_mod.computeCached(self.allocator, pcm, self.model.mel_filters, self.model.mel_ranges, active_enc_frames * 2, self.opts.decode.n_threads, cache) else try self.model.logMel(self.allocator, pcm, active_enc_frames * 2, self.opts.decode.n_threads);
         defer mel.deinit(self.allocator);
 
         self.enc_ws.reuse_output = true;
@@ -416,17 +416,18 @@ pub const StreamSession = struct {
         const cross_kv = &self.cross_kv.?;
         // Overlap is encoder context only. Cross attention begins exactly
         // at the first uncommitted 20 ms frame.
-        const skip = self.context_samples / 320;
+        const skip = context / 320;
         const active = engine.EncodeResult{ .hidden = enc.hidden[skip * enc.d_model ..], .d_model = enc.d_model, .enc_len = enc.enc_len - skip };
         engine.precomputeCrossKVWithScratch(self.model, &active, cross_kv, self.enc_ws.q8_scratch, self.opts.decode.n_threads);
 
         var dec_opts = self.opts.decode;
         dec_opts.prompt_tokens = try self.prompt();
         dec_opts.on_page = nextPage;
+        dec_opts.window_offset = offset;
 
-        const dur_ms: u32 = @intCast((self.pcm_buf.items.len - self.context_samples) / 16);
+        const dur_ms: u32 = @intCast((pcm.len - context) / 16);
         var res = try decoder.decodeWithScratch(self.allocator, self.model, cross_kv, dur_ms, dec_opts, &self.dec_scratch);
-        defer res.deinit(self.allocator);
+        errdefer res.deinit(self.allocator);
         if ((res.incomplete() or res.text.len == 0) and self.prompt_tokens.items.len != 0) {
             self.prompt_tokens.clearRetainingCapacity();
             dec_opts.prompt_tokens = try self.prompt();
@@ -434,12 +435,55 @@ pub const StreamSession = struct {
             res.deinit(self.allocator);
             res = fresh;
         }
+        return res;
+    }
+
+    fn retrySplit(self: *StreamSession, pcm: []const f32, offset: u64, loop: bool, joined: *std.ArrayList(u8)) anyerror!void {
+        if (pcm.len < 8000) return if (loop) error.RepetitionLoop else error.TokenBudgetExceeded;
+        // Prefer a quiet 20 ms boundary in the middle third. Both halves
+        // shrink even if no pause is present.
+        var cut = pcm.len / 2;
+        var energy = bufferRms(pcm[cut - 160 .. cut + 160]);
+        var at = pcm.len / 3;
+        while (at < pcm.len * 2 / 3) : (at += 320) {
+            const score = bufferRms(pcm[at - 160 .. at + 160]);
+            if (score < energy) {
+                energy = score;
+                cut = at;
+            }
+        }
+        for ([_]usize{ 0, cut }, [_]usize{ cut, pcm.len }) |start, end| {
+            const part = pcm[start..end];
+            if (std.mem.allEqual(f32, part, 0)) continue;
+            const result = try self.decodeSpan(part, 0, offset + start, null);
+            defer result.deinit(self.allocator);
+            if (result.incomplete()) try self.retrySplit(part, offset + start, result.stopped_on_loop, joined) else try appendText(self.allocator, joined, result.text);
+        }
+    }
+
+    fn decodeCurrentBuffer(self: *StreamSession, slide: bool, forced: bool, committed: *std.ArrayList(u8)) !void {
+        const pcm = self.pcm_buf.items;
+        const active = pcm[self.context_samples..];
+        const offset = self.total_samples_seen - active.len;
+        const res = try self.decodeSpan(pcm, self.context_samples, offset, &self.spectra);
+        defer res.deinit(self.allocator);
+        const dur_ms: u32 = @intCast(active.len / 16);
+        const dec_opts = self.opts.decode;
+        const cross_kv = &self.cross_kv.?;
         if (res.incomplete()) {
             if (slide and !forced) {
                 self.voiced_since_decode = true;
                 return error.NeedMoreAudio;
             }
-            return if (res.stopped_on_loop) error.RepetitionLoop else error.TokenBudgetExceeded;
+            // At EOF or a full window, retry shorter spans before advancing
+            // the cursor. Reconcile once so already confirmed words stay put.
+            var joined: std.ArrayList(u8) = .empty;
+            defer joined.deinit(self.allocator);
+            try self.retrySplit(active, offset, res.stopped_on_loop, &joined);
+            self.current_ids.clearRetainingCapacity();
+            self.prompt_tokens.clearRetainingCapacity();
+            try self.observe(try joined.toOwnedSlice(self.allocator), committed);
+            return;
         }
         try self.capture(res.tokens, res.discardHistory(), self.model.tokenizer.special.eot);
         const trimmed = std.mem.trim(u8, res.text, " \t\r\n");
@@ -456,7 +500,7 @@ pub const StreamSession = struct {
                 for (words) |w| w.deinit(self.allocator);
                 self.allocator.free(words);
             }
-            if (try self.slideStable(trimmed, res.text.len - std.mem.trimStart(u8, res.text, " \t\r\n").len, words, dur_ms)) |suffix| {
+            if (try self.slideAt(trimmed, res.text.len - std.mem.trimStart(u8, res.text, " \t\r\n").len, words, dur_ms, if (forced) committed else null)) |suffix| {
                 self.allocator.free(suffix);
                 self.last_aligned = 0;
             }
@@ -465,7 +509,7 @@ pub const StreamSession = struct {
 
     // Slide only where the confirmed text, token boundary, and DTW word end
     // all agree. Keep one second on both sides for acoustic context.
-    fn slideStable(self: *StreamSession, text: []const u8, leading: usize, words: []const @import("align.zig").WordTiming, duration: u32) !?[]u8 {
+    fn slideAt(self: *StreamSession, text: []const u8, leading: usize, words: []const @import("align.zig").WordTiming, duration: u32, forced: ?*std.ArrayList(u8)) !?[]u8 {
         var offset: usize = 0;
         var ids: usize = 0;
         var bytes: usize = 0;
@@ -474,10 +518,11 @@ pub const StreamSession = struct {
         var end: usize = 0;
         for (words) |word| {
             if (word.end_ms > duration - @min(1000, duration / 4)) break;
+            if (word.approximate) break;
             while (offset < text.len and text[offset] == ' ') offset += 1;
             if (!std.mem.startsWith(u8, text[offset..], word.text)) break;
             offset += word.text.len;
-            if (offset > self.confirmed_prefix_len) break;
+            if (offset > self.confirmed_prefix_len and (forced == null or cut != 0)) break;
             while (ids < self.current_ids.items.len and bytes < offset + leading) : (ids += 1) bytes += self.model.tokenizer.tokenBytes(self.current_ids.items[ids]).len;
             if (bytes != offset + leading or word.end_ms < @min(2000, @max(20, duration / 5))) continue;
             cut = offset;
@@ -486,6 +531,10 @@ pub const StreamSession = struct {
         }
         if (cut == 0) return null;
         const a = self.allocator;
+        if (cut > self.confirmed_prefix_len) {
+            try appendText(a, forced.?, text[self.confirmed_prefix_len..cut]);
+            self.confirmed_prefix_len = cut;
+        }
         const suffix = try a.dupe(u8, std.mem.trimStart(u8, text[cut..], " "));
         errdefer a.free(suffix);
         const old_tail = std.mem.trimStart(u8, self.prev_hypothesis[cut..], " ");
@@ -757,7 +806,15 @@ test "stream advances aligned committed audio and retains encoder-only context" 
     session.prev_hypothesis = try a.dupe(u8, "hello again");
     session.confirmed_prefix_len = 5;
     try session.capture(&.{ 0, 1 }, false, 2);
-    const tail = (try session.slideStable("hello again", 1, &.{.{ .text = tokens[0][1..], .start_ms = 0, .end_ms = 4000, .probability = 1 }}, 6000)).?;
+    // Even at a hard cut a later alignment cannot supersede a confirmed
+    // boundary. The undecided word must still be visible on the next pass.
+    var forced: std.ArrayList(u8) = .empty;
+    defer forced.deinit(a);
+    const tail = (try session.slideAt("hello again", 1, &.{
+        .{ .text = tokens[0][1..], .start_ms = 0, .end_ms = 4000, .probability = 1 },
+        .{ .text = tokens[1][1..], .start_ms = 4000, .end_ms = 4800, .probability = 1 },
+    }, 6000, &forced)).?;
+    try std.testing.expectEqual(0, forced.items.len);
     defer a.free(tail);
     try std.testing.expectEqualStrings("again", tail);
     try std.testing.expectEqualSlices(u32, &.{0}, try session.prompt());
@@ -785,4 +842,19 @@ test "quiet bursts survive flush gating and the live clock crosses 32-bit millis
     try std.testing.expectError(error.StreamNeedsReset, session.flush());
     session.reset();
     try std.testing.expect(!session.failed);
+}
+
+test "forced retry decodes both sides of a quiet cut and bounds recursive failure" {
+    const a = std.testing.allocator;
+    var model = try wm_mod.initSyntheticTerminating(a, .{ .n_vocab = 64, .n_audio_ctx = 64, .n_audio_state = 16, .n_audio_head = 2, .n_audio_layer = 1, .n_text_ctx = 32, .n_text_state = 16, .n_text_head = 2, .n_text_layer = 1, .n_mels = 80 });
+    defer model.deinit(a);
+    var session = StreamSession.init(a, &model, .{ .decode = .{ .n_threads = 1, .without_timestamps = true, .temperature_fallback = false } });
+    defer session.deinit();
+    var joined: std.ArrayList(u8) = .empty;
+    defer joined.deinit(a);
+    var pcm: [16000]f32 = undefined;
+    for (&pcm, 0..) |*v, i| v.* = 0.2 * @sin(@as(f32, @floatFromInt(i)) * 0.12);
+    try session.retrySplit(&pcm, 0, false, &joined);
+    try std.testing.expect(joined.items.len >= 2);
+    try std.testing.expectError(error.RepetitionLoop, session.retrySplit(pcm[0..4000], 0, true, &joined));
 }
