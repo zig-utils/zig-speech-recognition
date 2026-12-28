@@ -322,7 +322,7 @@ pub const Session = struct {
             const raw = pcm_16k[span.start_sample - base .. span.end_sample - base];
             const chunk_pcm = raw[0..speechEnd(raw, span.start_sample > base and segments.items.len != 0)];
             span.end_sample = span.start_sample + chunk_pcm.len;
-            if (chunk_pcm.len < 400 or std.mem.allEqual(f32, chunk_pcm, 0)) continue;
+            if (chunk_pcm.len < 400) continue;
             const chunk_dur_ms: u32 = @intCast((chunk_pcm.len * 1000) / 16_000);
 
             // Dynamic audio_ctx trims trailing silence padding cleanly (keeping >= 1500 when chunk >= 26s)
@@ -1089,7 +1089,7 @@ test "a zero token budget fails before touching the model or input" {
 
 // Look for AC energy to avoid conditioning the decoder on room tone,
 // residual DC, or the decaying end of an already timestamped syllable.
-fn speechEnd(pcm: []const f32, after_boundary: bool) usize {
+pub fn speechEnd(pcm: []const f32, after_boundary: bool) usize {
     var end = pcm.len;
     var last: usize = 0;
     var previous: f32 = 0;
@@ -1110,6 +1110,9 @@ fn speechEnd(pcm: []const f32, after_boundary: bool) usize {
         }
         previous = swing;
     }
+    // If the activity threshold was never crossed, preserve low-level
+    // recordings in full. Only exact digital silence is unambiguous.
+    if (last == 0 and std.mem.allEqual(f32, pcm, 0)) return 0;
     if (after_boundary and last <= 1600 and !onset) return 0;
     if (last != 0) end = @min(end, last + 3840);
     return end;
@@ -1117,6 +1120,9 @@ fn speechEnd(pcm: []const f32, after_boundary: bool) usize {
 
 test "timestamp tail gate keeps renewed quiet speech and rejects decay" {
     var pcm: [16000]f32 = @splat(0);
+    try std.testing.expectEqual(0, speechEnd(&pcm, false));
+    pcm[10] = 0.00001;
+    try std.testing.expectEqual(pcm.len, speechEnd(&pcm, false));
     pcm[10] = 0.08;
     pcm[200] = 0.03;
     try std.testing.expectEqual(0, speechEnd(&pcm, true));

@@ -503,6 +503,7 @@ pub const MoonshineModel = struct {
 
     pub fn transcribeSource(self: *const MoonshineModel, a: std.mem.Allocator, source: ingest.Source, pre: ingest.PreprocessOptions, bos: u32, eos: u32, budget: usize, threads: usize, output: transcriber.SegmentOutput) !Recording {
         if (output.callback_only and output.callback == null) return error.InvalidArgument;
+        if (budget == 0 or bos >= self.cfg.vocab_size or eos >= self.cfg.vocab_size) return error.InvalidArgument;
         var stream = WindowDecoder{ .output = output, .a = a, .model = self, .bos = bos, .eos = eos, .budget = budget, .threads = threads };
         defer stream.pending.deinit(a);
         defer stream.scratch.deinit(a);
@@ -565,6 +566,13 @@ pub const MoonshineModel = struct {
             }
         }
 
+        fn consume(self: *WindowDecoder, size: usize, end: usize) void {
+            self.cursor = end;
+            const tail = self.pending.items[size..];
+            std.mem.copyForwards(f32, self.pending.items[0..tail.len], tail);
+            self.pending.items.len = tail.len;
+        }
+
         fn advance(self: *WindowDecoder) !void {
             if (self.output.cancelled) |flag| if (flag.load(.acquire)) return error.Cancelled;
             var limit: usize = max_samples;
@@ -572,7 +580,12 @@ pub const MoonshineModel = struct {
                 const size = boundary(self.pending.items, limit);
                 const end = try std.math.add(usize, self.cursor, size);
                 if (end / 16 > std.math.maxInt(u32)) return error.StreamTooLong;
-                const result = try self.model.decodeInto(self.a, self.pending.items[0..size], self.bos, self.eos, self.budget, self.threads, &self.scratch, self.output.cancelled);
+                // The acoustic window may be shorter than the input span.
+                // Consume its silence on the recording clock without asking
+                // the language model to invent a transcript for padding.
+                const active = transcriber.speechEnd(self.pending.items[0..size], false);
+                if (active == 0) return self.consume(size, end);
+                const result = try self.model.decodeInto(self.a, self.pending.items[0..active], self.bos, self.eos, self.budget, self.threads, &self.scratch, self.output.cancelled);
                 if (result.stop != .eos) {
                     self.a.free(result.text);
                     if (size < 2 * min_samples) return if (result.stop == .limit) error.TokenLimitReached else error.RepetitionLoop;
@@ -582,16 +595,12 @@ pub const MoonshineModel = struct {
                 if (result.text.len > 0) {
                     {
                         errdefer self.a.free(result.text);
-                        try self.segments.append(self.a, .{ .id = self.next_id, .start_ms = @intCast(self.cursor / 16), .end_ms = @intCast(end / 16), .text = result.text });
+                        try self.segments.append(self.a, .{ .id = self.next_id, .start_ms = @intCast(self.cursor / 16), .end_ms = @intCast((self.cursor + active) / 16), .text = result.text });
                     }
                     self.next_id += 1;
                     self.published = try transcriber.publishSegments(self.a, &self.segments, self.published, false, self.output);
                 } else self.a.free(result.text);
-                self.cursor = end;
-                const tail = self.pending.items[size..];
-                std.mem.copyForwards(f32, self.pending.items[0..tail.len], tail);
-                self.pending.items.len = tail.len;
-                return;
+                return self.consume(size, end);
             }
         }
     };
@@ -1021,6 +1030,18 @@ test "MoonshineModel synthetic end-to-end encodeAudio + decodeStep + transcribeG
     try std.testing.expectEqual(.limit, result.stop);
     const txt = try m.transcribeGreedy(a, &pcm, 1, 0, 4, 1);
     defer a.free(txt);
+
+    // This model would exhaust its budget on every attempted window.
+    // Silent full windows and the short EOF tail should never reach it.
+    const silence = try a.alloc(f32, 160000 + 1600);
+    defer a.free(silence);
+    @memset(silence, 0);
+    const source = ingest.Source{ .mono = silence };
+    const silent = try m.transcribeSource(a, source, .{}, 1, 2, 1, 1, .{});
+    defer a.free(silent.segments);
+    try std.testing.expectEqual(10100, silent.duration_ms);
+    try std.testing.expectEqual(0, silent.segments.len);
+    try std.testing.expectError(error.InvalidArgument, m.transcribeSource(a, source, .{}, 1, 2, 0, 1, .{}));
 }
 
 test "Moonshine workspace growth is transactional on allocation failure" {
