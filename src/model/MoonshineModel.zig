@@ -127,6 +127,10 @@ pub const MoonshineModel = struct {
     }
 
     /// Reusable scratch workspace for zero-allocation Moonshine waveform encoding.
+    const Cancel = ?*const std.atomic.Value(bool);
+    fn check(flag: Cancel) !void {
+        if (flag) |f| if (f.load(.acquire)) return error.Cancelled;
+    }
     pub const EncodeWorkspace = struct {
         c1: []f32 = &.{},
         c2: []f32 = &.{},
@@ -215,6 +219,11 @@ pub const MoonshineModel = struct {
         pcm_16k: []const f32,
         n_threads: usize,
     ) !struct { data: []f32, t_enc: usize } {
+        return self.encodeInto(allocator, ws, pcm_16k, n_threads, null, null);
+    }
+
+    fn encodeInto(self: *const MoonshineModel, allocator: std.mem.Allocator, ws: *EncodeWorkspace, pcm_16k: []const f32, n_threads: usize, storage: ?*std.ArrayList(f32), cancel: Cancel) !struct { data: []f32, t_enc: usize } {
+        try check(cancel);
         const d = self.cfg.d_model;
         const h_dim = d / self.cfg.n_heads;
         const c2_ch = self.conv2_w.rows;
@@ -271,12 +280,16 @@ pub const MoonshineModel = struct {
         ops.geluInplaceMT(c2, n_threads);
 
         // Stage 3: Seq-to-Seq Conv1d(c2_ch -> d, k=3, s=2) + multi-threaded GELU (zero transpose!)
-        const x = try allocator.alloc(f32, t_enc * d);
-        errdefer allocator.free(x);
+        const x = if (storage) |buf| blk: {
+            try buf.resize(allocator, t_enc * d);
+            break :blk buf.items;
+        } else try allocator.alloc(f32, t_enc * d);
+        errdefer if (storage == null) allocator.free(x);
         try ops.conv1dSeqToSeqScratch(allocator, c2, c2_ch, t2, &self.conv3_w, self.conv3_b, 3, 2, 0, x, ws.im2col, ws.q8_scratch, n_threads);
         ops.geluInplaceMT(x, n_threads);
 
         for (self.enc_blocks) |*blk| {
+            try check(cancel);
             ops.layerNormMT(x, blk.norm1_w, &.{}, norm, t_enc, d, 1e-5, n_threads);
             const qkv = [_]gemm.LinearTarget{
                 .{ .w = &blk.q_w, .bias = null, .y = q },
@@ -340,6 +353,7 @@ pub const MoonshineModel = struct {
 
     /// Reusable scratch workspace for zero-allocation autoregressive Moonshine decoding.
     pub const DecodeWorkspace = struct {
+        cancelled: Cancel = null,
         x: []f32 = &.{},
         norm: []f32 = &.{},
         q: []f32 = &.{},
@@ -414,6 +428,7 @@ pub const MoonshineModel = struct {
 
         const new_len = pos + 1;
         for (self.dec_blocks, 0..) |*blk, li| {
+            try check(ws.cancelled);
             // 1. Causal Self-Attention with fused QKV writing directly into self_kv + RoPE
             ops.layerNorm(ws.x, blk.norm1_w, &.{}, ws.norm, 1, d, 1e-5);
             const k_slot = self_kv.slotK(li, pos);
@@ -490,6 +505,7 @@ pub const MoonshineModel = struct {
         if (output.callback_only and output.callback == null) return error.InvalidArgument;
         var stream = WindowDecoder{ .output = output, .a = a, .model = self, .bos = bos, .eos = eos, .budget = budget, .threads = threads };
         defer stream.pending.deinit(a);
+        defer stream.scratch.deinit(a);
         errdefer {
             for (stream.segments.items) |seg| seg.deinit(a);
             stream.segments.deinit(a);
@@ -500,7 +516,28 @@ pub const MoonshineModel = struct {
         return .{ .duration_ms = @intCast(stream.cursor / 16), .segments = try stream.segments.toOwnedSlice(a) };
     }
 
+    const WindowScratch = struct {
+        encoder: EncodeWorkspace = .{},
+        hidden: std.ArrayList(f32) = .empty,
+        decoder: ?DecodeWorkspace = null,
+        cross: ?kv.CrossKVCache = null,
+        causal: ?kv.SelfKVCache = null,
+        logits: std.ArrayList(f32) = .empty,
+        generated: std.ArrayList(u32) = .empty,
+
+        fn deinit(self: *WindowScratch, a: std.mem.Allocator) void {
+            self.encoder.deinit(a);
+            self.hidden.deinit(a);
+            if (self.decoder) |*d| d.deinit(a);
+            if (self.cross) |*c| c.deinit(a);
+            if (self.causal) |*c| c.deinit(a);
+            self.logits.deinit(a);
+            self.generated.deinit(a);
+        }
+    };
+
     const WindowDecoder = struct {
+        scratch: WindowScratch = .{},
         output: transcriber.SegmentOutput,
         published: usize = 0,
         next_id: u32 = 0,
@@ -535,7 +572,7 @@ pub const MoonshineModel = struct {
                 const size = boundary(self.pending.items, limit);
                 const end = try std.math.add(usize, self.cursor, size);
                 if (end / 16 > std.math.maxInt(u32)) return error.StreamTooLong;
-                const result = try self.model.decodeWindow(self.a, self.pending.items[0..size], self.bos, self.eos, self.budget, self.threads);
+                const result = try self.model.decodeInto(self.a, self.pending.items[0..size], self.bos, self.eos, self.budget, self.threads, &self.scratch, self.output.cancelled);
                 if (result.stop != .eos) {
                     self.a.free(result.text);
                     if (size < 2 * min_samples) return if (result.stop == .limit) error.TokenLimitReached else error.RepetitionLoop;
@@ -598,35 +635,47 @@ pub const MoonshineModel = struct {
         max_tokens: usize,
         n_threads: usize,
     ) !Window {
+        var scratch: WindowScratch = .{};
+        defer scratch.deinit(allocator);
+        return self.decodeInto(allocator, pcm_16k, bos_token, eos_token, max_tokens, n_threads, &scratch, null);
+    }
+
+    fn decodeInto(
+        self: *const MoonshineModel,
+        allocator: std.mem.Allocator,
+        pcm_16k: []const f32,
+        bos_token: u32,
+        eos_token: u32,
+        max_tokens: usize,
+        n_threads: usize,
+        scratch: *WindowScratch,
+        cancel: Cancel,
+    ) !Window {
         if (pcm_16k.len > max_samples or max_tokens == 0 or bos_token >= self.cfg.vocab_size or eos_token >= self.cfg.vocab_size) return error.InvalidArgument;
         const budget = @min(self.cfg.max_positions, max_tokens);
         var stop: @FieldType(Window, "stop") = .limit;
-        var enc_ws: EncodeWorkspace = .{};
-        defer enc_ws.deinit(allocator);
-        const enc = try self.encodeAudioWithWorkspace(allocator, &enc_ws, pcm_16k, n_threads);
-        defer allocator.free(enc.data);
-
-        var cross_kv = try kv.CrossKVCache.init(allocator, self.dec_blocks.len, enc.t_enc, self.cfg.d_model);
-        defer cross_kv.deinit(allocator);
-        self.precomputeCrossKVWithScratch(enc.data, enc.t_enc, &cross_kv, enc_ws.q8_scratch, n_threads);
-
+        const enc = try self.encodeInto(allocator, &scratch.encoder, pcm_16k, n_threads, &scratch.hidden, cancel);
+        try check(cancel);
+        if (scratch.cross == null or scratch.cross.?.max_enc_len < enc.t_enc) {
+            const next = try kv.CrossKVCache.init(allocator, self.dec_blocks.len, enc.t_enc, self.cfg.d_model);
+            if (scratch.cross) |*old| old.deinit(allocator);
+            scratch.cross = next;
+        }
+        self.precomputeCrossKVWithScratch(enc.data, enc.t_enc, &scratch.cross.?, scratch.encoder.q8_scratch, n_threads);
         const cap_steps = @max(@as(usize, 8), budget + 2);
-        var self_kv = try kv.SelfKVCache.init(allocator, self.dec_blocks.len, cap_steps, self.cfg.d_model);
-        defer self_kv.deinit(allocator);
-
-        const logits = try allocator.alloc(f32, self.cfg.vocab_size);
-        defer allocator.free(logits);
-
-        var generated: std.ArrayList(u32) = .empty;
-        defer generated.deinit(allocator);
-
-        var ws = try DecodeWorkspace.init(allocator, self.cfg.d_model, self.cfg.ff_dim);
-        defer ws.deinit(allocator);
-
+        if (scratch.causal == null) scratch.causal = try kv.SelfKVCache.init(allocator, self.dec_blocks.len, cap_steps, self.cfg.d_model);
+        scratch.causal.?.reset();
+        try scratch.logits.resize(allocator, self.cfg.vocab_size);
+        const logits = scratch.logits.items;
+        const generated = &scratch.generated;
+        generated.clearRetainingCapacity();
+        if (scratch.decoder == null) scratch.decoder = try DecodeWorkspace.init(allocator, self.cfg.d_model, self.cfg.ff_dim);
+        scratch.decoder.?.cancelled = cancel;
         const decoder_mod = @import("../decode/decoder.zig");
         var cur_tok = bos_token;
         for (0..budget) |_| {
-            try self.decodeStepWithWorkspace(&ws, cur_tok, &cross_kv, &self_kv, logits, n_threads);
+            try check(cancel);
+            try self.decodeStepWithWorkspace(&scratch.decoder.?, cur_tok, &scratch.cross.?, &scratch.causal.?, logits, n_threads);
             // SIMD max + exact argmax over 32k Moonshine vocabulary
             var mv: @Vector(4, f32) = @splat(-std.math.inf(f32));
             var li: usize = 0;
@@ -655,6 +704,7 @@ pub const MoonshineModel = struct {
             }
             cur_tok = best_id;
         }
+        try check(cancel);
         return .{ .text = try self.tokenizer.decode(allocator, generated.items), .stop = stop };
     }
 };
