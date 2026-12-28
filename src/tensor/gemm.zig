@@ -623,6 +623,15 @@ pub fn linearForwardMultiEx(
 
     // Check if every target can share the quantized CPU fused path (no Metal / AMX override)
     const k = targets[0].w.cols;
+    if (comptime metal.enabled) {
+        var group: [64]metal.Projection = undefined;
+        if (targets.len <= group.len) {
+            for (targets, 0..) |t, i| {
+                if (t.w.cols != k) break;
+                group[i] = .{ .storage = t.w.gpu, .n = t.w.rows, .qtype = t.w.qtype, .weights = t.w.bytes, .bias = t.bias, .y = t.y };
+            } else if (metal.project(m, k, x, group[0..targets.len])) return;
+        }
+    }
     var all_quant_same = true;
     var use_q8_act = (k % 32 == 0) and (k <= 8192);
     for (targets) |t| {
@@ -991,6 +1000,18 @@ test "Apple backend parity against scalar matrix products" {
         @memset(&out, 0);
         try std.testing.expect(metal.matmul(.f32, m, n, k, &a, std.mem.sliceAsBytes(&b), null, &out));
         for (out, ref) |got, want| try std.testing.expectApproxEqAbs(want, got, 1e-5);
+        var second: [m * n]f32 = undefined;
+        const bias: [n]f32 = @splat(0.25);
+        const projections = [_]metal.Projection{
+            .{ .qtype = .f32, .n = n, .weights = std.mem.sliceAsBytes(&b), .y = &out },
+            .{ .qtype = .f32, .n = n, .weights = std.mem.sliceAsBytes(&b), .bias = &bias, .y = &second },
+        };
+        @memset(&out, 0);
+        try std.testing.expect(metal.project(m, k, &a, &projections));
+        for (out, second, ref) |first, biased, want| {
+            try std.testing.expectApproxEqAbs(want, first, 1e-5);
+            try std.testing.expectApproxEqAbs(want + 0.25, biased, 1e-5);
+        }
         std.debug.print("Metal F32 parity passed\n", .{});
     }
 }
