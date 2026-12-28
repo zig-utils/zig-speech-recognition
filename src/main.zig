@@ -156,8 +156,10 @@ fn recognitionOptions(ctx: *cli.BaseCommand.ParseContext) !speech.TranscribeOpti
     };
 }
 
-fn preprocessOptions(ctx: *cli.BaseCommand.ParseContext) speech.audio.ingest.PreprocessOptions {
-    return .{ .remove_dc = true, .highpass_80hz = ctx.hasOption("highpass"), .normalize_rms = ctx.hasOption("normalize") };
+fn preprocessOptions(ctx: *cli.BaseCommand.ParseContext) !speech.audio.ingest.PreprocessOptions {
+    const track = if (ctx.getOption("track-id")) |v| try std.fmt.parseInt(u64, v, 10) else null;
+    if (track == 0) return error.InvalidArgument;
+    return .{ .track_id = track, .remove_dc = true, .highpass_80hz = ctx.hasOption("highpass"), .normalize_rms = ctx.hasOption("normalize") };
 }
 
 fn liveCallback(writer: *std.Io.Writer, enabled: bool) ?speech.decode.Transcriber.SegmentCallback {
@@ -289,7 +291,7 @@ fn runTranscribeOrTranslate(ctx: *cli.BaseCommand.ParseContext, task: speech.dec
     opts.segment_cb = seg_cb;
     opts.callback_only = live_out;
     const threads = opts.n_threads;
-    const pre_opts = preprocessOptions(ctx);
+    const pre_opts = try preprocessOptions(ctx);
 
     const render_opts = speech.formats.RenderOptions{
         .max_line_width = max_line_width,
@@ -494,7 +496,7 @@ fn maybeRunMoonshineTranscribe(
     const max_words_per_cue: usize = if (ctx.getOption("max-words-per-cue")) |mwc| std.fmt.parseInt(usize, mwc, 10) catch 0 else 0;
     const out_dir = ctx.getOption("output-dir");
     const live = ctx.hasOption("live") and ctx.getOption("output") == null and out_dir == null;
-    const pre_opts = preprocessOptions(ctx);
+    const pre_opts = try preprocessOptions(ctx);
     const render_opts = speech.formats.RenderOptions{
         .max_line_width = max_line_width,
         .max_words_per_cue = max_words_per_cue,
@@ -893,7 +895,7 @@ fn actionEval(ctx: *cli.BaseCommand.ParseContext) !void {
         const hotwords = try parseHotwordList(a, ctx.getOptionValues("hotword"));
         defer a.free(hotwords);
         options.hotwords = hotwords;
-        const pre = preprocessOptions(ctx);
+        const pre = try preprocessOptions(ctx);
         var report = if (ctx.getOption("report")) |path| try std.Io.Dir.cwd().createFileAtomic(app.io, path, .{ .replace = true }) else null;
         defer if (report) |*file| file.deinit(app.io);
         var buf: [16384]u8 = undefined;
@@ -1435,6 +1437,7 @@ fn addRecognitionOptions(cmd: *cli.BaseCommand) !void {
     _ = try cmd.addOption(cli.Option.init("hotword-boost", "hotword-boost", "Logit boost applied to --hotword continuations (default 2.5)", .float));
     _ = try cmd.addOption(cli.Option.init("vad-min-silence-ms", "vad-min-silence-ms", "VAD silence duration to split speech turns in ms (default 400)", .int));
     _ = try cmd.addOption(cli.Option.init("vad-speech-pad-ms", "vad-speech-pad-ms", "VAD padding added around speech spans in ms (default 200)", .int));
+    _ = try cmd.addOption(cli.Option.init("track-id", "track-id", "Select an MP4 or WebM audio track ID", .int));
     _ = try cmd.addOption(cli.Option.init("seed", "seed", "Reproducible sampling seed (default 0)", .int));
     _ = try cmd.addOption(cli.Option.init("beam-size", "beam-size", "Zero-temperature beam width (1 = greedy)", .int));
     _ = try cmd.addOption(cli.Option.init("best-of", "best-of", "Samples per positive-temperature pass including fallback (default 1)", .int));

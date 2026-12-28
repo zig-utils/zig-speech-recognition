@@ -14,6 +14,7 @@ pub const TARGET_SAMPLE_RATE: u32 = 16_000;
 /// and follows the left channel during sustained stereo phase cancellation.
 pub const Mix = union(enum) { mean, dialogue, channel: u8 };
 pub const PreprocessOptions = struct {
+    track_id: ?u64 = null,
     mix: Mix = .dialogue,
     remove_dc: bool = true,
     highpass_80hz: bool = false,
@@ -47,6 +48,7 @@ pub fn loadMono16kFromBytes(
 
 /// A synchronous consumer. The slice is valid until write returns.
 pub const MonoSink = struct {
+    track_id: ?u64 = null,
     mix: Mix = .dialogue,
     ctx: *anyopaque,
     cancelled: ?*const std.atomic.Value(bool) = null,
@@ -114,10 +116,10 @@ pub const Source = union(enum) {
 
     /// Filtering is continuous. Only level measurement needs a whole block.
     pub fn conditioned(self: Source, a: std.mem.Allocator, opts: PreprocessOptions, target: MonoSink) !void {
-        if (!opts.remove_dc and !opts.normalize_peak and !opts.normalize_rms and !opts.highpass_80hz) return self.stream(a, .{ .ctx = target.ctx, .write = target.write, .cancelled = target.cancelled, .mix = opts.mix });
+        if (!opts.remove_dc and !opts.normalize_peak and !opts.normalize_rms and !opts.highpass_80hz) return self.stream(a, .{ .ctx = target.ctx, .write = target.write, .cancelled = target.cancelled, .track_id = opts.track_id, .mix = opts.mix });
         var pre = Conditioner{ .a = a, .opts = opts, .target = target };
         defer pre.samples.deinit(a);
-        try self.stream(a, .{ .mix = opts.mix, .ctx = &pre, .write = Conditioner.push, .cancelled = target.cancelled });
+        try self.stream(a, .{ .track_id = opts.track_id, .mix = opts.mix, .ctx = &pre, .write = Conditioner.push, .cancelled = target.cancelled });
         try pre.flush();
     }
 
@@ -198,7 +200,7 @@ pub const ReaderSource = struct {
         if (kind != .wav) {
             var dst = Sink{ .allocator = a, .target = target, .mix = if (target) |t| t.mix else opts.mix };
             defer dst.deinit();
-            const sink = audio.PcmSink{ .context = &dst, .writeFn = Sink.writeCompressed };
+            const sink = audio.PcmSink{ .track_id = if (target) |t| t.track_id else opts.track_id, .context = &dst, .writeFn = Sink.writeCompressed };
             const result = switch (kind) {
                 .m4a, .alac => if (reader) |file|
                     audio.codecs.aac.decodeM4aFile(a, file, sink)
@@ -213,7 +215,7 @@ pub const ReaderSource = struct {
             _ = result catch |err| {
                 if (dst.consumer_error) |consumer| return consumer;
                 return switch (err) {
-                    error.TemporaryStorageLimit, error.SeekRequired, error.PacketTooLarge, error.IndexTooLarge, error.OutOfMemory, error.ReadFailed, error.Cancelled, error.Canceled, error.NoSpaceLeft, error.DiskQuota, error.InputOutput => err,
+                    error.TrackNotFound, error.StreamFormatChanged, error.UnsupportedTimeline, error.TemporaryStorageLimit, error.SeekRequired, error.PacketTooLarge, error.IndexTooLarge, error.OutOfMemory, error.ReadFailed, error.Cancelled, error.Canceled, error.NoSpaceLeft, error.DiskQuota, error.InputOutput => err,
                     error.TemporaryFileUnavailable, error.AccessDenied, error.PermissionDenied, error.ReadOnlyFileSystem, error.FileNotFound, error.NotDir, error.PathAlreadyExists, error.EnvironmentVariableMissing => error.TemporaryFileUnavailable,
                     else => error.InvalidAudio,
                 };
@@ -371,8 +373,8 @@ fn decodeContainer(allocator: std.mem.Allocator, bytes: []const u8, opts: Prepro
 
     var dst = Sink{ .allocator = allocator, .target = target, .mix = if (target) |t| t.mix else opts.mix };
     defer dst.deinit();
-    _ = audio.decodeCompressed(allocator, bytes, .{ .context = &dst, .writeFn = Sink.writeCompressed }) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
+    _ = audio.decodeCompressed(allocator, bytes, .{ .track_id = if (target) |t| t.track_id else opts.track_id, .context = &dst, .writeFn = Sink.writeCompressed }) catch |err| switch (err) {
+        error.OutOfMemory, error.TrackNotFound, error.StreamFormatChanged, error.UnsupportedTimeline => return err,
         else => return dst.consumer_error orelse error.InvalidAudio,
     };
     return dst.finish(opts);
