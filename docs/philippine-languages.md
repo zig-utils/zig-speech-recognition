@@ -122,6 +122,14 @@ punctuation. Code switching does not change this rule:
   could switch tokens mid-utterance and revise text you already saw.
 - Use `-l taglish` or `-l bislish` for the steadiest output. The steering
   prompt applies until the stream has its own confirmed history.
+- Confirmed words are never sent twice. When a later hypothesis respells
+  them (`matas` to `matakas`) or splits one (`nangahimbawa` to
+  `nangang himbawa`), the stream lines the new text up with what it already
+  confirmed and continues after it.
+- A short clip that Whisper reads back in a loop at the end of the stream
+  keeps its first reading, and a loop in a span under half a second keeps
+  its first copy, so the stream finishes instead of failing with
+  `RepetitionLoop`.
 
 ## Benchmarking on Apple Silicon
 

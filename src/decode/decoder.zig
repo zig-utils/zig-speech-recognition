@@ -220,6 +220,26 @@ pub fn hasRepetitionLoop(tokens: []const u32) bool {
     return false;
 }
 
+/// Length to keep from a looping decode: everything before the trailing
+/// repetition that `hasRepetitionLoop` detects, plus its first copy. Null
+/// when the tokens do not end in such a loop.
+pub fn loopCut(tokens: []const u32) ?usize {
+    var n: usize = 1;
+    while (n <= 12) : (n += 1) {
+        const copies: usize = switch (n) {
+            1 => 6,
+            2 => 4,
+            else => 3,
+        };
+        if (tokens.len < n * copies) continue;
+        const unit = tokens[tokens.len - n ..];
+        var start = tokens.len - n;
+        while (start >= n and std.mem.eql(u32, tokens[start - n .. start], unit)) start -= n;
+        if ((tokens.len - start) / n >= copies) return start + n;
+    }
+    return null;
+}
+
 /// Exact non-suppressed `[start, end)` output-vocabulary slice for the next decoder step:
 /// - `without_timestamps` or double-timestamp -> skip 1,501 timestamp rows
 /// - closing timestamp after text -> skip ALL 50,256 text rows (32x faster segment boundary!)
@@ -1547,6 +1567,19 @@ test "compressionRatio detects repetitive hallucinations and hasRepetitionLoop c
     try std.testing.expect(hasRepetitionLoop(&stutter_2));
     const clean_toks = [_]u32{ 10, 20, 30, 40, 50, 60, 70, 80, 90 };
     try std.testing.expect(!hasRepetitionLoop(&clean_toks));
+
+    // A loop keeps whatever came before it and exactly one copy.
+    try std.testing.expectEqual(@as(?usize, 3), loopCut(&loop_toks));
+    try std.testing.expectEqual(@as(?usize, 1), loopCut(&stutter_1));
+    try std.testing.expectEqual(@as(?usize, 2), loopCut(&stutter_2));
+    try std.testing.expectEqual(@as(?usize, null), loopCut(&clean_toks));
+    const sentence = [_]u32{ 1, 2, 9, 9, 9, 3, 4, 5, 6, 3, 4, 5, 6, 3, 4, 5, 6, 3, 4, 5, 6 };
+    try std.testing.expectEqual(@as(?usize, 9), loopCut(&sentence));
+    const phase = [_]u32{ 1, 2, 3, 4, 2, 3, 4, 2, 3, 4 };
+    try std.testing.expectEqual(@as(?usize, 4), loopCut(&phase));
+    for ([_][]const u32{ &loop_toks, &stutter_1, &stutter_2, &sentence, &phase, &clean_toks }) |toks| {
+        try std.testing.expectEqual(hasRepetitionLoop(toks), loopCut(toks) != null);
+    }
 
     // Verify pruned-exp topKLogProbs matches full logSoftmaxInplace + topK to 1e-5!
     var raw = [_]f32{ -100.0, 2.5, 4.1, -0.3, 4.0, -50.0, 1.2, 3.8 };

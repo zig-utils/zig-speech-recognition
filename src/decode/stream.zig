@@ -444,8 +444,8 @@ pub const StreamSession = struct {
         return res;
     }
 
-    fn retrySplit(self: *StreamSession, pcm: []const f32, offset: u64, loop: bool, joined: *std.ArrayList(u8)) anyerror!void {
-        if (pcm.len < 8000) return if (loop) error.RepetitionLoop else error.TokenBudgetExceeded;
+    fn retrySplit(self: *StreamSession, pcm: []const f32, offset: u64, failed: *const decoder.DecodedChunk, joined: *std.ArrayList(u8)) anyerror!void {
+        if (pcm.len < 8000) return self.keepFirstCopy(failed, joined);
         // Prefer a quiet 20 ms boundary in the middle third. Both halves
         // shrink even if no pause is present.
         var cut = pcm.len / 2;
@@ -463,8 +463,20 @@ pub const StreamSession = struct {
             if (std.mem.allEqual(f32, part, 0)) continue;
             const result = try self.decodeSpan(part, 0, offset + start, null);
             defer result.deinit(self.allocator);
-            if (result.incomplete()) try self.retrySplit(part, offset + start, result.stopped_on_loop, joined) else try appendText(self.allocator, joined, result.text);
+            if (result.incomplete()) try self.retrySplit(part, offset + start, &result, joined) else try appendText(self.allocator, joined, result.text);
         }
+    }
+
+    // Under half a second there is nothing left to split. A loop there
+    // usually repeats a real word, so keep its first copy; a span that hit
+    // the token budget without looping has no trustworthy text. Either way
+    // the stream keeps going instead of failing on one short span.
+    fn keepFirstCopy(self: *StreamSession, failed: *const decoder.DecodedChunk, joined: *std.ArrayList(u8)) !void {
+        if (!failed.stopped_on_loop) return;
+        const cut = decoder.loopCut(failed.tokens) orelse return;
+        const text = try self.model.tokenizer.decode(self.allocator, failed.tokens[0..cut]);
+        defer self.allocator.free(text);
+        try appendText(self.allocator, joined, std.mem.trim(u8, text, " \t\r\n"));
     }
 
     fn decodeCurrentBuffer(self: *StreamSession, slide: bool, forced: bool, committed: *std.ArrayList(u8)) !void {
@@ -485,7 +497,9 @@ pub const StreamSession = struct {
             // the cursor. Reconcile once so already confirmed words stay put.
             var joined: std.ArrayList(u8) = .empty;
             defer joined.deinit(self.allocator);
-            try self.retrySplit(active, offset, res.stopped_on_loop, &joined);
+            if (res.stopped_on_loop and repeatedTranscript(res.tokens, dur_ms) != null) {
+                try self.keepFirstCopy(&res, &joined);
+            } else try self.retrySplit(active, offset, &res, &joined);
             self.current_ids.clearRetainingCapacity();
             self.prompt_tokens.clearRetainingCapacity();
             try self.observe(try joined.toOwnedSlice(self.allocator), committed);
@@ -632,7 +646,118 @@ fn alignedSuffix(prefix: []const u8, text: []const u8) []const u8 {
             best = rest;
         }
     }
+    if (length == 0) return fuzzySuffix(words[0..n], text, begin -| 32, count) orelse text;
     return best;
+}
+
+// A revision can respell the last confirmed word ("matas" to "matakas") or
+// split it ("nangahimbawa" to "nangang himbawa"), so no exact anchor exists
+// even though the new text still transcribes the confirmed audio. Align the
+// confirmed words to it, scoring near spellings and one word against two.
+// After a slide the new text may begin past the confirmed words instead, so
+// trust the alignment only when half of the confirmed words match exactly
+// and, when all of them are in view, it starts at the first new word.
+fn fuzzySuffix(words: []const []const u8, text: []const u8, first: usize, expected: usize) ?[]const u8 {
+    if (words.len == 0) return null;
+    var hyp: [96][]const u8 = undefined;
+    var ends: [96]usize = undefined;
+    var m: usize = 0;
+    var rest = afterUnits(text, first);
+    var pos = text.len - rest.len;
+    while (m < hyp.len and rest.len != 0) : (m += 1) {
+        const end = nextUnit(rest);
+        hyp[m] = std.mem.trim(u8, rest[0..end], " .,!?");
+        pos += end;
+        ends[m] = pos;
+        rest = rest[end..];
+    }
+    const Cell = struct {
+        cost: u32,
+        hits: u32,
+        fn better(x: @This(), y: @This()) @This() {
+            return if (y.cost < x.cost or (y.cost == x.cost and y.hits > x.hits)) y else x;
+        }
+        fn step(from: @This(), cost: u32, hits: u32) @This() {
+            return .{ .cost = from.cost + cost, .hits = from.hits + if (cost == 0) hits else 0 };
+        }
+    };
+    var before: [97]Cell = undefined;
+    var prev: [97]Cell = undefined;
+    for (&prev, 0..) |*cell, j| cell.* = .{ .cost = if (first == 0) @intCast(2 * j) else 0, .hits = 0 };
+    var cur: [97]Cell = undefined;
+    var joined: [96]u8 = undefined;
+    for (words, 1..) |word, i| {
+        cur[0] = .{ .cost = @intCast(2 * i), .hits = 0 };
+        for (hyp[0..m], 0..) |other, j| {
+            var cell = prev[j].step(closeness(word, other), 1);
+            cell = cell.better(prev[j + 1].step(2, 0));
+            cell = cell.better(cur[j].step(2, 0));
+            if (j > 0) if (join(&joined, hyp[j - 1], other)) |both| {
+                cell = cell.better(prev[j - 1].step(closeness(word, both), 1));
+            };
+            if (i > 1) if (join(&joined, words[i - 2], word)) |both| {
+                cell = cell.better(before[j].step(closeness(both, other), 2));
+            };
+            cur[j + 1] = cell;
+        }
+        before = prev;
+        prev = cur;
+    }
+    var best: ?usize = null;
+    for (1..m + 1) |j| {
+        if (prev[j].hits * 2 < words.len) continue;
+        if (best) |b| {
+            const d = @max(first + j, expected) - @min(first + j, expected);
+            const bd = @max(first + b, expected) - @min(first + b, expected);
+            if (prev[j].cost > prev[b].cost or (prev[j].cost == prev[b].cost and d >= bd)) continue;
+        }
+        best = j;
+    }
+    return if (best) |j| text[ends[j - 1]..] else null;
+}
+
+fn join(buf: []u8, a: []const u8, b: []const u8) ?[]const u8 {
+    if (a.len + b.len > buf.len) return null;
+    @memcpy(buf[0..a.len], a);
+    @memcpy(buf[a.len..][0..b.len], b);
+    return buf[0 .. a.len + b.len];
+}
+
+const mismatch: u32 = 4;
+
+// 0 for the same word ignoring case, 1 when at most a quarter of the longer
+// word's bytes differ, 2 for up to half, otherwise `mismatch`.
+fn closeness(a: []const u8, b: []const u8) u32 {
+    if (std.ascii.eqlIgnoreCase(a, b)) return 0;
+    if (a.len == 0 or b.len == 0 or a.len > 64 or b.len > 64) return mismatch;
+    var row: [65]usize = undefined;
+    for (row[0 .. b.len + 1], 0..) |*cell, j| cell.* = j;
+    for (a, 1..) |ca, i| {
+        var diag = row[0];
+        row[0] = i;
+        for (b, 0..) |cb, j| {
+            const up = row[j + 1];
+            row[j + 1] = @min(@min(up, row[j]) + 1, diag + @intFromBool(std.ascii.toLower(ca) != std.ascii.toLower(cb)));
+            diag = up;
+        }
+    }
+    const longest = @max(a.len, b.len);
+    return if (row[b.len] * 4 <= longest) 1 else if (row[b.len] * 2 <= longest) 2 else mismatch;
+}
+
+/// Tokens in one copy when a looping decode is nothing but the same
+/// transcript over and over, dense enough (3 tokens and 1.5 per second) to
+/// cover the span. Whisper does this after reading a short clip to the end;
+/// splitting would only cut words in half. A stutter, or a loop after other
+/// text, returns null so the span is split and decoded again.
+fn repeatedTranscript(tokens: []const u32, dur_ms: u32) ?usize {
+    const n = decoder.loopCut(tokens) orelse return null;
+    if (n < 3 or @as(u64, n) * 2000 < @as(u64, dur_ms) * 3 or tokens.len % n != 0) return null;
+    var at: usize = n;
+    while (at < tokens.len) : (at += n) {
+        if (!std.mem.eql(u32, tokens[at .. at + n], tokens[0..n])) return null;
+    }
+    return n;
 }
 
 fn isCandidateList(language: ?[]const u8) bool {
@@ -763,6 +888,45 @@ test "stream aligns insertions, deletions, and repeated words" {
     try std.testing.expectEqualStrings(" today", alignedSuffix("we agree", "agree today"));
     try std.testing.expectEqualStrings(" today", alignedSuffix("we agree", "we all agree today"));
     try std.testing.expectEqualStrings(" again", alignedSuffix("yes yes", "oh yes yes again"));
+    // A revision that respells confirmed words still lines up with them.
+    try std.testing.expectEqualStrings(" na bahagin", alignedSuffix("naganap ang pagbagbag sak sa matas", "Naganap ang pagbag sak, sa matakas na bahagin"));
+    // Text that starts past the confirmed words after a slide stays new,
+    // even when one short word or a loose spelling matches.
+    try std.testing.expectEqualStrings("bago ang digmaan sa gip ng silangan", alignedSuffix("ang mga hangganan", "bago ang digmaan sa gip ng silangan"));
+    try std.testing.expectEqualStrings("ang digmaan sa gip ng silangan.", alignedSuffix("ang mga hangganan", "ang digmaan sa gip ng silangan."));
+    try std.testing.expectEqualStrings("ng haayop na nakapagtatakan", alignedSuffix("pangkat ng lobo", "ng haayop na nakapagtatakan"));
+    try std.testing.expectEqualStrings(" ng liyon ay", alignedSuffix("I'm Ang mga pride", "Ang mga ride ng liyon ay"));
+    try std.testing.expectEqualStrings(" na", alignedSuffix("ting nangahimbawa", "ting nangang himbawa na"));
+    try std.testing.expectEqualStrings(" na", alignedSuffix("lupa in at", "lupain at na"));
+    try std.testing.expectEqual(@as(u32, 2), closeness("matas", "matakas"));
+    try std.testing.expectEqual(@as(u32, 2), closeness("Niño", "nino"));
+    try std.testing.expectEqual(@as(u32, 1), closeness("nangahimbawa", "nanganghimbawa"));
+    try std.testing.expectEqual(mismatch, closeness("we", "new"));
+    try std.testing.expectEqual(mismatch, closeness("agree", "words"));
+}
+
+test "respelled confirmed words are not confirmed twice" {
+    // Hypotheses tiny produced for one FLEURS Tagalog clip, one per step.
+    const a = std.testing.allocator;
+    const model: wm_mod.WhisperModel = undefined;
+    var session = StreamSession.init(a, &model, .{});
+    defer session.deinit();
+    var confirmed: std.ArrayList(u8) = .empty;
+    defer confirmed.deinit(a);
+    const hyps = [_][]const u8{
+        "nagan",
+        "naganap ang pagbugs",
+        "naganap ang pagbagbag sak sama taal",
+        "Naganap ang pagbagbag sak sa matas nabahagin",
+        "naganap ang pagbag sak sa matas na bahagin ng babundok na lupa in atinanin",
+        "Naganap ang pagbag sak, sa matakas na bahagin ng babundok na lupa in, at tinanin niwala ang...",
+        "Naganap ang pagbagbag sak sa matakas na bahagin ng babundok na lupa in atinanin niwala ang resulta ng masamang.",
+        "Naganap ang pagbagbag sak sa matakas na bahagin ng babundok na lupa in atinanin niwala ang resulta ng masamang sulog.",
+        "Naganap ang pagbagbag sak sa matakas na bahagin ng babundok na lupa in atinanin niwala ang resulta ng masamang sulog.",
+    };
+    for (hyps) |hyp| try session.observe(try a.dupe(u8, hyp), &confirmed);
+    try appendText(a, &confirmed, session.prev_hypothesis[session.confirmed_prefix_len..]);
+    try std.testing.expectEqualStrings("naganap ang pagbagbag sak sa matas na bahagin ng babundok na lupa in, atinanin niwala ang resulta ng masamang sulog.", confirmed.items);
 }
 test "stream combines original token IDs with the initial prompt and clears loops" {
     const a = std.testing.allocator;
@@ -865,9 +1029,40 @@ test "forced retry decodes both sides of a quiet cut and bounds recursive failur
     defer joined.deinit(a);
     var pcm: [16000]f32 = undefined;
     for (&pcm, 0..) |*v, i| v.* = 0.2 * @sin(@as(f32, @floatFromInt(i)) * 0.12);
-    try session.retrySplit(&pcm, 0, false, &joined);
+    const empty: decoder.DecodedChunk = .{ .tokens = &.{}, .token_probs = &.{}, .text = &.{}, .language = "en", .language_prob = 1, .avg_logprob = 0, .no_speech_prob = 0, .compression_ratio = 1, .temperature_used = 0, .fallback_triggered = false, .reached_limit = true };
+    try session.retrySplit(&pcm, 0, &empty, &joined);
     try std.testing.expect(joined.items.len >= 2);
-    try std.testing.expectError(error.RepetitionLoop, session.retrySplit(pcm[0..4000], 0, true, &joined));
+
+    // Under half a second a loop keeps its first copy and a capped span
+    // adds nothing. Neither fails the stream.
+    joined.clearRetainingCapacity();
+    try session.retrySplit(pcm[0..4000], 0, &empty, &joined);
+    try std.testing.expectEqual(@as(usize, 0), joined.items.len);
+    var looping_ids = [_]u32{ 33, 34, 35, 33, 34, 35, 33, 34, 35 };
+    var looping = empty;
+    looping.tokens = &looping_ids;
+    looping.reached_limit = false;
+    looping.stopped_on_loop = true;
+    try session.retrySplit(pcm[0..4000], 0, &looping, &joined);
+    const first = try model.tokenizer.decode(a, looping_ids[0..3]);
+    defer a.free(first);
+    try std.testing.expectEqualStrings(std.mem.trim(u8, first, " "), joined.items);
+    try std.testing.expect(joined.items.len != 0);
+}
+
+test "a short clip read back in a loop keeps one copy and other loops are split" {
+    // "Hello world, this is a test." three times, as tiny emits it at EOF.
+    const hello = [_]u32{ 2425, 1002, 11, 341, 307, 257, 1500, 13, 2425, 1002, 11, 341, 307, 257, 1500, 13, 2425, 1002, 11, 341, 307, 257, 1500, 13 };
+    try std.testing.expectEqual(@as(?usize, 8), repeatedTranscript(&hello, 1968));
+    // The same eight tokens cannot cover ten seconds of speech.
+    try std.testing.expectEqual(@as(?usize, null), repeatedTranscript(&hello, 10_000));
+    // A one-word stutter, or a loop after other text, is split instead.
+    const stutter = [_]u32{ 364, 364, 364, 364, 364, 364 };
+    try std.testing.expectEqual(@as(?usize, null), repeatedTranscript(&stutter, 500));
+    const tail = [_]u32{ 7, 8, 9, 2425, 1002, 13, 2425, 1002, 13, 2425, 1002, 13 };
+    try std.testing.expectEqual(@as(?usize, null), repeatedTranscript(&tail, 1000));
+    const clean = [_]u32{ 2425, 1002, 11, 341, 307, 257, 1500, 13 };
+    try std.testing.expectEqual(@as(?usize, null), repeatedTranscript(&clean, 1968));
 }
 
 test "code-switched Taglish and Bislish hypotheses confirm only agreed whole words" {
