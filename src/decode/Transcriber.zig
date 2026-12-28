@@ -404,7 +404,9 @@ pub const Session = struct {
             defer decoded.deinit(allocator);
             var advanced = false;
             var published = decoded.tokens.len;
-            if (decoded.lastBoundary(model.tokenizer.special, chunk_dur_ms)) |boundary| {
+            if (decoded.closedWindow(model.tokenizer.special)) {
+                // Nothing follows the last timestamp: consume the whole span.
+            } else if (decoded.lastBoundary(model.tokenizer.special, chunk_dur_ms)) |boundary| {
                 const consumed = @as(usize, boundary.ms) * 16;
                 if (consumed >= 400 and consumed + 400 <= chunk_pcm.len) {
                     span.end_sample = span.start_sample + consumed;
@@ -963,6 +965,34 @@ test "token limits resume only at a closed text boundary" {
     try std.testing.expectEqual(3, chunk.lastBoundary(sp, 30000).?.tokens);
     chunk.tokens = ids[0..2];
     try std.testing.expect(chunk.lastBoundary(sp, 30000) == null);
+}
+
+test "a window closed by one timestamp is consumed whole" {
+    const sp = @import("../model/tokenizer.zig").SpecialTokens.fromVocabSize(51865);
+    // The FLEURS fil_ph clip small decoded as text closed at 12.00 s of
+    // 13.86 s. Re-decoding the last 1.86 s repeated the sentence.
+    var closed = [_]u32{ sp.timestamp_begin, 18913, 12, 282, 13, sp.timestamp_begin + 600 };
+    var chunk: decoder.DecodedChunk = undefined;
+    chunk.tokens = &closed;
+    chunk.reached_limit = false;
+    chunk.stopped_on_loop = false;
+    try std.testing.expect(chunk.closedWindow(sp));
+    try std.testing.expectEqual(12000, chunk.lastBoundary(sp, 13860).?.ms);
+    // Two timestamps at the end open a segment the decode never finished,
+    // and a capped or looping decode proves nothing about the tail.
+    var open = [_]u32{ sp.timestamp_begin, 18913, sp.timestamp_begin + 300, sp.timestamp_begin + 300 };
+    chunk.tokens = &open;
+    try std.testing.expect(!chunk.closedWindow(sp));
+    chunk.tokens = &closed;
+    chunk.reached_limit = true;
+    try std.testing.expect(!chunk.closedWindow(sp));
+    chunk.reached_limit = false;
+    chunk.stopped_on_loop = true;
+    try std.testing.expect(!chunk.closedWindow(sp));
+    // Untimestamped text has no boundary to trust either way.
+    chunk.stopped_on_loop = false;
+    chunk.tokens = closed[1..5];
+    try std.testing.expect(!chunk.closedWindow(sp));
 }
 
 test "one untimestamped segment can contain three acoustic turns A B A" {

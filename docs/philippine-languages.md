@@ -178,20 +178,23 @@ state.
 `small` (f16) on the first 25 clips of each FLEURS test split, Apple M2 Pro
 with 16 GB, 8 threads, Accelerate and Metal, measured 2026-12-28 with
 `bun scripts/ph-bench.ts run --models small --limit 25` (add
-`--without-timestamps` for the second rows):
+`--without-timestamps` for the untimestamped rows):
 
 | Set | Flags | WER | CER | S/I/D | RTF | Peak RSS |
 | --- | --- | ---: | ---: | --- | ---: | ---: |
-| `fil_ph` | `-l fil` | 55.92% | 37.02% | 162/235/14 | 0.253 | 1169 MB |
+| `fil_ph` | `-l fil` | 28.57% | 9.87% | 160/35/15 | 0.188 | 1117 MB |
 | `fil_ph` | `-l fil --without-timestamps` | 28.16% | 9.84% | 162/32/13 | 0.202 | |
-| `ceb_ph` | `-l ceb` | 78.56% | 42.13% | 259/209/45 | 0.251 | 1355 MB |
+| `ceb_ph` | `-l ceb` | 50.38% | 14.96% | 254/25/50 | 0.288 | 1303 MB |
 | `ceb_ph` | `-l ceb --without-timestamps` | 50.08% | 14.90% | 254/23/50 | 0.150 | |
 | `ceb_ph` | `-l tl --without-timestamps` | 50.69% | 13.64% | 261/21/49 | 0.143 | |
 
-Most of the timestamped error is insertions. When a window's last timestamp
-lands before the end of the clip, the remaining second or two is decoded as
-its own window, and `small` fills it with a repeat of the sentence it just
-wrote. Score with `--without-timestamps` until that tail handling is fixed.
+Before window advancing was fixed, the timestamped rows read 55.92% for
+`fil_ph` and 78.56% for `ceb_ph`, almost all insertions: when a window
+closed its last segment before the end of the clip, the remaining second or
+two was decoded again and `small` repeated the sentence it had just written.
+A window that ends on a single closing timestamp is now consumed whole, as
+in OpenAI's reference decoder.
+
 On these clips the Cebuano steering prompt (`-l ceb`) and plain `-l tl` are
 within a point of each other; measure on your own data before relying on it.
 

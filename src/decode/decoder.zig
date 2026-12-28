@@ -161,6 +161,16 @@ pub const DecodedChunk = struct {
         return if (pending and !self.incomplete()) null else last;
     }
 
+    /// True when the decode closed its last segment with one timestamp and
+    /// then stopped, as OpenAI's `single_timestamp_ending`: nothing is said
+    /// after that timestamp in this window, so the whole window is done.
+    /// Decoding the leftover tail again only invites the model to repeat
+    /// the text it was just conditioned on.
+    pub fn closedWindow(self: *const DecodedChunk, sp: @import("../model/tokenizer.zig").SpecialTokens) bool {
+        const t = self.tokens;
+        return !self.incomplete() and t.len >= 2 and sp.isTimestamp(t[t.len - 1]) and !sp.isTimestamp(t[t.len - 2]);
+    }
+
     pub fn deinit(self: *const DecodedChunk, allocator: std.mem.Allocator) void {
         allocator.free(self.tokens);
         allocator.free(self.token_probs);
