@@ -83,3 +83,42 @@ forms but are English (`to`, `no`) only expand with the apostrophe (`'to`,
 `'no`). Cebuano `daan` (old) and Tagalog `tulo` (drip) are left alone in the
 other language. Pass `--accents preserve` to score `ñ` and accents as
 distinct letters.
+
+## Hotwords for names and places
+
+`--hotword` (HTTP `hotwords`, C `hotwords`, Bun `hotwords`) boosts the BPE
+continuation of each phrase as the decoder spells it. Philippine names are
+usually several tokens, and `ñ` or accented vowels can split across byte
+tokens. The trie only holds whole phrases, so the boost after a lead byte
+goes to the byte that completes the letter, and every boosted path ends on a
+complete UTF-8 word.
+
+Each phrase is added as written, with a leading space, in lowercase and with
+a capital first letter. Case changes cover Latin-1 letters, so `ÁNGELES`
+also matches `ángeles` and `ñora` also matches `Ñora`.
+
+```bash
+asr transcribe -m large-v3-turbo -l fil-PH \
+  --hotword "Parañaque,Lapu-Lapu,Barangay San Isidro,Mandaue" \
+  --hotword-boost 3 meeting.m4a
+```
+
+Keep hotwords to names the model misspells. A larger boost (default 2.5)
+also pulls similar ordinary words toward the list, so check a few clips with
+`asr eval` before raising it.
+
+## Streaming
+
+`asr stream` and `zsr_stream_*_v1` confirm a word only when two consecutive
+hypotheses agree on it as a whole word, ignoring case and trailing
+punctuation. Code switching does not change this rule:
+
+- `Kumain na ako, then I went` confirms word by word across the switch.
+- A spelling that flips between steps (`Nag-meeting` and `Nagmeeting`, or
+  `Parañaque` and `Paranaque`) stays tentative until it settles, and part of
+  a word or a multibyte letter is never confirmed.
+- With `-l tl,en` or `ceb,en`, the stream detects once, on the first step
+  with speech, and keeps that language until `reset`. Re-detecting each step
+  could switch tokens mid-utterance and revise text you already saw.
+- Use `-l taglish` or `-l bislish` for the steadiest output. The steering
+  prompt applies until the stream has its own confirmed history.

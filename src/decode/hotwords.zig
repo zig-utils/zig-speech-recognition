@@ -4,6 +4,32 @@
 //! matches at every decoder step, and boosts valid next continuations cleanly!
 const std = @import("std");
 const tok_mod = @import("../model/tokenizer.zig");
+const unicode = @import("../unicode.zig");
+
+fn upperBasic(cp: u21) u21 {
+    if (cp >= 'a' and cp <= 'z') return cp - 32;
+    if ((cp >= 0x00E0 and cp <= 0x00F6) or (cp >= 0x00F8 and cp <= 0x00FE)) return cp - 32;
+    if (cp >= 0x0430 and cp <= 0x044F) return cp - 32;
+    if (cp == 0x0451) return 0x0401;
+    return cp;
+}
+
+/// Lowercase every scalar, or uppercase only the first. Whole scalars are
+/// rewritten, so `Parañaque`, `ÁNGELES` and `ñ`-initial names stay valid UTF-8.
+fn recase(a: std.mem.Allocator, text: []const u8, title: bool) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(a);
+    var it = (try std.unicode.Utf8View.init(text)).iterator();
+    var first = true;
+    while (it.nextCodepoint()) |cp| {
+        const mapped = if (title) (if (first) upperBasic(cp) else cp) else unicode.toLowerBasic(cp);
+        first = false;
+        var buf: [4]u8 = undefined;
+        const n = std.unicode.utf8Encode(mapped, &buf) catch unreachable;
+        try out.appendSlice(a, buf[0..n]);
+    }
+    return out.toOwnedSlice(a);
+}
 
 pub const HotwordTrie = struct {
     const Set = std.AutoHashMapUnmanaged(u32, void);
@@ -54,9 +80,8 @@ pub const HotwordTrie = struct {
             try addUnique(allocator, &seen, &seqs, tokenizer, spaced_str);
 
             // Variant 3 & 4: lowercase bare + leading-space phrase (improves mid-sentence recall!)
-            const lower_str = try allocator.alloc(u8, phrase.len);
+            const lower_str = try recase(allocator, phrase, false);
             defer allocator.free(lower_str);
-            for (phrase, 0..) |c, i| lower_str[i] = std.ascii.toLower(c);
             if (!std.mem.eql(u8, lower_str, phrase)) {
                 try addUnique(allocator, &seen, &seqs, tokenizer, lower_str);
                 const lower_spaced = try std.fmt.allocPrint(allocator, " {s}", .{lower_str});
@@ -65,10 +90,9 @@ pub const HotwordTrie = struct {
             }
 
             // Variant 5 & 6: Title-Case bare + leading-space phrase (improves sentence-start recall!)
-            if (phrase.len > 0 and std.ascii.isLower(phrase[0])) {
-                const title_str = try allocator.dupe(u8, phrase);
-                defer allocator.free(title_str);
-                title_str[0] = std.ascii.toUpper(title_str[0]);
+            const title_str = try recase(allocator, phrase, true);
+            defer allocator.free(title_str);
+            if (!std.mem.eql(u8, title_str, phrase)) {
                 try addUnique(allocator, &seen, &seqs, tokenizer, title_str);
                 const title_spaced = try std.fmt.allocPrint(allocator, " {s}", .{title_str});
                 defer allocator.free(title_spaced);
@@ -231,4 +255,69 @@ test "hotword branches share a prefix but retain independent rollback states" {
         trie.applyState(child, &incremental);
         try std.testing.expectEqualSlices(f32, &replay, &incremental);
     }
+}
+
+fn byteTokenizer(a: std.mem.Allocator) !tok_mod.Tokenizer {
+    const raw = try a.alloc([]u8, 256);
+    for (raw, 0..) |*piece, i| piece.* = try a.dupe(u8, &.{@intCast(i)});
+    return tok_mod.Tokenizer.initFromTokens(a, raw, 300);
+}
+
+test "Philippine place names keep valid UTF-8 in every hotword variant" {
+    const a = std.testing.allocator;
+    var tok = try byteTokenizer(a);
+    defer tok.deinit(a);
+    var trie = try HotwordTrie.init(a, &tok, &.{ "Parañaque", "Lapu-Lapu", "barangay San Isidro", "ÁNGELES", "ñora", "Dumaguete" }, 3);
+    defer trie.deinit(a);
+    var spellings = std.StringHashMap(void).init(a);
+    defer {
+        var it = spellings.keyIterator();
+        while (it.next()) |k| a.free(k.*);
+        spellings.deinit();
+    }
+    for (trie.sequences) |seq| {
+        var bytes: std.ArrayList(u8) = .empty;
+        for (seq) |id| try bytes.appendSlice(a, tok.tokenBytes(id));
+        // Every complete hotword sequence is whole scalars, never a split byte.
+        try std.testing.expect(std.unicode.utf8ValidateSlice(bytes.items));
+        try spellings.put(try bytes.toOwnedSlice(a), {});
+    }
+    for ([_][]const u8{ "Parañaque", " Parañaque", "parañaque", " parañaque", "Lapu-Lapu", " lapu-lapu", "barangay San Isidro", "Barangay San Isidro", " Barangay San Isidro", "ÁNGELES", " ángeles", "Ñora", " ñora", " Dumaguete", " dumaguete" }) |want| {
+        if (!spellings.contains(want)) {
+            std.debug.print("missing hotword spelling '{s}'\n", .{want});
+            return error.TestExpectedEqual;
+        }
+    }
+    try std.testing.expect(!spellings.contains("paraÑaque"));
+}
+
+test "hotword bias completes a multibyte letter after its lead byte" {
+    const a = std.testing.allocator;
+    var tok = try byteTokenizer(a);
+    defer tok.deinit(a);
+    var trie = try HotwordTrie.init(a, &tok, &.{"Parañaque"}, 3);
+    defer trie.deinit(a);
+    // " Para" then the lead byte of ñ (C3 B1): only the continuation byte
+    // receives the full boost, so the boosted path cannot stop mid-scalar.
+    const history = [_]u32{ ' ', 'P', 'a', 'r', 'a', 0xC3 };
+    var logits: [300]f32 = @splat(0);
+    trie.applyBias(&history, &logits);
+    try std.testing.expectEqual(@as(f32, 3), logits[0xB1]);
+    for (logits, 0..) |v, id| if (id != 0xB1) try std.testing.expect(v < 3);
+    // The lowercase variant shares the trie and continues the same way.
+    var lower: [300]f32 = @splat(0);
+    trie.applyBias(&.{ ' ', 'p', 'a', 'r', 'a', 0xC3 }, &lower);
+    try std.testing.expectEqual(@as(f32, 3), lower[0xB1]);
+    // After the full word, nothing is a continuation; starts get half boost.
+    var done: [300]f32 = @splat(0);
+    trie.applyBias(&.{ ' ', 'P', 'a', 'r', 'a', 0xC3, 0xB1, 'a', 'q', 'u', 'e' }, &done);
+    try std.testing.expectEqual(@as(f32, 1.5), done[' ']);
+    try std.testing.expectEqual(@as(f32, 0), done[0xB1]);
+}
+
+test "invalid UTF-8 hotwords are rejected instead of boosting stray bytes" {
+    const a = std.testing.allocator;
+    var tok = try byteTokenizer(a);
+    defer tok.deinit(a);
+    try std.testing.expectError(error.InvalidUtf8, HotwordTrie.init(a, &tok, &.{"Para\xc3"}, 3));
 }

@@ -535,13 +535,20 @@ pub fn decodeChunk(
     return decodeWithScratch(allocator, model, cross_kv, audio_duration_ms, opts, &scratch);
 }
 
-pub fn decodeWithScratch(allocator: std.mem.Allocator, model: *const WhisperModel, cross_kv: *const CrossKVCache, audio_duration_ms: u32, opts: DecodeOptions, scratch: *Scratch) !DecodedChunk {
-    scratch.retry_ns = 0;
-    const sp = model.tokenizer.special;
+pub const Conditioning = struct {
+    /// Owned decoder prefix: optional `<|startofprev|>` context, then SOT,
+    /// language, task and timestamp control tokens.
+    prompt: []u32,
+    /// Reported language tag, borrowed from the static language tables.
+    language: []const u8,
+    language_prob: f32,
+    token: ?u32,
+};
 
-    try validateLanguage(model, opts.language, opts.task);
-    try validateSchedule(opts.beam_size, opts.best_of, opts.patience, opts.temperature, opts.temperature_fallback);
-    // 1. Resolve or detect language
+/// Resolve the requested language (alias, proxy or candidate list), detect
+/// when needed, and build the decoder prefix with any steering prompt.
+pub fn condition(allocator: std.mem.Allocator, model: *const WhisperModel, cross_kv: *const CrossKVCache, opts: DecodeOptions) !Conditioning {
+    const sp = model.tokenizer.special;
     var lang_code: []const u8 = "en";
     var lang_prob: f32 = 1.0;
     var lang_tok: ?u32 = null;
@@ -584,8 +591,19 @@ pub fn decodeWithScratch(allocator: std.mem.Allocator, model: *const WhisperMode
     defer allocator.free(steer_ids);
     var prompt_opts = opts;
     if (steer_ids.len != 0) prompt_opts.prompt_tokens = steer_ids;
-    const prompt = try buildInitialPrompt(allocator, model, lang_tok, prompt_opts);
-    defer allocator.free(prompt);
+    return .{ .prompt = try buildInitialPrompt(allocator, model, lang_tok, prompt_opts), .language = lang_code, .language_prob = lang_prob, .token = lang_tok };
+}
+
+pub fn decodeWithScratch(allocator: std.mem.Allocator, model: *const WhisperModel, cross_kv: *const CrossKVCache, audio_duration_ms: u32, opts: DecodeOptions, scratch: *Scratch) !DecodedChunk {
+    scratch.retry_ns = 0;
+
+    try validateLanguage(model, opts.language, opts.task);
+    try validateSchedule(opts.beam_size, opts.best_of, opts.patience, opts.temperature, opts.temperature_fallback);
+    const cond = try condition(allocator, model, cross_kv, opts);
+    defer allocator.free(cond.prompt);
+    const prompt = cond.prompt;
+    const lang_code = cond.language;
+    const lang_prob = cond.language_prob;
 
     if (opts.max_tokens == 0 or prompt.len >= model.hparams.n_text_ctx) return .{
         .tokens = &.{},
@@ -1695,4 +1713,60 @@ test "steering prompts encode once and vanish when the vocabulary cannot spell t
     const unmapped = try steerTokens(a, &tok, "Salamat, Señor");
     defer a.free(unmapped);
     try std.testing.expectEqual(0, unmapped.len);
+}
+
+test "Cebuano and Taglish condition on Tagalog with a steering prompt the caller can replace" {
+    const a = std.testing.allocator;
+    // One token per character: give the steering prompt room within the
+    // half-context limit that buildInitialPrompt applies to prior text.
+    var m = try wm_mod.initSynthetic(a, .{ .n_vocab = 51_866, .n_audio_ctx = 8, .n_audio_state = 16, .n_audio_head = 2, .n_audio_layer = 1, .n_text_ctx = 256, .n_text_state = 16, .n_text_head = 2, .n_text_layer = 1, .n_mels = 80 });
+    defer m.deinit(a);
+    const mel: [80 * 16]f32 = @splat(0.1);
+    const enc = try engine.encodeMel(a, &m, &mel, 16, 8, 1);
+    defer enc.deinit(a);
+    var cross = try CrossKVCache.init(a, 1, 8, 16);
+    defer cross.deinit(a);
+    engine.precomputeCrossKV(&m, &enc, &cross, 1);
+    const sp = m.tokenizer.special;
+    const tl = sp.languageToken("tl").?;
+
+    const Case = struct { spec: []const u8, tag: []const u8, steer: ?[]const u8 };
+    for ([_]Case{
+        .{ .spec = "ceb", .tag = "ceb", .steer = tok_mod.cebuano_steer },
+        .{ .spec = "Bisaya", .tag = "ceb", .steer = tok_mod.cebuano_steer },
+        .{ .spec = "ceb-PH", .tag = "ceb", .steer = tok_mod.cebuano_steer },
+        .{ .spec = "bislish", .tag = "ceb", .steer = tok_mod.bislish_steer },
+        .{ .spec = "taglish", .tag = "tl", .steer = tok_mod.taglish_steer },
+        .{ .spec = "fil-PH", .tag = "tl", .steer = null },
+        .{ .spec = "tagalog", .tag = "tl", .steer = null },
+    }) |case| {
+        const cond = try condition(a, &m, &cross, .{ .language = case.spec, .without_timestamps = true, .n_threads = 1 });
+        defer a.free(cond.prompt);
+        try std.testing.expectEqualStrings(case.tag, cond.language);
+        try std.testing.expectEqual(tl, cond.token.?);
+        const tail = cond.prompt[cond.prompt.len - 4 ..];
+        try std.testing.expectEqualSlices(u32, &.{ sp.sot, tl, sp.transcribe, sp.no_timestamps }, tail);
+        if (case.steer) |text| {
+            try std.testing.expectEqual(sp.sot_prev, cond.prompt[0]);
+            const ctx = try m.tokenizer.decode(a, cond.prompt[1 .. cond.prompt.len - 4]);
+            defer a.free(ctx);
+            try std.testing.expectEqualStrings(text, ctx);
+        } else try std.testing.expectEqual(@as(usize, 4), cond.prompt.len);
+
+        // Caller context (a --prompt or stream history) replaces the steering text.
+        const own = [_]u32{ 'B', 'r', 'g', 'y' };
+        const kept = try condition(a, &m, &cross, .{ .language = case.spec, .without_timestamps = true, .n_threads = 1, .prompt_tokens = &own });
+        defer a.free(kept.prompt);
+        try std.testing.expectEqualSlices(u32, &.{ sp.sot_prev, 'B', 'r', 'g', 'y', sp.sot, tl, sp.transcribe, sp.no_timestamps }, kept.prompt);
+    }
+
+    // Detection restricted to candidates never lands outside them.
+    for ([_][]const u8{ "tl,en", "ceb,en", "en,fil-PH" }) |spec| {
+        const cond = try condition(a, &m, &cross, .{ .language = spec, .n_threads = 1 });
+        defer a.free(cond.prompt);
+        const tok = cond.token.?;
+        try std.testing.expect(tok == tl or tok == sp.languageToken("en").?);
+        for ([_][]const u8{ "ms", "id", "es", "jw" }) |drift| try std.testing.expect(tok != sp.languageToken(drift).?);
+        try std.testing.expect(cond.language_prob > 0 and cond.language_prob <= 1);
+    }
 }

@@ -84,6 +84,10 @@ pub const StreamSession = struct {
     spectra: mel_mod.FrameCache = .{ .reuse_output = true },
     enc_ws: engine.EncodeWorkspace = .{},
     redactor: ?redact_mod.Redactor = null,
+    /// A candidate list such as `tl,en` is detected once, on the first window
+    /// with speech, then kept. Re-detecting each step could switch the token
+    /// mid-utterance in code-switched speech and revise confirmed words.
+    locked_language: ?[]const u8 = null,
 
     pub fn init(allocator: std.mem.Allocator, model: *const wm_mod.WhisperModel, opts: StreamOptions) StreamSession {
         return .{
@@ -110,6 +114,7 @@ pub const StreamSession = struct {
     }
 
     pub fn reset(self: *StreamSession) void {
+        self.locked_language = null;
         self.last_aligned = 0;
         self.repaired = false;
         self.failed = false;
@@ -421,6 +426,7 @@ pub const StreamSession = struct {
         engine.precomputeCrossKVWithScratch(self.model, &active, cross_kv, self.enc_ws.q8_scratch, self.opts.decode.n_threads);
 
         var dec_opts = self.opts.decode;
+        if (self.locked_language) |lang| dec_opts.language = lang;
         dec_opts.prompt_tokens = try self.prompt();
         dec_opts.on_page = nextPage;
         dec_opts.window_offset = offset;
@@ -487,6 +493,7 @@ pub const StreamSession = struct {
         }
         try self.capture(res.tokens, res.discardHistory(), self.model.tokenizer.special.eot);
         const trimmed = std.mem.trim(u8, res.text, " \t\r\n");
+        if (self.locked_language == null and trimmed.len != 0 and isCandidateList(self.opts.decode.language)) self.locked_language = res.language;
         if (slide and !forced and trimmed.len == 0 and self.prev_hypothesis.len != 0) {
             self.voiced_since_decode = true;
             return;
@@ -626,6 +633,10 @@ fn alignedSuffix(prefix: []const u8, text: []const u8) []const u8 {
         }
     }
     return best;
+}
+
+fn isCandidateList(language: ?[]const u8) bool {
+    return std.mem.indexOfScalar(u8, language orelse return false, ',') != null;
 }
 
 fn appendText(a: std.mem.Allocator, out: *std.ArrayList(u8), raw: []const u8) !void {
@@ -857,4 +868,65 @@ test "forced retry decodes both sides of a quiet cut and bounds recursive failur
     try session.retrySplit(&pcm, 0, false, &joined);
     try std.testing.expect(joined.items.len >= 2);
     try std.testing.expectError(error.RepetitionLoop, session.retrySplit(pcm[0..4000], 0, true, &joined));
+}
+
+test "code-switched Taglish and Bislish hypotheses confirm only agreed whole words" {
+    const a = std.testing.allocator;
+    const model: wm_mod.WhisperModel = undefined;
+    const Case = struct { hyps: []const []const u8, confirmed: []const []const u8 };
+    const cases = [_]Case{
+        // Tagalog to English to Tagalog with unstable punctuation and case.
+        .{ .hyps = &.{ "Kumain na ako", "Kumain na ako then I", "Kumain na ako, then I went", "Kumain na ako, then I went sa mall", "kumain na ako, then I went sa mall kanina." }, .confirmed = &.{ "", "Kumain na ako", "Kumain na ako,", "Kumain na ako, then I went", "Kumain na ako, then I went sa mall" } },
+        // A hyphenated affix that flips spelling is held back until it settles.
+        .{ .hyps = &.{ "Nag-meeting kami", "Nagmeeting kami kanina", "Nag-meeting kami kanina about", "Nag-meeting kami kanina about the budget" }, .confirmed = &.{ "", "", "", "Nag-meeting kami kanina about" } },
+        // An enye revision never confirms part of a multibyte word.
+        .{ .hyps = &.{ "Taga Parañaque", "Taga Paranaque ako", "Taga Parañaque ako, pero", "Taga Parañaque ako, pero I work in Makati" }, .confirmed = &.{ "", "Taga", "Taga", "Taga Parañaque ako, pero" } },
+        // Cebuano into English.
+        .{ .hyps = &.{ "Maayong buntag", "Maayong buntag sa", "Maayong buntag sa tanan, let's start", "Maayong buntag sa tanan, let's start na ta" }, .confirmed = &.{ "", "Maayong buntag", "Maayong buntag sa", "Maayong buntag sa tanan, let's start" } },
+    };
+    for (cases) |case| {
+        var session = StreamSession.init(a, &model, .{});
+        defer session.deinit();
+        var confirmed: std.ArrayList(u8) = .empty;
+        defer confirmed.deinit(a);
+        for (case.hyps, case.confirmed) |hyp, want| {
+            try session.observe(try a.dupe(u8, hyp), &confirmed);
+            try std.testing.expectEqualStrings(want, confirmed.items);
+            try std.testing.expect(std.unicode.utf8ValidateSlice(confirmed.items));
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 2), longestCommonWordPrefix("sa Parañaque na", "sa Paranaque na"));
+    try std.testing.expectEqual(@as(usize, 4), longestCommonWordPrefix("kami nag-meeting kanina", "kami nagmeeting kanina"));
+    try std.testing.expectEqual(@as(usize, 0), longestCommonWordPrefix("Ñino at", "ñino at"));
+    try std.testing.expectEqual(@as(usize, 6), longestCommonWordPrefix("ako si Niño", "ako si Niñ"));
+    try std.testing.expectEqual(@as(usize, "ako si Niño".len), longestCommonWordPrefix("ako si Niño", "ako si Niño pa"));
+}
+
+test "a candidate language list is detected once and kept for the stream" {
+    const a = std.testing.allocator;
+    var m = try wm_mod.initSyntheticTerminating(a, .{ .n_vocab = 51_866, .n_audio_ctx = 128, .n_audio_state = 16, .n_audio_head = 2, .n_audio_layer = 1, .n_text_ctx = 64, .n_text_state = 16, .n_text_head = 2, .n_text_layer = 1, .n_mels = 80 });
+    defer m.deinit(a);
+    var pcm: [16000]f32 = undefined;
+    for (&pcm, 0..) |*v, i| v.* = 0.2 * @sin(2.0 * std.math.pi * 440.0 * @as(f32, @floatFromInt(i)) / 16000.0);
+    for ([_]struct { spec: []const u8, locks: bool }{ .{ .spec = "tl,en", .locks = true }, .{ .spec = "ceb,en", .locks = true }, .{ .spec = "ceb", .locks = false }, .{ .spec = "fil-PH", .locks = false } }) |case| {
+        var session = StreamSession.init(a, &m, .{ .decode = .{ .language = case.spec, .without_timestamps = true, .temperature_fallback = false, .n_threads = 1 } });
+        defer session.deinit();
+        const first = try session.pushPcm(&pcm);
+        defer first.deinit(a);
+        if (!case.locks) {
+            try std.testing.expect(session.locked_language == null);
+            continue;
+        }
+        const locked = session.locked_language orelse return error.TestExpectedLock;
+        // The lock is one of the candidates, reported by its tag.
+        const allowed: []const []const u8 = if (std.mem.startsWith(u8, case.spec, "ceb")) &.{ "ceb", "en" } else &.{ "tl", "en" };
+        var found = false;
+        for (allowed) |tag| found = found or std.mem.eql(u8, tag, locked);
+        try std.testing.expect(found);
+        const second = try session.pushPcm(&pcm);
+        defer second.deinit(a);
+        try std.testing.expectEqualStrings(locked, session.locked_language.?);
+        session.reset();
+        try std.testing.expect(session.locked_language == null);
+    }
 }
