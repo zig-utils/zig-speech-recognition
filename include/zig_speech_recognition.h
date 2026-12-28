@@ -120,6 +120,8 @@ zsr_status_t zsr_transcribe_pcm_f32_v1(const zsr_model_t *model, const float *sa
 zsr_status_t zsr_transcribe_pcm_s16le_v1(const zsr_model_t *model, const int16_t *samples, size_t sample_count, uint32_t sample_rate, uint8_t channels, const zsr_transcribe_options_v1 *opts, zsr_result_v1 **out_result);
 zsr_status_t zsr_result_format_v1(const zsr_result_v1 *result, const char *format, size_t format_len, uint32_t max_line_width, uint32_t max_words_per_cue, char **out_text, size_t *out_len);
 zsr_status_t zsr_detect_language_bytes_v1(const zsr_model_t *model, const uint8_t *data, size_t data_len, char **out_lang, size_t *out_lang_len, float *out_prob);
+/* Zero-based index across segments. Missing words also return true. */
+bool zsr_word_approximate_v1(const zsr_result_v1 *result, size_t index);
 void zsr_result_free_v1(zsr_result_v1 *result);
 
 /* Real-time LocalAgreement-N streaming sessions (16 kHz mono float32 PCM chunks).

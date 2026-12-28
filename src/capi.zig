@@ -110,6 +110,7 @@ const OwnedResult = struct {
     task: []const u8,
     timings: speech.decode.Transcriber.StageTimings,
     compression: []f32,
+    approximate: []bool,
     text_z: [:0]u8,
     lang_z: [:0]u8,
     json_z: [:0]u8,
@@ -448,6 +449,8 @@ fn buildOwnedResult(a: std.mem.Allocator, tr: speech.Transcript) !*OwnedResult {
 
     var total_words: usize = 0;
     for (tr.segments) |s| total_words += s.words.len;
+    const approximate = try a.alloc(bool, total_words);
+    errdefer a.free(approximate);
     const word_strs = try a.alloc([:0]u8, total_words);
     errdefer a.free(word_strs);
 
@@ -469,6 +472,7 @@ fn buildOwnedResult(a: std.mem.Allocator, tr: speech.Transcript) !*OwnedResult {
             const w_arr = try a.alloc(WordC, s.words.len);
             seg_words[si] = w_arr;
             for (s.words, 0..) |w, wi| {
+                approximate[wi_global] = w.approximate;
                 word_strs[wi_global] = try dupeZ(a, w.text);
                 w_arr[wi] = .{
                     .text = word_strs[wi_global].ptr,
@@ -499,6 +503,7 @@ fn buildOwnedResult(a: std.mem.Allocator, tr: speech.Transcript) !*OwnedResult {
         .task = tr.task,
         .timings = tr.timings,
         .compression = compression,
+        .approximate = approximate,
         .c_res = .{
             .text = text_z.ptr,
             .text_len = text_z.len,
@@ -651,6 +656,7 @@ export fn zsr_result_format_v1(
                 .start_ms = cw.start_ms,
                 .end_ms = cw.end_ms,
                 .probability = cw.probability,
+                .approximate = owned.approximate[w_off + wi],
             };
         }
         segs[si] = .{
@@ -788,6 +794,11 @@ export fn zsr_detect_language_bytes_v1(
     return .ok;
 }
 
+export fn zsr_word_approximate_v1(result: ?*const ResultC, index: usize) bool {
+    const owned: *const OwnedResult = @fieldParentPtr("c_res", result orelse return true);
+    return index >= owned.approximate.len or owned.approximate[index];
+}
+
 export fn zsr_result_free_v1(result: ?*ResultC) void {
     const r = result orelse return;
     const owned: *OwnedResult = @fieldParentPtr("c_res", r);
@@ -796,6 +807,7 @@ export fn zsr_result_free_v1(result: ?*ResultC) void {
 
 fn freeOwnedResult(a: std.mem.Allocator, owned: *OwnedResult) void {
     a.free(owned.compression);
+    a.free(owned.approximate);
     a.free(owned.text_z);
     a.free(owned.lang_z);
     a.free(owned.json_z);

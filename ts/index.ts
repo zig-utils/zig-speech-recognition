@@ -202,6 +202,7 @@ export interface WordTiming {
   start: number
   end: number
   probability: number
+  approximate: boolean
 }
 
 export interface TranscriptSegment {

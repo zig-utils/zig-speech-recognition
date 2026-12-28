@@ -19,6 +19,7 @@ pub const WordTiming = struct {
     start_ms: u32,
     end_ms: u32,
     probability: f32,
+    approximate: bool = false,
     segment_index: usize = 0,
 
     pub fn deinit(self: *const WordTiming, allocator: std.mem.Allocator) void {
@@ -505,4 +506,31 @@ test "multi-scalar tokens yield individual CJK timings" {
     try std.testing.expectEqual(2, words.len);
     try std.testing.expectEqualStrings("好。", words[1].text);
     try std.testing.expectEqual(words[0].end_ms, words[1].start_ms);
+}
+
+/// Reserve a millisecond for every remaining word when the interval permits.
+/// If the clock is too coarse, expose the estimate instead of inventing time.
+pub fn fitInterval(words: []WordTiming, start: u32, end: u32, estimated: bool) void {
+    const dense = words.len > end -| start;
+    var cursor = start;
+    for (words, 0..) |*word, i| {
+        const last = end - if (dense) @as(u32, 0) else @as(u32, @intCast(words.len - i - 1));
+        const width: u32 = if (dense) 0 else 1;
+        const lo = std.math.clamp(word.start_ms, cursor, last - width);
+        const hi = std.math.clamp(word.end_ms, lo + width, last);
+        word.approximate = estimated or dense or word.end_ms <= lo or word.start_ms >= hi;
+        word.start_ms = lo;
+        word.end_ms = hi;
+        cursor = hi;
+    }
+}
+
+test "timestamp cuts preserve ordered durations, flag infeasible intervals" {
+    var words = [_]WordTiming{ .{ .text = &.{}, .start_ms = 0, .end_ms = 2, .probability = 1 }, .{ .text = &.{}, .start_ms = 88, .end_ms = 99, .probability = 1 } };
+    fitInterval(&words, 30, 32, false);
+    try std.testing.expectEqual(31, words[0].end_ms);
+    try std.testing.expectEqual(31, words[1].start_ms);
+    try std.testing.expectEqual(32, words[1].end_ms);
+    fitInterval(&words, 0, 1, false);
+    for (words) |word| try std.testing.expect(word.approximate);
 }

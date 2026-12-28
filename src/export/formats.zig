@@ -278,10 +278,11 @@ pub fn renderJsonl(allocator: std.mem.Allocator, t: Transcript) ![]u8 {
                 if (wi > 0) try out.append(allocator, ',');
                 try out.appendSlice(allocator, "{\"word\":");
                 try appendJsonStr(allocator, &out, w.text);
-                try out.print(allocator, ",\"start\":{d:.3},\"end\":{d:.3},\"probability\":{d:.4}}}", .{
+                try out.print(allocator, ",\"start\":{d:.3},\"end\":{d:.3},\"probability\":{d:.4},\"approximate\":{}}}", .{
                     @as(f64, @floatFromInt(w.start_ms)) / 1000.0,
                     @as(f64, @floatFromInt(w.end_ms)) / 1000.0,
                     w.probability,
+                    w.approximate,
                 });
             }
             try out.append(allocator, ']');
@@ -391,10 +392,11 @@ pub fn renderVerboseJson(allocator: std.mem.Allocator, t: Transcript) ![]u8 {
                 if (wi > 0) try out.append(allocator, ',');
                 try out.appendSlice(allocator, "{\"word\":");
                 try appendJsonStr(allocator, &out, w.text);
-                try out.print(allocator, ",\"start\":{d:.3},\"end\":{d:.3},\"probability\":{d:.4}}}", .{
+                try out.print(allocator, ",\"start\":{d:.3},\"end\":{d:.3},\"probability\":{d:.4},\"approximate\":{}}}", .{
                     @as(f64, @floatFromInt(w.start_ms)) / 1000.0,
                     @as(f64, @floatFromInt(w.end_ms)) / 1000.0,
                     w.probability,
+                    w.approximate,
                 });
             }
             try out.append(allocator, ']');
@@ -417,9 +419,11 @@ pub fn renderVerboseJson(allocator: std.mem.Allocator, t: Transcript) ![]u8 {
                 first_w = false;
                 try out.appendSlice(allocator, "{\"word\":");
                 try appendJsonStr(allocator, &out, w.text);
-                try out.print(allocator, ",\"start\":{d:.3},\"end\":{d:.3}}}", .{
+                try out.print(allocator, ",\"start\":{d:.3},\"end\":{d:.3},\"probability\":{d:.4},\"approximate\":{}}}", .{
                     @as(f64, @floatFromInt(w.start_ms)) / 1000.0,
                     @as(f64, @floatFromInt(w.end_ms)) / 1000.0,
+                    w.probability,
+                    w.approximate,
                 });
             }
         }
