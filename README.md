@@ -45,16 +45,18 @@ blocks, `finish` once and `deinit`. Set `segment_cb` and `callback_only = true`
 to receive borrowed segments and retain only summary metadata, including
 `segment_count`. Copy any segment data you need after the callback.
 
-Complete transcript APIs and the final SSE event retain text and segment
-metadata proportional to output size. The `loadMono16k*` helpers explicitly
-return an owned waveform. HTTP buffers the request body up to its configured
-limit (128 MiB by default).
+Complete transcript APIs and the default final SSE event retain text and
+segment metadata proportional to output size. The `loadMono16k*` helpers
+return an owned waveform. Raw PCM and encoded HTTP uploads stream directly
+into the decoder. Multipart requests use buffered parsing. The default
+limits are 128 MiB per body, 256 MiB of shared request buffers and four
+hours of decoded audio per request.
 
 ### Compressed files and stdin
 
 Files and stdin use a 32 KiB reader plus codec scratch. There is no total
 encoded byte limit for piped inference. WAV/RF64, AIFF/AIFC, MP3, FLAC,
-ADTS AAC, Ogg Vorbis, Ogg Opus, WebM with unlaced Opus blocks, fast-start MP4
+ADTS AAC, Ogg Vorbis, Ogg Opus, WebM with laced or unlaced Opus blocks, fast-start MP4
 and forward-ordered fragmented MP4 decode in order without temporary files.
 Regular MP4 files, including files redirected to stdin, can seek directly to
 a trailing index.
@@ -63,15 +65,21 @@ a trailing index.
 space.** The reader saves the encoded media payloads that precede the movie
 index. Decoding starts when the index arrives, which can be near EOF. Plan for
 free disk space up to the size of that media. The CLI uses `TMPDIR` when set,
-otherwise `/tmp` on POSIX or `TEMP` on Windows. The file is private and
-unlinked before writing on POSIX or marked for deletion on close on Windows.
+otherwise `/tmp` on POSIX or `TEMP` on Windows. Linux uses anonymous
+files where supported. Windows uses delete-on-close. Other POSIX systems
+and filesystems use a private file unlinked before any media is written.
+Cooperative cancellation is blocked during creation and unlink. A hard
+kill between those calls or repeated unlink failure can leave an empty file.
+
 The decoder closes the handle on success, errors and cancellation. Zig callers
-can set `temp_dir` on a file or pipe source. Cancellation flags are checked
+can set `temp_dir` and a byte budget (`storage_limit`) on a pipe or borrowed
+reader source. Cancellation flags are checked
 between reads and packets. Use cancellable I/O to interrupt a blocked read.
 
 The [pinned zig-audio reader](https://github.com/zig-utils/zig-audio/tree/565aacee8c891a2e7ced77a07c2b75013dfdc600)
-limits each Ogg packet, MP4 access unit and MP4 movie or fragment index to
-16 MiB. Each WebM track entry and Opus block is limited to 1 MiB. These bounds
+pages seekable MP4 sample tables from the source. Each Ogg packet, MP4
+access unit, retained forward-only movie index and fragment index has a
+16 MiB limit. Each WebM track entry and Opus block is limited to 1 MiB. These bounds
 apply to individual records. A truncated final packet can cause an error
 after earlier segments have already been delivered.
 
@@ -132,11 +140,66 @@ Whisper Safetensors files need a sibling `vocab.json`. For in-memory loads, pass
 
 `asr stream --json` emits tentative revisions and confirmed additions, followed by one final event at clean EOF. Use a consistent rate and channel count until you flush a PCM stream. An incomplete final PCM frame is an error.
 
-The recording language and probability come from the first chunk that yields a segment. Word alignment uses the language detected for each chunk.
+The first accepted speech window sets the recording language. A silent
+recording reports `und`. Word probabilities reflect recognition confidence.
+An `approximate` word time indicates estimated alignment or insufficient
+room at a timestamp cut. C callers can query `zsr_word_approximate_v1`.
 
-Redaction covers the selected patterns. With redaction enabled, transcription callbacks wait for cross-segment masking. The engine processes batches of at least 32 segments, keeps the last 16 for lookahead and flushes the remainder at EOF. Redacted live sessions suppress tentative text and hold back four whitespace-delimited fields before publishing confirmations. Review transcripts before sharing sensitive recordings.
+Use `--track-id` to select an MP4 track ID or a Matroska track number.
+The default is the first supported audio track. WAV input shares a single
+resampler across data chunks. WAV lists (`wavl`) are rejected. Zig callers
+can choose `.mean`, `.{ .channel = 0 }` or the default `.dialogue` mix.
+Dialogue mixing protects stereo speech against phase cancellation and uses
+the extensible WAV speaker mask to favor front center and exclude LFE.
 
-For multipart `stream=true`, concatenate each `transcript.text.delta` exactly as received. The terminal `transcript.text.done` includes segments and any requested speaker labels. An interrupted inference emits `transcript.text.error` if the connection remains writable. A full inference queue returns HTTP 503.
+At zero temperature, `--beam-size` selects greedy or beam search. Positive
+temperatures use `--best-of` independent samples, including during fallback.
+Use `--seed` to reproduce sampling across windows. A beam width above one
+requires a zero-temperature pass. Patience applies only to beam search.
+
+With redaction enabled, callbacks hold back text that can still form a
+sensitive identifier. Live sessions suppress tentative text. An unresolved
+private suffix exceeding 16 KiB stops delivery with an error. Review
+transcripts before sharing sensitive recordings.
+
+Use `?stream=true&delta_only=true` for raw HTTP audio, or set both multipart
+fields to `true`, to receive transcript deltas followed by a summary with
+`duration_ms` and `segment_count`. Concatenate each `transcript.text.delta`
+exactly as received. Omit `delta_only` for a complete `transcript.text.done`
+event. An interrupted inference can emit `transcript.text.error` while the
+connection is writable. A full inference queue returns HTTP 503.
+
+### Bun and C input
+
+`model.transcribeReader(readInto, options, onSegment)` fills a borrowed
+Uint8Array synchronously. Return a byte count, return zero at EOF, or throw
+to abort. The optional segment callback receives one settled segment at a
+time. Returning false cancels delivery. With a callback, the final transcript
+contains summary metadata and empty text and segments. The C equivalent is
+`zsr_transcribe_reader_v1`. Reader callbacks must return for cancellation
+to take effect. The extended C options support native-only and JSON-only
+results, a sampling seed and a track ID.
+
+For nonblocking inference, use a `SpeechWorker`. Each worker owns a model
+and accepts one operation at a time. Await every push before sending more
+audio. Closing waits for pending work and releases the stream and model.
+
+```ts
+import { SpeechWorker } from 'zig-speech-recognition'
+
+await using worker = await SpeechWorker.loadFile('model.bin')
+const transcript = await worker.transcribeFile('speech.flac')
+console.log(transcript.text)
+```
+
+### Streaming measurements
+
+`zig build bench -- zig-out/bench.json` also writes
+`zig-out/bench.json.stream.json`. It feeds a deterministic synthetic
+recognizer 20 ms blocks with one 10 ms producer stall. The report separates
+audio consumed before the first hypothesis and first confirmation from
+wall time, push latency, revision count, allocation traffic and peak bytes
+retained between pushes. Use real recordings to evaluate recognition quality.
 
 ## Training and evaluation
 
