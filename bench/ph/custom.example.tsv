@@ -1,0 +1,10 @@
+# Your own clips for `bun scripts/ph-bench.ts run --sets custom --custom <file>`
+# and for `asr eval --manifest <file>`. One clip per line:
+#   <audio path><TAB><reference transcript>
+# Use clips of 30 seconds or less. Paths are relative to where you run the command.
+# Pick the language with --custom-language (fil, ceb, en-PH, taglish, bislish, tl,en).
+# Copy this file to bench/ph/data/ so the clips and references stay out of git.
+#
+# clips/palengke.m4a	Pupunta ako sa palengke bukas ng umaga, tapos magluluto ako.
+# clips/meeting.wav	Nag-meeting kami kanina, then I'll send the report bukas ng alas tres.
+# clips/sugbo.flac	Maayong buntag sa tanan, unsa may atong hisgotan karon?

@@ -122,3 +122,94 @@ punctuation. Code switching does not change this rule:
   could switch tokens mid-utterance and revise text you already saw.
 - Use `-l taglish` or `-l bislish` for the steadiest output. The steering
   prompt applies until the stream has its own confirmed history.
+
+## Benchmarking on Apple Silicon
+
+`scripts/ph-bench.ts` builds a release binary with
+`zig build -Doptimize=fast -Daccelerate=true -Dmetal=true` (plain
+`-Doptimize=fast` elsewhere, or with `--cpu-only`) and runs `asr eval` for
+every model and set, one at a time so a 16 GB machine never holds two models.
+It records WER, CER, the S/I/D counts, real-time factor and peak resident
+memory from `/usr/bin/time`.
+
+```bash
+# FLEURS fil_ph and ceb_ph test splits from Hugging Face, into bench/ph/data
+bun scripts/ph-bench.ts prepare --download
+# or reuse a FLEURS copy you already have
+bun scripts/ph-bench.ts prepare --fleurs ~/datasets/fleurs
+
+# small, medium and large-v3-turbo on every set that exists
+bun scripts/ph-bench.ts run --models small,medium,large-v3-turbo
+
+# a quick pass, or your own clips (see bench/ph/custom.example.tsv)
+bun scripts/ph-bench.ts run --models small --limit 25
+bun scripts/ph-bench.ts run --sets custom --custom bench/ph/data/my-clips.tsv --custom-language taglish
+```
+
+| Set | Source | Language flag |
+| --- | --- | --- |
+| `fil_ph` | FLEURS Filipino | `fil` |
+| `ceb_ph` | FLEURS Cebuano | `ceb` |
+| `en_ph` | your clips in `bench/ph/data/en_ph.tsv` | `en-PH` |
+| `taglish`, `bislish` | your clips in `bench/ph/data/<set>.tsv` | `taglish`, `bislish` |
+| `custom` | `--custom <tsv>` | `--custom-language` (default `tl,en`) |
+
+Each run writes `bench/ph/results/<time>/summary.md`, `summary.json` and one
+`asr eval --report` JSONL per model and set, with every hypothesis and its
+decoding settings. Models download on first use to
+`~/.cache/zig-speech-recognition/models` (small about 0.5 GB, medium and
+large-v3-turbo about 1.5 GB each). Audio, manifests and results stay out of
+git.
+
+RTF is processing time over audio time, so lower is faster. Compare runs
+from the same machine, thread count (`--threads`, default 8) and power
+state.
+
+## Adapting Whisper to Cebuano and Taglish with LoRA
+
+`asr train` fits a small LoRA adapter on the decoder's final cross-attention
+output projection. It runs natively, with no Python, and the adapter loads
+with `--lora` on `transcribe`, `stream`, `eval` and `serve`.
+
+1. Write a training manifest. The third column overrides `--language` per
+   row. Rows labeled `ceb` train with the Tagalog token that inference uses
+   for Cebuano, so training and decoding see the same prefix. Each clip must
+   be 30 seconds or less, and each transcript must fit the text context.
+
+   ```text
+   clips/sugbo-001.wav	Maayong buntag sa tanan, unsa may atong hisgotan karon?	ceb
+   clips/sugbo-002.wav	Wa'y problema, ugma na lang nato i-check ang schedule.	ceb
+   clips/opis-001.wav	Nag-meeting kami kanina, then I'll send the report bukas.	tl
+   ```
+
+2. Hold out separate clips for evaluation, and measure the base model first:
+
+   ```bash
+   asr eval -m small -l ceb --manifest dev.tsv --report base.jsonl
+   ```
+
+3. Train. Small is the practical base on a 16 GB Mac. Rank 8 and alpha 16
+   are the defaults.
+
+   ```bash
+   asr train -m small -l ceb --manifest train.tsv -o adapters/ceb-small.safetensors \
+     --epochs 5 --rank 8 --alpha 16 --lr 1e-3 -t 4
+   ```
+
+   `--no-spec-augment` turns off random masking and caches the frozen
+   encoder output (up to 128 MiB), which is faster for small sets but
+   overfits sooner.
+
+4. Compare with the adapter, and keep it only if held-out WER drops:
+
+   ```bash
+   asr eval -m small -l ceb --manifest dev.tsv --lora adapters/ceb-small.safetensors --report lora.jsonl
+   bun scripts/ph-bench.ts run --models small --sets custom --custom dev.tsv --custom-language ceb \
+     --lora adapters/ceb-small.safetensors
+   ```
+
+An adapter only fits the model it was trained on. It mostly corrects
+spelling and word choice the base model already almost gets right. It does
+not teach acoustics the encoder never learned, so start with clean clips
+that match how your users speak, and expect larger gains from more data than
+from more epochs.

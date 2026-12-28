@@ -31,3 +31,7 @@ coverage/
 *.profdata
 *.tmp
 *.log
+
+# Philippine benchmark audio, manifests and results (never committed)
+bench/ph/data/
+bench/ph/results/

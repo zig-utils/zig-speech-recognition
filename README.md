@@ -201,6 +201,10 @@ audio consumed before the first hypothesis and first confirmation from
 wall time, push latency, revision count, allocation traffic and peak bytes
 retained between pushes. Use real recordings to evaluate recognition quality.
 
+## Philippine languages
+
+Filipino and Tagalog (`fil`, `tl`, `fil-PH`), Cebuano (`ceb`, `bisaya`), Philippine English (`en-PH`) and Taglish or Bislish code switching (`taglish`, `bislish`, `tl,en`) work on every interface. Whisper has no Cebuano token, so Cebuano decodes with the Tagalog token and a Cebuano prompt and reports `ceb`. `asr eval -l fil` and `-l ceb` score with Filipino and Cebuano normalization. See [docs/philippine-languages.md](docs/philippine-languages.md) for language selection, scoring rules, hotwords, streaming, the benchmark script and LoRA adaptation.
+
 ## Training and evaluation
 
 Training manifests have tab-separated audio path, transcript and optional language columns. The third column overrides `--language`, which defaults to English. Each recording and reference must fit the model contexts. In evaluation manifests a trailing tab with no reference marks a silence example.
