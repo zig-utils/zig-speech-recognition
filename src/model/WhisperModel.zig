@@ -189,7 +189,12 @@ pub const WhisperModel = struct {
             h.n_audio_layer == 0 or h.n_text_layer == 0 or h.n_audio_layer > 128 or h.n_text_layer > 128 or
             h.n_mels == 0 or h.n_audio_ctx == 0 or h.n_text_ctx == 0 or h.n_vocab == 0) return error.InvalidModel;
         if (tok.tokens.len != h.n_vocab or tok.special.eot > tok.tokens.len) return error.InvalidVocabulary;
-        for (tok.tokens[0..tok.special.eot]) |piece| if (piece.len == 0) return error.InvalidVocabulary;
+        // Multilingual vocabularies keep GPT-2's unused <|endoftext|> just
+        // below their own EOT, and official ggml files store it empty.
+        const legacy_eot: ?usize = if (tok.special.is_multilingual and tok.special.eot > 0) tok.special.eot - 1 else null;
+        for (tok.tokens[0..tok.special.eot], 0..) |piece, i| {
+            if (piece.len == 0 and i != legacy_eot) return error.InvalidVocabulary;
+        }
         const enc = try a.alloc(EncoderLayer, h.n_audio_layer);
         errdefer a.free(enc);
         @memset(enc, .{});

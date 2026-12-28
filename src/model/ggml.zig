@@ -751,3 +751,29 @@ test "GGML saveToBytes + loadFromBytes round-trip with Q8_0 quantization" {
     try std.testing.expect(!borrowed.d_te.owned);
     try std.testing.expectEqual(reloaded.d_te.bytes.len, borrowed.d_te.bytes.len);
 }
+
+test "multilingual GGML vocabularies load with the empty legacy endoftext slot" {
+    const a = std.testing.allocator;
+    var synth = try wm_mod.initSynthetic(a, .{ .n_vocab = 51_865, .n_audio_ctx = 8, .n_audio_state = 16, .n_audio_head = 2, .n_audio_layer = 1, .n_text_ctx = 16, .n_text_state = 16, .n_text_head = 2, .n_text_layer = 1, .n_mels = 80 });
+    defer synth.deinit(a);
+    const sp = synth.tokenizer.special;
+    try std.testing.expect(sp.is_multilingual);
+    // Official multilingual ggml-*.bin files store GPT-2's <|endoftext|>
+    // (50256) as an empty string. Multilingual Whisper ends text at 50257.
+    const legacy = sp.eot - 1;
+    a.free(synth.tokenizer.tokens[legacy]);
+    synth.tokenizer.tokens[legacy] = &.{};
+    const blob = try saveToBytes(a, &synth, .f32);
+    defer a.free(blob);
+    var loaded = try loadFromBytes(a, blob);
+    defer loaded.deinit(a);
+    try std.testing.expectEqual(@as(usize, 0), loaded.tokenizer.tokenBytes(legacy).len);
+    try std.testing.expectEqual(sp.languageToken("tl"), loaded.tokenizer.special.languageToken("fil-PH"));
+
+    // Any other empty text piece is still an incomplete vocabulary.
+    a.free(synth.tokenizer.tokens[100]);
+    synth.tokenizer.tokens[100] = &.{};
+    const broken = try saveToBytes(a, &synth, .f32);
+    defer a.free(broken);
+    try std.testing.expectError(error.InvalidVocabulary, loadFromBytes(a, broken));
+}

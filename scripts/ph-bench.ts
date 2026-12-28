@@ -215,6 +215,8 @@ async function bench(flags: Map<string, string>): Promise<void> {
       const cmd = [...timeArgs, exe, 'eval', '--json', '--manifest', manifest, '-m', model, '-l', set.language, '-t', threads, '--report', report]
       if (flags.get('lora'))
         cmd.push('--lora', flags.get('lora')!)
+      if (flags.has('without-timestamps'))
+        cmd.push('--without-timestamps')
       console.error(`$ ${cmd.slice(timeArgs.length).join(' ')}`)
       const started = performance.now()
       const res = await run(cmd)
@@ -245,7 +247,7 @@ async function bench(flags: Map<string, string>): Promise<void> {
       console.error(`  WER ${(row.wer * 100).toFixed(2)}%  CER ${(row.cer * 100).toFixed(2)}%  RTF ${row.rtf.toFixed(3)}  peak ${row.peak_rss_mb?.toFixed(0) ?? 'n/a'} MB`)
     }
   }
-  const host = { platform: process.platform, arch: process.arch, threads: Number(threads), limit: limit || null, accelerate: process.platform === 'darwin' && process.arch === 'arm64' && !flags.has('cpu-only') }
+  const host = { platform: process.platform, arch: process.arch, threads: Number(threads), limit: limit || null, without_timestamps: flags.has('without-timestamps'), accelerate: process.platform === 'darwin' && process.arch === 'arm64' && !flags.has('cpu-only') }
   writeFileSync(join(outDir, 'summary.json'), `${JSON.stringify({ host, rows }, null, 2)}\n`)
   writeFileSync(join(outDir, 'summary.md'), table(rows))
   process.stdout.write(table(rows))
@@ -257,7 +259,8 @@ function help(): void {
   bun scripts/ph-bench.ts prepare (--download | --fleurs <dir>) [--configs fil_ph,ceb_ph] [--split test]
   bun scripts/ph-bench.ts run [--models small,medium,large-v3-turbo] [--sets fil_ph,ceb_ph,en_ph,taglish,custom]
                               [--custom <tsv> --custom-language <lang>] [--limit N] [--threads 8]
-                              [--lora adapter.safetensors] [--no-build] [--cpu-only] [--asr <binary>]
+                              [--lora adapter.safetensors] [--without-timestamps]
+                              [--no-build] [--cpu-only] [--asr <binary>]
   bun scripts/ph-bench.ts list
 `)
 }
