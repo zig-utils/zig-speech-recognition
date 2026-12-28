@@ -40,7 +40,14 @@ pub fn validateSearch(beam: usize, best: usize, patience: f32, temp: f32) !void 
     if (beam < 1 or beam > 8 or best < 1 or best > 32 or !(patience >= 1 and patience <= 10) or !(temp >= 0 and temp <= 2)) return error.InvalidArgument;
 }
 
+pub fn validateSchedule(beam: usize, best: usize, patience: f32, temp: f32, fallback: bool) !void {
+    try validateSearch(beam, best, patience, temp);
+    if ((beam > 1 and temp > 0) or (patience != 1 and beam == 1) or (best > 1 and temp == 0 and !fallback)) return error.InvalidArgument;
+}
+
 pub const DecodeOptions = struct {
+    seed: u64 = 0,
+    window_offset: u64 = 0,
     task: Task = .transcribe,
     /// Optional 2-letter language code ("en", "de", ...); null = auto-detect.
     language: ?[]const u8 = null,
@@ -485,7 +492,7 @@ pub fn decodeWithScratch(allocator: std.mem.Allocator, model: *const WhisperMode
     const sp = model.tokenizer.special;
 
     try validateLanguage(model, opts.language, opts.task);
-    try validateSearch(opts.beam_size, opts.best_of, opts.patience, opts.temperature);
+    try validateSchedule(opts.beam_size, opts.best_of, opts.patience, opts.temperature, opts.temperature_fallback);
     // 1. Resolve or detect language
     var lang_code: []const u8 = "en";
     var lang_prob: f32 = 1.0;
@@ -550,19 +557,10 @@ pub fn decodeWithScratch(allocator: std.mem.Allocator, model: *const WhisperMode
         const n_samples: usize = if (temp > 0.0 and opts.best_of > 1) opts.best_of else 1;
         var attempt: ?DecodedChunk = null;
         errdefer if (attempt) |at| at.deinit(allocator);
-        for (0..n_samples) |si| {
-            try opts.checkCancelled();
-            const cand = try decodeOnce(scratch, allocator, model, cross_kv, prompt, lang_code, lang_prob, audio_duration_ms, temp, ti * 31 + si, opts);
-            if (attempt) |prev| {
-                if (prefer(cand, prev, opts)) {
-                    prev.deinit(allocator);
-                    attempt = cand;
-                } else {
-                    cand.deinit(allocator);
-                }
-            } else {
-                attempt = cand;
-            }
+        if (n_samples == 1) {
+            attempt = try decodeOnce(scratch, allocator, model, cross_kv, prompt, lang_code, lang_prob, audio_duration_ms, temp, streamSeed(opts, ti, 0), opts);
+        } else {
+            attempt = try sampleBatch(scratch, allocator, model, cross_kv, prompt, lang_code, lang_prob, audio_duration_ms, temp, ti, opts);
         }
         const cur = attempt.?;
 
@@ -633,6 +631,101 @@ pub fn validateDraft(target: *const WhisperModel, draft: *const WhisperModel) !v
     }
 }
 
+// One byte covers every (temperature, candidate) pair in a schedule.
+// Window positions are absolute input sample offsets.
+fn streamSeed(opts: DecodeOptions, attempt: usize, candidate: usize) u64 {
+    const index = (opts.window_offset << 8) | @as(u64, attempt * 32 + candidate);
+    return 0x9e37_79b9_7f4a_7c15 ^ opts.seed ^ (index *% 1337);
+}
+
+fn sampleBatch(scratch: *Scratch, a: std.mem.Allocator, model: *const WhisperModel, cross: *const CrossKVCache, prompt: []const u32, lang: []const u8, lang_prob: f32, audio_ms: u32, temp: f32, ti: usize, opts: DecodeOptions) !DecodedChunk {
+    const h = model.hparams;
+    const store = &scratch.beam;
+    const cap = h.n_text_ctx - prompt.len;
+    const cost = @as(usize, 8) * h.n_text_layer * h.n_text_state * cap + 4 * h.n_vocab;
+    const width: usize = @min(opts.best_of, 4, @max(1, (128 * 1024 * 1024) / cost));
+    try store.scores.resize(a, width * h.n_vocab);
+    try store.rows.resize(a, 2 * width * h.n_text_state);
+    scratch.kv.?.truncate(prompt.len);
+    var best: ?DecodedChunk = null;
+    errdefer if (best) |b| b.deinit(a);
+    var base: usize = 0;
+    while (base < opts.best_of) : (base += width) {
+        const count = @min(width, opts.best_of - base);
+        var random: [4]std.Random.DefaultPrng = undefined;
+        var indices: [4]usize = undefined;
+        var ended: [4]bool = @splat(false);
+        var pages: [4]usize = @splat(@min(cap, opts.max_tokens));
+        for (0..count) |i| {
+            const b = &store.beams[i];
+            if (b.kv) |*c| c.reset();
+            b.tokens.clearRetainingCapacity();
+            b.probs.clearRetainingCapacity();
+            b.hw_state = 0;
+            b.score = 0;
+            random[i] = std.Random.DefaultPrng.init(streamSeed(opts, ti, base + i));
+            indices[i] = i;
+            @memcpy(store.scores.items[i * h.n_vocab ..][0..h.n_vocab], scratch.scores[0..h.n_vocab]);
+        }
+        var active: usize = count;
+        while (active != 0) {
+            try opts.checkCancelled();
+            var ids: [4]u32 = undefined;
+            var kvs: [4]*SelfKVCache = undefined;
+            var n: usize = 0;
+            var start: usize = h.n_vocab;
+            var end: usize = 0;
+            for (0..active) |row| {
+                const i = indices[row];
+                const b = &store.beams[i];
+                const logits = store.scores.items[row * h.n_vocab ..][0..h.n_vocab];
+                applyRules(model, logits, b.tokens.items, opts, audio_ms, b.hw_state);
+                const pick = pickToken(logits, temp, random[i].random());
+                b.score += pick.logprob;
+                if (pick.id == model.tokenizer.special.eot) {
+                    ended[i] = true;
+                    continue;
+                }
+                try b.tokens.append(a, pick.id);
+                try b.probs.append(a, @exp(pick.logprob));
+                b.hw_state = hotwordStep(opts, b.hw_state, pick.id);
+                if (hasRepetitionLoop(b.tokens.items)) continue;
+                if (b.tokens.items.len == pages[i]) {
+                    if (pages[i] == cap) continue;
+                    const more = opts.on_page orelse continue;
+                    if (!more(b.tokens.items, b.probs.items)) continue;
+                    pages[i] += @min(cap - pages[i], opts.max_tokens);
+                }
+                try ensureSuffix(a, &b.kv, &scratch.kv.?, b.tokens.items.len, cap);
+                const vr = computeVocabRange(model, b.tokens.items, opts, audio_ms);
+                start = @min(start, vr.start);
+                end = @max(end, vr.end);
+                indices[n] = i;
+                ids[n] = pick.id;
+                kvs[n] = &b.kv.?;
+                n += 1;
+            }
+            active = n;
+            if (n != 0) try engine.decodeBeams(a, &store.ws, model, ids[0..n], cross, &scratch.kv.?, store.scores.items[0 .. n * h.n_vocab], start, end, opts.n_threads, .{ .suffixes = kvs[0..n], .kv_rows = store.rows.items });
+        }
+        // Compare in candidate order so ties match serial sampling.
+        for (0..count) |i| {
+            const b = &store.beams[i];
+            const text = try model.tokenizer.decode(a, b.tokens.items);
+            errdefer a.free(text);
+            const tokens = try a.dupe(u32, b.tokens.items);
+            errdefer a.free(tokens);
+            const loop = hasRepetitionLoop(tokens);
+            const cand = DecodedChunk{ .tokens = tokens, .token_probs = try a.dupe(f32, b.probs.items), .text = text, .language = lang, .language_prob = lang_prob, .avg_logprob = averageScore(b.score, tokens.len, ended[i]), .reached_limit = !ended[i] and tokens.len == pages[i], .stopped_on_loop = loop, .no_speech_prob = scratch.silence, .compression_ratio = compressionRatio(a, text), .temperature_used = temp, .fallback_triggered = temp >= 0.5 or loop };
+            if (best == null or prefer(cand, best.?, opts)) {
+                if (best) |old| old.deinit(a);
+                best = cand;
+            } else cand.deinit(a);
+        }
+    }
+    return best.?;
+}
+
 fn decodeOnce(
     scratch: *Scratch,
     allocator: std.mem.Allocator,
@@ -643,7 +736,7 @@ fn decodeOnce(
     lang_prob: f32,
     audio_duration_ms: u32,
     temp: f32,
-    seed_salt: usize,
+    seed_salt: u64,
     opts: DecodeOptions,
 ) !DecodedChunk {
     // Use lossless speculative decoding when temp == 0, beam_size == 1, and a draft model is attached!
@@ -668,7 +761,7 @@ fn decodeOnce(
     var probs: std.ArrayList(f32) = .empty;
     errdefer probs.deinit(allocator);
 
-    var prng = std.Random.DefaultPrng.init(0x9e37_79b9_7f4a_7c15 ^ @as(u64, seed_salt) * 1337);
+    var prng = std.Random.DefaultPrng.init(seed_salt);
     const rng = prng.random();
     var sum_logprob: f64 = 0.0;
     var ended = false;
@@ -1228,9 +1321,10 @@ fn computeNoSpeechProb(logits: []const f32, no_speech_id: u32) f32 {
 fn pickToken(logits: []const f32, temp: f32, rng: std.Random) struct { id: u32, logprob: f32 } {
     // Fast SIMD max + SIMD-block argmax locate
     const max_v = simdMax(logits);
-    const max_i = simdLocateMax(logits, max_v);
+
     // Prune negligible logits (`v < max_v - 22.0` contributes < 2.8e-10) via SIMD block skip!
-    if (temp <= 1e-4) {
+    if (temp == 0) {
+        const max_i = simdLocateMax(logits, max_v);
         const sum = simdPrunedExpSum(logits, max_v, max_v - 22.0);
         const lp: f32 = @floatCast(-@log(sum));
         return .{ .id = @intCast(max_i), .logprob = lp };
@@ -1256,7 +1350,7 @@ fn pickToken(logits: []const f32, temp: f32, rng: std.Random) struct { id: u32, 
     }
     const r = rng.float(f64) * sum;
     var acc: f64 = 0.0;
-    var chosen: usize = max_i;
+    var chosen: usize = logits.len;
     i = 0;
     blk_choose: {
         while (i + VecLen <= logits.len) : (i += VecLen) {
@@ -1284,7 +1378,8 @@ fn pickToken(logits: []const f32, temp: f32, rng: std.Random) struct { id: u32, 
         }
     }
     // Logprob under unscaled distribution (SIMD-block pruned tail)
-    const raw_sum = simdPrunedExpSum(logits, max_v, max_v - 22.0);
+    if (chosen == logits.len) chosen = simdLocateMax(logits, max_v);
+    const raw_sum = if (temp == 1) sum else simdPrunedExpSum(logits, max_v, max_v - 22.0);
     const lp: f32 = @floatCast(@as(f64, logits[chosen] - max_v) - @log(raw_sum));
     return .{ .id = @intCast(chosen), .logprob = lp };
 }
@@ -1400,6 +1495,26 @@ test "draft and greedy agree on budgets, log probabilities and loop rollback" {
     var ref: [128]f32 = undefined;
     try engine.decodeTokens(a, &m, &.{ sp.sot, sp.no_timestamps }, &cross, &cache, &ref, true, null, 1);
     const silence = computeNoSpeechProb(ref[0..64], sp.no_speech);
+    {
+        var storage: Scratch = .{};
+        defer storage.deinit(a);
+        const prompt = &[_]u32{ sp.sot, sp.no_timestamps };
+        const opts = DecodeOptions{ .without_timestamps = true, .n_threads = 1, .best_of = 7, .max_tokens = 5, .temperature = 1 };
+        try storage.prefill(a, &m, &cross, prompt, 1);
+        const batch = try sampleBatch(&storage, a, &m, &cross, prompt, "en", 1, 100, 1, 1, opts);
+        defer batch.deinit(a);
+        var best: ?DecodedChunk = null;
+        defer if (best) |chunk| chunk.deinit(a);
+        for (0..opts.best_of) |i| {
+            const cand = try decodeOnce(&storage, a, &m, &cross, prompt, "en", 1, 100, 1, streamSeed(opts, 1, i), opts);
+            if (best == null or prefer(cand, best.?, opts)) {
+                if (best) |chunk| chunk.deinit(a);
+                best = cand;
+            } else cand.deinit(a);
+        }
+        try std.testing.expectEqualSlices(u32, best.?.tokens, batch.tokens);
+        try std.testing.expectApproxEqAbs(best.?.avg_logprob, batch.avg_logprob, 0.00001);
+    }
     for ([_]usize{ 1, 3 }) |width| {
         const decoded = try decodeChunk(a, &m, &cross, 100, .{ .beam_size = width, .without_timestamps = true, .n_threads = 1, .temperature_fallback = false });
         defer decoded.deinit(a);
@@ -1445,4 +1560,16 @@ test "search bounds reject narrowing and nonfinite patience" {
     try std.testing.expectError(error.InvalidArgument, validateSearch(9, 1, 1, 0));
     try std.testing.expectError(error.InvalidArgument, validateSearch(1, 33, 1, 0));
     for ([_]f32{ 0.5, 11, std.math.inf(f32), std.math.nan(f32) }) |p| try std.testing.expectError(error.InvalidArgument, validateSearch(1, 1, p, 0));
+}
+
+test "sampling seeds separate windows, temperatures and all 32 draws" {
+    var seen: std.AutoHashMapUnmanaged(u64, void) = .empty;
+    defer seen.deinit(std.testing.allocator);
+    for (0..2) |window| for (0..6) |ti| for (0..32) |si| {
+        const seed = streamSeed(.{ .seed = 42, .window_offset = window }, ti, si);
+        try std.testing.expect(!(try seen.getOrPut(std.testing.allocator, seed)).found_existing);
+    };
+    try std.testing.expectError(error.InvalidArgument, validateSchedule(2, 1, 1, 0.2, true));
+    try std.testing.expectError(error.InvalidArgument, validateSchedule(1, 3, 1, 0, false));
+    try validateSchedule(2, 3, 1, 0, true);
 }

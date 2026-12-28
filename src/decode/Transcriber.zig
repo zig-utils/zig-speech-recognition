@@ -117,6 +117,7 @@ pub const TranscribeOptions = struct {
     hotword_boost: f32 = 2.5,
     beam_size: usize = 1,
     best_of: usize = 1,
+    seed: u64 = 0,
     max_tokens: usize = 224,
     patience: f32 = 1.0,
     repetition_penalty: f32 = 1.0,
@@ -204,7 +205,7 @@ pub const Session = struct {
     pub fn init(allocator: std.mem.Allocator, model: *const wm_mod.WhisperModel, opts: TranscribeOptions) !Session {
         if (opts.max_tokens == 0 or (opts.callback_only and opts.segment_cb == null)) return error.InvalidArgument;
         try decoder.validateLanguage(model, opts.language, opts.task);
-        try decoder.validateSearch(opts.beam_size, opts.best_of, opts.patience, opts.temperature);
+        try decoder.validateSchedule(opts.beam_size, opts.best_of, opts.patience, opts.temperature, opts.temperature_fallback);
         var vad_opts = opts.vad;
         const context_ms = @min(@as(u32, 30000), @as(u32, model.hparams.n_audio_ctx) * 20);
         if (context_ms < 25) return error.InvalidModel;
@@ -377,6 +378,8 @@ pub const Session = struct {
                 .language = if (std.mem.eql(u8, self.detected_lang, "und")) opts.language else self.detected_lang,
                 .beam_size = opts.beam_size,
                 .best_of = opts.best_of,
+                .seed = opts.seed,
+                .window_offset = span.start_sample,
                 .max_tokens = opts.max_tokens,
                 .cancelled = opts.cancelled,
                 .patience = opts.patience,
