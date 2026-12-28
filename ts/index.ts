@@ -155,6 +155,8 @@ export type QuantType = 'f32' | 'f16' | 'bf16' | 'q8_0' | 'q5_1' | 'q5_0' | 'q4_
 export type OutputFormat = 'txt' | 'json' | 'verbose_json' | 'jsonl' | 'md' | 'html' | 'srt' | 'vtt' | 'tsv' | 'csv' | 'lrc' | 'ass'
 
 export interface TranscribeOptions {
+  seed?: bigint
+  trackId?: number
   task?: 'transcribe' | 'translate'
   beamSize?: number
   bestOf?: number
@@ -218,6 +220,11 @@ export interface TranscriptSegment {
 }
 
 export interface StageTimings {
+  wall_ms: number
+  input_ms: number
+  queue_ms: number
+  publish_ms: number
+  inference_ms: number
   vad_ms: number
   mel_ms: number
   encode_ms: number
@@ -281,11 +288,16 @@ function checkAudio(sampleRate: number, channels: number) {
 // 80: f32 patience, hotword_boost
 // 88: u32 vad_min_silence_ms, vad_speech_pad_ms
 function packOptions(opts?: TranscribeOptions): { buf: Uint8Array, refs: Uint8Array[] } {
-  const buf = new Uint8Array(96)
+  const buf = new Uint8Array(112)
   const view = new DataView(buf.buffer)
   const refs: Uint8Array[] = []
 
-  view.setUint32(0, 96, true)
+  view.setUint32(0, buf.byteLength, true)
+  const seed = opts?.seed ?? 0n
+  if (seed < 0n || seed > 0xffffffffffffffffn) throw new RangeError('Invalid seed')
+  view.setBigUint64(96, seed, true)
+  view.setUint32(104, opts?.format ? 0 : 1, true)
+  view.setUint32(108, integer('trackId', opts?.trackId ?? 0), true)
   buf[4] = opts?.task === 'translate' ? 1 : 0
   integer('maxLineWidth', opts?.maxLineWidth ?? 42)
   integer('maxWordsPerCue', opts?.maxWordsPerCue ?? 0)

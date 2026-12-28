@@ -52,6 +52,17 @@ typedef struct zsr_transcribe_options_v1 {
     uint32_t vad_speech_pad_ms;   /* VAD padding around speech spans in ms (0 = default 200) */
 } zsr_transcribe_options_v1;
 
+/* Optional extension. Initialize base with zsr_default_options_v1(), set
+ * base.size to sizeof(zsr_extended_options_v1), and pass &options.base.
+ * Mode 0 supplies both representations, 1 only JSON, 2 only native fields.
+ * Native mode can still render verbose_json on demand through result_format. */
+typedef struct zsr_extended_options_v1 {
+    zsr_transcribe_options_v1 base;
+    uint64_t seed;
+    uint32_t result_mode;
+    uint32_t track_id; /* zero selects the first supported track */
+} zsr_extended_options_v1;
+
 typedef struct zsr_word_v1 {
     const char *text;
     size_t text_len;

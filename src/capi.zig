@@ -50,6 +50,22 @@ comptime {
     }
 }
 
+const ExtendedOptions = extern struct {
+    base: TranscribeOptionsC,
+    seed: u64,
+    result_mode: u32,
+    track_id: u32,
+};
+const Mode = enum(u32) { both, json, native };
+fn extension(opts: ?*const TranscribeOptionsC) ?*const ExtendedOptions {
+    const c = opts orelse return null;
+    if (c.size < @sizeOf(ExtendedOptions)) return null;
+    return @fieldParentPtr("base", c);
+}
+fn resultMode(opts: ?*const TranscribeOptionsC) Mode {
+    return if (extension(opts)) |ex| @fromBackingInt(@intCast(ex.result_mode)) else .both;
+}
+
 pub const WordC = extern struct {
     text: [*]const u8,
     text_len: usize,
@@ -107,6 +123,7 @@ pub const StreamHandle = struct {
 
 const OwnedResult = struct {
     c_res: ResultC,
+    mode: Mode = .both,
     task: []const u8,
     timings: speech.decode.Transcriber.StageTimings,
     compression: []f32,
@@ -148,7 +165,7 @@ fn mapError(err: anyerror) Status {
         error.InvalidAudio, error.StreamTooLong, error.AudioTooShort, error.InvalidAudioFormat, error.TruncatedPcmFrame, error.AudioTooLarge => .invalid_audio,
         error.MissingVocabulary, error.InvalidVocabulary, error.MissingLoraAlpha, error.InvalidLoraAlpha, error.InvalidLoraRank, error.NoMatchingAdapters, error.MissingAdapterPair, error.AdapterShapeMismatch, error.InvalidAdapterName, error.IncompleteAdapterSet, error.DuplicateAdapter, error.InvalidModel, error.InvalidGgml, error.InvalidGguf, error.InvalidSafetensors => .invalid_model,
         error.UnsupportedAdapterTarget, error.UnsupportedAdapterFormat, error.UnsupportedDtype, error.UnsupportedFormat, error.UnsupportedQuantType => .unsupported,
-        error.UnsupportedLanguage, error.UnsupportedTask, error.InvalidVadOptions, error.StreamFormatChanged, error.InvalidOptionsSize, error.InvalidUtf8, error.UnmappedByte, error.InvalidRedactionCategory, error.InvalidArgument => .invalid_argument,
+        error.UnsupportedLanguage, error.UnsupportedTask, error.TrackNotFound, error.InvalidVadOptions, error.StreamFormatChanged, error.InvalidOptionsSize, error.InvalidUtf8, error.UnmappedByte, error.InvalidRedactionCategory, error.InvalidArgument => .invalid_argument,
         else => .io_error,
     };
 }
@@ -377,6 +394,10 @@ fn parseCOpts(
 ) !speech.TranscribeOptions {
     var out = speech.TranscribeOptions{};
     const c = opts_ptr orelse return out;
+    if (extension(c)) |ex| {
+        if (ex.result_mode > 2) return error.InvalidArgument;
+        out.seed = ex.seed;
+    }
     if (c.task > 1) return error.InvalidArgument;
     out.task = if (c.task == 1) .translate else .transcribe;
     out.beam_size = if (c.beam_size == 0) 1 else c.beam_size;
@@ -428,6 +449,18 @@ fn parseCOpts(
 }
 
 fn buildOwnedResult(a: std.mem.Allocator, tr: speech.Transcript) !*OwnedResult {
+    return buildResult(a, tr, .both);
+}
+
+fn buildResult(a: std.mem.Allocator, full: speech.Transcript, mode: Mode) !*OwnedResult {
+    const json_z = if (mode == .native) try dupeZ(a, "") else try speech.formats.renderVerboseJsonZ(a, full);
+    errdefer a.free(json_z);
+    var tr = full;
+    if (mode == .json) {
+        tr.text = &.{};
+        tr.language = &.{};
+        tr.segments = &.{};
+    }
     const owned = try a.create(OwnedResult);
     errdefer a.destroy(owned);
 
@@ -435,11 +468,6 @@ fn buildOwnedResult(a: std.mem.Allocator, tr: speech.Transcript) !*OwnedResult {
     errdefer a.free(text_z);
     const lang_z = try dupeZ(a, tr.language);
     errdefer a.free(lang_z);
-    const json_raw = try speech.formats.renderVerboseJson(a, tr);
-    defer a.free(json_raw);
-    const json_z = try dupeZ(a, json_raw);
-    errdefer a.free(json_z);
-
     const segments = try a.alloc(SegmentC, tr.segments.len);
     errdefer a.free(segments);
     const seg_strs = try a.alloc([:0]u8, tr.segments.len);
@@ -500,6 +528,7 @@ fn buildOwnedResult(a: std.mem.Allocator, tr: speech.Transcript) !*OwnedResult {
     }
 
     owned.* = .{
+        .mode = mode,
         .task = tr.task,
         .timings = tr.timings,
         .compression = compression,
@@ -532,6 +561,7 @@ fn buildOwnedResult(a: std.mem.Allocator, tr: speech.Transcript) !*OwnedResult {
 fn parsePreprocessOpts(opts_ptr: ?*const TranscribeOptionsC) speech.audio.ingest.PreprocessOptions {
     const c = opts_ptr orelse return .{};
     return .{
+        .track_id = if (extension(c)) |ex| if (ex.track_id != 0) ex.track_id else null else null,
         .remove_dc = true,
         .highpass_80hz = c.highpass != 0,
         .normalize_rms = c.normalize != 0,
@@ -566,7 +596,7 @@ export fn zsr_transcribe_pcm_f32_v1(
     const tr = speech.decode.Transcriber.transcribe(a, &h.model, .{ .f32_pcm = .{ .samples = s[0..sample_count], .rate = sample_rate, .channels = channels } }, parsePreprocessOpts(opts), t_opts) catch |err| return mapError(err);
     defer tr.deinit(a);
 
-    const owned = buildOwnedResult(a, tr) catch |err| return mapError(err);
+    const owned = buildResult(a, tr, resultMode(opts)) catch |err| return mapError(err);
     out.* = &owned.c_res;
     return .ok;
 }
@@ -600,7 +630,7 @@ export fn zsr_transcribe_pcm_s16le_v1(
     const tr = speech.decode.Transcriber.transcribe(a, &h.model, .{ .s16le = .{ .bytes = bytes, .rate = sample_rate, .channels = channels } }, parsePreprocessOpts(opts), t_opts) catch |err| return mapError(err);
     defer tr.deinit(a);
 
-    const owned = buildOwnedResult(a, tr) catch |err| return mapError(err);
+    const owned = buildResult(a, tr, resultMode(opts)) catch |err| return mapError(err);
     out.* = &owned.c_res;
     return .ok;
 }
@@ -624,6 +654,7 @@ export fn zsr_result_format_v1(
     const out_fmt = speech.OutputFormat.fromName(fp[0..format_len]) orelse return mapError(error.UnsupportedFormat);
     const a = capiAllocator();
     const owned: *const OwnedResult = @fieldParentPtr("c_res", r);
+    if (owned.mode == .json and out_fmt != .verbose_json) return mapError(error.UnsupportedFormat);
     if (out_fmt == .txt) {
         const z = a.allocSentinel(u8, owned.text_z.len + 1, 0) catch return mapError(error.OutOfMemory);
         @memcpy(z[0..owned.text_z.len], owned.text_z);
@@ -632,7 +663,7 @@ export fn zsr_result_format_v1(
         ol.* = z.len;
         return .ok;
     }
-    if (out_fmt == .verbose_json) {
+    if (out_fmt == .verbose_json and owned.mode != .native) {
         const z = dupeZ(a, owned.json_z) catch |err| return mapError(err);
         ot.* = z.ptr;
         ol.* = z.len;
@@ -723,7 +754,7 @@ export fn zsr_transcribe_bytes_v1(
     const tr = speech.decode.Transcriber.transcribe(a, &h.model, .{ .bytes = d[0..data_len] }, parsePreprocessOpts(opts), t_opts) catch |err| return mapError(err);
     defer tr.deinit(a);
 
-    const owned = buildOwnedResult(a, tr) catch |err| return mapError(err);
+    const owned = buildResult(a, tr, resultMode(opts)) catch |err| return mapError(err);
     out.* = &owned.c_res;
     return .ok;
 }
@@ -757,7 +788,7 @@ export fn zsr_transcribe_file_v1(
     const tr = speech.decode.Transcriber.transcribe(a, &h.model, .{ .file = .{ .io = threaded.io(), .path = p[0..path_len] } }, parsePreprocessOpts(opts), t_opts) catch |err| return mapError(err);
     defer tr.deinit(a);
 
-    const owned = buildOwnedResult(a, tr) catch |err| return mapError(err);
+    const owned = buildResult(a, tr, resultMode(opts)) catch |err| return mapError(err);
     out.* = &owned.c_res;
     return .ok;
 }

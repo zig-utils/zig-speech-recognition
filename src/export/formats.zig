@@ -337,6 +337,18 @@ pub fn renderJson(allocator: std.mem.Allocator, t: Transcript) ![]u8 {
 }
 
 pub fn renderVerboseJson(allocator: std.mem.Allocator, t: Transcript) ![]u8 {
+    var out = try verboseBuffer(allocator, t);
+    errdefer out.deinit(allocator);
+    return out.toOwnedSlice(allocator);
+}
+
+pub fn renderVerboseJsonZ(allocator: std.mem.Allocator, t: Transcript) ![:0]u8 {
+    var out = try verboseBuffer(allocator, t);
+    errdefer out.deinit(allocator);
+    return out.toOwnedSliceSentinel(allocator, 0);
+}
+
+fn verboseBuffer(allocator: std.mem.Allocator, t: Transcript) !std.ArrayList(u8) {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(allocator);
     try out.ensureTotalCapacity(allocator, 384 + t.text.len * 2 + t.segments.len * 192);
@@ -429,7 +441,7 @@ pub fn renderVerboseJson(allocator: std.mem.Allocator, t: Transcript) ![]u8 {
         }
     }
     try out.appendSlice(allocator, "]}\n");
-    return out.toOwnedSlice(allocator);
+    return out;
 }
 
 fn formatTimestamp(buf: []u8, ms: u32, sep: u8) []const u8 {
