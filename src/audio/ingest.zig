@@ -354,6 +354,7 @@ const Sink = struct {
 
     fn drain(self: *Sink, final: bool) !void {
         const n = self.stream.available(final);
+        defer self.stream.compact();
         if (self.target) |target| {
             var left = n;
             while (left > 0) {
@@ -944,46 +945,77 @@ pub const PcmStream = struct {
     pending: std.ArrayList(u8) = .empty,
     frames: std.ArrayList(f32) = .empty,
     phase: usize = 0,
+    converted: std.ArrayList(f32) = .empty,
+    kernels: []f64 = &.{},
+    phase_step: usize = 1,
 
     pub fn deinit(self: *PcmStream, a: std.mem.Allocator) void {
         if (self.filter) |*f| f.deinit();
         self.pending.deinit(a);
         self.frames.deinit(a);
+        self.converted.deinit(a);
+        a.free(self.kernels);
         self.* = .{};
     }
 
     fn configure(self: *PcmStream, a: std.mem.Allocator, rate: u32, channels: u8) !void {
         if (rate == 0 or channels == 0) return error.InvalidAudioFormat;
         if (self.rate == 0) {
-            if (rate != TARGET_SAMPLE_RATE) self.filter = try audio.processing.Resampler.init(a, rate, TARGET_SAMPLE_RATE, 1, .best);
+            if (rate != TARGET_SAMPLE_RATE) {
+                var filter = try audio.processing.Resampler.init(a, rate, TARGET_SAMPLE_RATE, 1, .best);
+                errdefer filter.deinit();
+                self.phase_step = std.math.gcd(rate, TARGET_SAMPLE_RATE);
+                const phases = TARGET_SAMPLE_RATE / self.phase_step;
+                const width = filter.effective_half_taps * 2;
+                // Keep unusual, relatively prime rates on the direct path.
+                if (phases * width <= 32768) {
+                    self.kernels = try a.alloc(f64, phases * width);
+                    for (0..phases) |i| {
+                        const frac = @as(f64, @floatFromInt(i)) / @as(f64, @floatFromInt(phases));
+                        for (0..width) |tap| self.kernels[i * width + tap] = coefficient(filter.sinc_table.?, tap + 1, frac);
+                    }
+                }
+                self.filter = filter;
+            }
             self.rate = rate;
             self.channels = channels;
         } else if (self.rate != rate or self.channels != channels) return error.StreamFormatChanged;
     }
 
     pub fn push(self: *PcmStream, a: std.mem.Allocator, bytes: []const u8, rate: u32, channels: u8) ![]f32 {
-        try self.configure(a, rate, channels);
-        // Whole mono frames need no interleaving queue or resampler.
-        if (rate == TARGET_SAMPLE_RATE and channels == 1 and self.pending.items.len == 0 and bytes.len != 0 and bytes.len % 2 == 0) {
-            const mono = try fromRawS16Le(a, bytes, rate, channels, .{ .remove_dc = false });
-            return mono.samples;
-        }
-        try self.pending.appendSlice(a, bytes);
-        const stride = @as(usize, channels) * 2;
-        const count = self.pending.items.len / stride;
-        try self.frames.ensureUnusedCapacity(a, count);
-        for (0..count) |i| {
-            var sum: i32 = 0;
-            for (0..channels) |c| sum += std.mem.readInt(i16, self.pending.items[i * stride + c * 2 ..][0..2], .little);
-            self.frames.appendAssumeCapacity(@as(f32, @floatFromInt(sum)) / (32768.0 * @as(f32, @floatFromInt(channels))));
-        }
-        discard(u8, &self.pending, count * stride);
-        return self.emit(a, false);
+        _ = try self.pushBorrowed(a, bytes, rate, channels);
+        return self.converted.toOwnedSlice(a);
     }
 
-    fn discard(comptime T: type, list: *std.ArrayList(T), n: usize) void {
-        std.mem.copyForwards(T, list.items[0 .. list.items.len - n], list.items[n..]);
-        list.items.len -= n;
+    /// Valid until the next operation. Only incomplete interleaved frames
+    /// need copying before conversion, including on odd byte boundaries.
+    pub fn pushBorrowed(self: *PcmStream, a: std.mem.Allocator, bytes: []const u8, rate: u32, channels: u8) ![]const f32 {
+        try self.configure(a, rate, channels);
+        const stride = @as(usize, channels) * 2;
+        var rest = bytes;
+        if (self.pending.items.len != 0) {
+            const n = @min(rest.len, stride - self.pending.items.len);
+            try self.pending.appendSlice(a, rest[0..n]);
+            rest = rest[n..];
+            if (self.pending.items.len == stride) {
+                downmixS16(try self.frames.addManyAsSlice(a, 1), self.pending.items, channels);
+                self.pending.clearRetainingCapacity();
+            }
+        }
+        const count = rest.len / stride;
+        if (count != 0) downmixS16(try self.frames.addManyAsSlice(a, count), rest[0 .. count * stride], channels);
+        try self.pending.appendSlice(a, rest[count * stride ..]);
+        try self.converted.resize(a, self.available(false));
+        self.render(self.converted.items);
+        self.compact();
+        return self.converted.items;
+    }
+
+    fn coefficient(table: []const f32, offset: usize, frac: f64) f64 {
+        const pos = (@as(f64, @floatFromInt(offset)) - frac) * 256;
+        const idx = @min(@as(usize, @intFromFloat(pos)), table.len - 2);
+        const t = pos - @as(f64, @floatFromInt(idx));
+        return table[idx] * (1 - t) + table[idx + 1] * t;
     }
 
     pub fn finish(self: *PcmStream, a: std.mem.Allocator) ![]f32 {
@@ -1018,23 +1050,29 @@ pub const PcmStream = struct {
         const scale: usize = TARGET_SAMPLE_RATE;
         for (out) |*v| {
             const center = self.phase / scale;
+            const phase_base = (self.phase % scale) / self.phase_step * (2 * half);
             const frac = @as(f64, @floatFromInt(self.phase % scale)) / TARGET_SAMPLE_RATE;
             var sum: f64 = 0;
             var weights: f64 = 0;
             for ((center + 1) -| half..@min(center + half + 1, self.frames.items.len)) |i| {
-                const pos = (@as(f64, @floatFromInt(i + half - center)) - frac) * 256;
-                const idx = @min(@as(usize, @intFromFloat(pos)), table.len - 2);
-                const t = pos - @as(f64, @floatFromInt(idx));
-                const w = table[idx] * (1 - t) + table[idx + 1] * t;
+                const tap = i + half - center;
+                const w = if (self.kernels.len > 0) self.kernels[phase_base + tap - 1] else coefficient(table, tap, frac);
                 sum += self.frames.items[i] * w;
                 weights += w;
             }
             v.* = if (weights > 1e-6) @floatCast(sum / weights) else 0;
             self.phase += self.rate;
         }
-        const drop = @min(self.frames.items.len, (self.phase / scale) -| half);
-        discard(f32, &self.frames, drop);
-        self.phase -= drop * scale;
+    }
+
+    fn compact(self: *PcmStream) void {
+        const f = self.filter orelse return;
+        const drop = @min(self.frames.items.len, (self.phase / TARGET_SAMPLE_RATE) -| f.effective_half_taps);
+        if (drop == 0) return;
+        const tail = self.frames.items[drop..];
+        std.mem.copyForwards(f32, self.frames.items[0..tail.len], tail);
+        self.frames.items.len = tail.len;
+        self.phase -= drop * TARGET_SAMPLE_RATE;
     }
 };
 
@@ -1197,4 +1235,17 @@ test "peak validation rejects nonfinite values in vector lanes and the scalar ta
         v.* = 0;
     }
     try std.testing.expectEqual(0, try validatedPeak(&block));
+}
+
+test "live conversion reuses storage after warmup and retains only incomplete frames" {
+    var pcm: PcmStream = .{};
+    defer pcm.deinit(std.testing.allocator);
+    const input: [3840]u8 = @splat(2);
+    _ = try pcm.pushBorrowed(std.testing.allocator, &input, 48000, 2);
+    _ = try pcm.pushBorrowed(std.testing.allocator, &input, 48000, 2);
+    for (0..50) |_| {
+        const converted = try pcm.pushBorrowed(std.testing.failing_allocator, &input, 48000, 2);
+        try std.testing.expectEqual(320, converted.len);
+        try std.testing.expectEqual(0, pcm.pending.items.len);
+    }
 }

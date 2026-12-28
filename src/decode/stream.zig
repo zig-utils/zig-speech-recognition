@@ -178,8 +178,7 @@ pub const StreamSession = struct {
         var rest = bytes;
         while (true) {
             const n = @min(rest.len, block_size);
-            const block = try pcm.push(a, rest[0..n], rate, channels);
-            defer a.free(block);
+            const block = try pcm.pushBorrowed(a, rest[0..n], rate, channels);
             try self.consume(block, &committed);
             if (n == rest.len) break;
             rest = rest[n..];
