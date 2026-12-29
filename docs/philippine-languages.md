@@ -272,7 +272,14 @@ with `--lora` on `transcribe`, `stream`, `eval` and `serve`.
 
 The FLEURS Cebuano training split (3,261 clips of 1,502 sentences, none of
 them in the test split) is enough to train a useful adapter with no data
-of your own:
+of your own. The adapter measured below ships as
+[`adapters/ceb-small-fleurs.safetensors`](../adapters/README.md):
+
+```bash
+asr transcribe -m small -l ceb --lora adapters/ceb-small-fleurs.safetensors clip.wav
+```
+
+To train your own:
 
 ```bash
 bun scripts/ph-bench.ts prepare --download --split train --configs ceb_ph
