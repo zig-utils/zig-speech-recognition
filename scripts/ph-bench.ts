@@ -10,7 +10,7 @@
 //
 // Data and results stay under bench/ph/data and bench/ph/results, which git ignores.
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
 
 const root = resolve(import.meta.dir, '..')
@@ -68,14 +68,19 @@ async function run(cmd: string[], opts: { cwd?: string } = {}): Promise<{ code: 
   return { code, stdout, stderr }
 }
 
+/**
+ * Fetch into `<dest>.part` and rename once complete, so an interrupted or
+ * stalled download is resumed instead of being taken for a finished file.
+ */
 async function download(url: string, dest: string): Promise<void> {
   if (existsSync(dest))
     return
   console.error(`Downloading ${url}`)
-  const res = await fetch(url)
-  if (!res.ok)
-    throw new Error(`${url}: HTTP ${res.status}`)
-  await Bun.write(dest, res)
+  const part = `${dest}.part`
+  const res = await run(['curl', '-fsSL', '--retry', '5', '--retry-all-errors', '--speed-limit', '1024', '--speed-time', '60', '-C', '-', '-o', part, url])
+  if (res.code !== 0)
+    throw new Error(`${url}: curl exited ${res.code}: ${res.stderr.trim()}`)
+  renameSync(part, dest)
 }
 
 /** Turn a FLEURS split into an `asr eval` manifest of `<audio>\t<reference>` rows. */
@@ -94,7 +99,8 @@ function fleursManifest(fleursDir: string, config: string, split: string): strin
     if (text && existsSync(audio))
       rows.push(`${audio}\t${text}`)
   }
-  const out = join(dataDir, `${config}.tsv`)
+  // The test split keeps the plain name the benchmark sets read.
+  const out = join(dataDir, split === 'test' ? `${config}.tsv` : `${config}.${split}.tsv`)
   writeFileSync(out, `${rows.join('\n')}\n`)
   console.error(`Wrote ${rows.length - 1} rows to ${out}`)
   return out
@@ -257,6 +263,7 @@ async function bench(flags: Map<string, string>): Promise<void> {
 function help(): void {
   process.stdout.write(`Usage:
   bun scripts/ph-bench.ts prepare (--download | --fleurs <dir>) [--configs fil_ph,ceb_ph] [--split test]
+      (--split train or dev writes <config>.<split>.tsv, usable as an asr train manifest)
   bun scripts/ph-bench.ts run [--models small,medium,large-v3-turbo] [--sets fil_ph,ceb_ph,en_ph,taglish,custom]
                               [--custom <tsv> --custom-language <lang>] [--limit N] [--threads 8]
                               [--lora adapter.safetensors] [--without-timestamps]

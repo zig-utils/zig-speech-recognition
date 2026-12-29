@@ -16,6 +16,7 @@ const kv_mod = @import("../tensor/kv_cache.zig");
 const mel_mod = @import("../audio/mel.zig");
 const ingest = @import("../audio/ingest.zig");
 const st = @import("../model/safetensors.zig");
+const Transcriber = @import("../decode/Transcriber.zig");
 
 const VecLen: usize = if (builtin.cpu.arch == .x86_64) 8 else 4;
 const Vec = @Vector(VecLen, f32);
@@ -31,6 +32,10 @@ pub const TrainOptions = struct {
     grad_clip: f32 = 1.0,
     epochs: usize = 5,
     spec_augment: bool = true,
+    /// Encode the same trimmed window inference uses (speech plus 2 s, at
+    /// least 8 s, on 12+ layer decoders), so the adapter learns from the
+    /// encoder output it will see. Off encodes the full 30 s window.
+    dynamic_audio_ctx: bool = true,
     encoder_cache_bytes: usize = 128 * 1024 * 1024,
     n_threads: usize = 2,
 };
@@ -502,7 +507,8 @@ pub fn trainLora(
                 }
 
                 // Encode audio using reusable EncodeWorkspace (zero per-sample multi-MB scratch allocs!)
-                const value = try engine.encodeMelWithWorkspace(allocator, &enc_ws, model, mel_copy, samp.n_mel_frames, h.n_audio_ctx, opts.n_threads);
+                const audio_ctx = Transcriber.encoderContext(h, active * mel_mod.HOP_LENGTH, opts.dynamic_audio_ctx);
+                const value = try engine.encodeMelWithWorkspace(allocator, &enc_ws, model, mel_copy, samp.n_mel_frames, audio_ctx, opts.n_threads);
                 const cost = value.hidden.len * @sizeOf(f32);
                 if (cache.len > 0 and cost <= remaining) {
                     cache[index] = value;
