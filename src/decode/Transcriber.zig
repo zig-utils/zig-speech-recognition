@@ -325,11 +325,7 @@ pub const Session = struct {
             if (chunk_pcm.len < 400) continue;
             const chunk_dur_ms: u32 = @intCast((chunk_pcm.len * 1000) / 16_000);
 
-            // Dynamic audio_ctx trims trailing silence padding cleanly (keeping >= 1500 when chunk >= 26s)
-            const enc_ctx: usize = if (opts.dynamic_audio_ctx and chunk_dur_ms < 26_000)
-                @min(@as(usize, h.n_audio_ctx), @max(@as(usize, 150), (chunk_pcm.len / 320) + 100))
-            else
-                h.n_audio_ctx;
+            const enc_ctx = encoderContext(h, chunk_pcm.len, opts.dynamic_audio_ctx);
 
             // Compute exact 400-pt Log-Mel spectrogram ONLY for needed `enc_ctx * 2` frames (skips wasted 30s FFTs!)
             const tm0 = monotonicNs();
@@ -1115,6 +1111,39 @@ test "redaction matches the exact transcript join before masking words" {
 test "a zero token budget fails before touching the model or input" {
     const m: wm_mod.WhisperModel = undefined;
     try std.testing.expectError(error.InvalidArgument, Session.init(std.testing.allocator, &m, .{ .max_tokens = 0 }));
+}
+
+/// Encoder frames (20 ms each) to run for a chunk. Dynamic context trims
+/// the 30 s window to the speech plus 2 s of silence, and keeps the full
+/// window from 26 s on. Whisper only stops after a short phrase when it
+/// sees enough silence behind it: with 3 s of context, `small` read a
+/// 0.9 s "They were sweet." three times and then fell back to invented
+/// text, and 5 s still repeated a short phrase, so a chunk never gets less
+/// than 8 s. Shallow encoders (tiny and base, under 12 layers) still
+/// invented text with 10 s and lost 3 points of FLEURS WER to trimming, so
+/// they always see the full window.
+pub fn encoderContext(h: wm_mod.HParams, samples: usize, dynamic: bool) usize {
+    if (!dynamic or h.n_audio_layer < 12 or samples >= 26 * 16_000) return h.n_audio_ctx;
+    return @min(h.n_audio_ctx, @max(@as(usize, 400), samples / 320 + 100));
+}
+
+test "short chunks keep at least eight seconds of encoder context" {
+    var h: wm_mod.HParams = .{ .n_vocab = 51_865, .n_audio_ctx = 1500, .n_audio_state = 768, .n_audio_head = 12, .n_audio_layer = 12, .n_text_ctx = 448, .n_text_state = 768, .n_text_head = 12, .n_text_layer = 12, .n_mels = 80 };
+    try std.testing.expectEqual(400, encoderContext(h, 14_848, true));
+    try std.testing.expectEqual(400, encoderContext(h, 400, true));
+    try std.testing.expectEqual(400, encoderContext(h, 6 * 16_000, true));
+    try std.testing.expectEqual(600, encoderContext(h, 10 * 16_000, true));
+    try std.testing.expectEqual(1399, encoderContext(h, 25 * 16_000 + 15_999, true));
+    try std.testing.expectEqual(1500, encoderContext(h, 26 * 16_000, true));
+    try std.testing.expectEqual(1500, encoderContext(h, 14_848, false));
+    // tiny and base keep the full window.
+    h.n_audio_layer = 4;
+    try std.testing.expectEqual(1500, encoderContext(h, 14_848, true));
+    h.n_audio_layer = 6;
+    try std.testing.expectEqual(1500, encoderContext(h, 10 * 16_000, true));
+    h.n_audio_layer = 32;
+    h.n_audio_ctx = 128;
+    try std.testing.expectEqual(128, encoderContext(h, 14_848, true));
 }
 
 // Look for AC energy to avoid conditioning the decoder on room tone,

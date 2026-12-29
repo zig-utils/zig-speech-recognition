@@ -165,6 +165,7 @@ export interface TranscribeOptions {
   useVad?: boolean
   vadMinSilenceMs?: number
   vadSpeechPadMs?: number
+  /** Encode only the speech plus 2 s (at least 8 s) on small and larger models. Tiny and base always use the full 30 s window. Default true. */
   dynamicAudioCtx?: boolean
   wordTimestamps?: boolean
   withoutTimestamps?: boolean

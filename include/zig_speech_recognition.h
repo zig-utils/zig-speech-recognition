@@ -27,7 +27,7 @@ typedef struct zsr_transcribe_options_v1 {
     uint8_t task;                 /* 0 = transcribe, 1 = translate */
     uint8_t beam_size;            /* 1 = greedy, >1 = beam search */
     uint8_t use_vad;              /* 1 = pause-aware VAD chunking */
-    uint8_t dynamic_audio_ctx;    /* 1 = trim silence padding */
+    uint8_t dynamic_audio_ctx;    /* 1 = encode speech plus 2 s, at least 8 s, on 12+ layer encoders */
     uint8_t word_timestamps;      /* 1 = cross-attention DTW word timestamps */
     uint8_t diarize;              /* 1 = acoustic speaker diarization */
     uint8_t temperature_fallback; /* 1 = Whisper temperature fallback */
