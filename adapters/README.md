@@ -20,8 +20,8 @@ asr transcribe -m small -l ceb --lora adapters/ceb-small-fleurs.safetensors clip
 | Size | 49 KB, SHA-256 `70308c1f10ca9f944db00295cefcecfd8db8b954afb2ce69f1b6eec3939627c7` |
 
 On the first 100 FLEURS `ceb_ph` test clips with `-l ceb`, WER drops from
-50.31% to 38.26% and CER from 14.74% to 11.70%. On hard clips it sometimes
-repeats a short function word. See
+50.31% to 38.26% and CER from 14.74% to 11.70%. Insertions rise from 106
+to 144, mostly words split in two. See
 [docs/philippine-languages.md](../docs/philippine-languages.md) for the
 recipe and full results.
 

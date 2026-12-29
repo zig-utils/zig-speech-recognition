@@ -301,13 +301,49 @@ The full adapter improved 79 of the 100 clips and worsened 11. It mostly
 teaches Cebuano function words the base model writes in Tagalog or drops:
 across those clips `nga` rose from 29 to 166 (175 in the references) as
 Tagalog `ng` fell from 62 to 0, `og` from 2 to 32 (41) and `usa` from 3 to
-38 (37). It also raises insertions: on hard clips it sometimes repeats a
-short function word (`nga mga mga`). On the 25-clip benchmark set it scores 37.83% against the
+38 (37). It also raises insertions, mostly by splitting a word in two
+(see below). On the 25-clip benchmark set it scores 37.83% against the
 base 50.38%, ahead of `medium` (43.95%) and `large-v3-turbo` (40.12%)
 without an adapter, at `small`'s speed.
 
 A leading space on training targets, matching how Whisper writes text,
 made no measurable difference, so targets are encoded as written.
+
+#### Where the extra insertions come from
+
+Aligning each hypothesis against its reference (hyphens joined, as the
+scorer does) splits the adapter's insertions on the 100 test clips into:
+
+| Insertion | Base | Adapter |
+| --- | ---: | ---: |
+| Word split in two (`si hag` for `sihag`, `makasak si` for `makasaksi`) | 45 | 74 |
+| Immediate repeat (`nga nga`) | 1 | 6 |
+| Other | 65 | 77 |
+
+The adapter learned to write Cebuano function words, and it also carves
+them out of longer words (`kinahang nga` for `kinahanglan`). Repeats are a
+small share, and most are the model writing a real repeated sound: the
+reference `lain-laing` comes out as `laing laing`.
+
+Two fixes were measured on the 225 dev clips and rejected:
+
+| Change | WER | S/I/D |
+| --- | ---: | --- |
+| Adapter as shipped | 36.59% | 1528/206/246 |
+| Damp a repeated word or word pair, logit penalty 2 | 36.44% | 1522/205/245 |
+| Same, penalty 4 | 36.53% | 1523/208/246 |
+| Same, penalty 8 | 36.64% | 1522/216/245 |
+| Weaker adapter, alpha 12 | 37.60% | 1558/195/282 |
+| Weaker adapter, alpha 8 | 39.73% | 1651/170/329 |
+
+Damping cut adjacent repeats from 19 to 2 but not insertions: the decoder
+wrote a near copy instead (`matag matad` for `matag matag`, `laing laeng`).
+On the 100 test clips penalty 8 scored 38.87% (167 insertions) against
+38.26%, and penalty 2 left one clip decoding until the token budget ran
+out, because the loop guard only recognizes exact repeats. A weaker
+adapter trades insertions for more deletions and substitutions. The
+adapter therefore ships at full strength with plain decoding; fewer splits
+will need better training data or targets, not a decoding rule.
 
 An adapter only fits the model it was trained on. It mostly corrects
 spelling and word choice the base model already almost gets right. It does
