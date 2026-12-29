@@ -198,6 +198,31 @@ in OpenAI's reference decoder.
 On these clips the Cebuano steering prompt (`-l ceb`) and plain `-l tl` are
 within a point of each other; measure on your own data before relying on it.
 
+### Model comparison
+
+Same 25 clips per set and machine, measured 2026-12-28 and 2026-12-29 with
+`bun scripts/ph-bench.ts run --models <model> --limit 25`. RTF and memory
+vary between runs, so they are given as ranges:
+
+| Model | `fil_ph` WER | `fil_ph` CER | `ceb_ph` WER | `ceb_ph` CER | RTF | Peak RSS |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `tiny` | 68.16% | 22.97% | 77.18% | 28.04% | 0.03 to 0.04 | |
+| `small` | 28.57% | 9.87% | 50.38% | 14.96% | 0.19 to 0.29 | 1.1 to 1.3 GB |
+| `medium` | 19.05% | 6.40% | 43.95% | 12.56% | 0.83 to 0.96 | 1.6 GB |
+| `large-v3-turbo` | 13.06% | 4.49% | 40.12% | 12.26% | 0.75 to 1.11 | 2.0 to 2.3 GB |
+
+`large-v3-turbo` is the most accurate model for both languages, and `small`
+is the fastest one that is still usable. Cebuano stays far behind Filipino on
+every model because Whisper has no Cebuano training label; a LoRA adapter
+(below) is the next lever.
+
+Models with a shallow decoder (`tiny`, `base` and `large-v3-turbo`, under
+12 decoder layers) always encode the full 30 s window. Trimming it to the
+speech made `large-v3-turbo` invent text, Greek letters included, and scored
+36.46% and 54.82% on these sets. `small` and larger still trim, but never
+below 8 s, because Whisper needs to see silence after a short phrase to
+stop. `--no-dynamic-ctx` forces the full window for every model.
+
 ## Adapting Whisper to Cebuano and Taglish with LoRA
 
 `asr train` fits a small LoRA adapter on the decoder's final cross-attention

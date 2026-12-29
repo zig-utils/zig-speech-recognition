@@ -1463,7 +1463,7 @@ fn addRecognitionOptions(cmd: *cli.BaseCommand) !void {
     _ = try cmd.addOption(cli.Option.init("threads", "threads", "Inference worker threads (default 4)", .int).withShort('t'));
     _ = try cmd.addOption(cli.Option.init("without-timestamps", "without-timestamps", "Disable timestamp tokens for slightly faster plain text", .bool));
     _ = try cmd.addOption(cli.Option.init("no-vad", "no-vad", "Disable VAD pause-aware chunking", .bool));
-    _ = try cmd.addOption(cli.Option.init("no-dynamic-ctx", "no-dynamic-ctx", "Encode the full 30 s window for every chunk (small and larger models otherwise trim it to the speech plus 2 s, never under 8 s; tiny and base always use it)", .bool));
+    _ = try cmd.addOption(cli.Option.init("no-dynamic-ctx", "no-dynamic-ctx", "Encode the full 30 s window for every chunk (small and larger models otherwise trim it to the speech plus 2 s, never under 8 s; tiny, base and large-v3-turbo always use it)", .bool));
     _ = try cmd.addOption(cli.Option.init("no-condition-on-prev", "no-condition-on-prev", "Disable previous-chunk prompt conditioning", .bool));
 }
 

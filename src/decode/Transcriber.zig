@@ -1119,11 +1119,12 @@ test "a zero token budget fails before touching the model or input" {
 /// sees enough silence behind it: with 3 s of context, `small` read a
 /// 0.9 s "They were sweet." three times and then fell back to invented
 /// text, and 5 s still repeated a short phrase, so a chunk never gets less
-/// than 8 s. Shallow encoders (tiny and base, under 12 layers) still
-/// invented text with 10 s and lost 3 points of FLEURS WER to trimming, so
-/// they always see the full window.
+/// than 8 s. Models with a shallow decoder (under 12 layers: tiny, base and
+/// large-v3-turbo) still invent text after trimmed audio, even with 10 s:
+/// tiny lost 3 points of FLEURS WER and turbo wrote Greek into a Cebuano
+/// clip, so they always see the full window.
 pub fn encoderContext(h: wm_mod.HParams, samples: usize, dynamic: bool) usize {
-    if (!dynamic or h.n_audio_layer < 12 or samples >= 26 * 16_000) return h.n_audio_ctx;
+    if (!dynamic or h.n_text_layer < 12 or samples >= 26 * 16_000) return h.n_audio_ctx;
     return @min(h.n_audio_ctx, @max(@as(usize, 400), samples / 320 + 100));
 }
 
@@ -1136,12 +1137,17 @@ test "short chunks keep at least eight seconds of encoder context" {
     try std.testing.expectEqual(1399, encoderContext(h, 25 * 16_000 + 15_999, true));
     try std.testing.expectEqual(1500, encoderContext(h, 26 * 16_000, true));
     try std.testing.expectEqual(1500, encoderContext(h, 14_848, false));
-    // tiny and base keep the full window.
-    h.n_audio_layer = 4;
+    // tiny, base and large-v3-turbo (32 encoder but 4 decoder layers) keep
+    // the full window; medium and large trim.
+    h.n_text_layer = 4;
     try std.testing.expectEqual(1500, encoderContext(h, 14_848, true));
-    h.n_audio_layer = 6;
+    h.n_text_layer = 6;
     try std.testing.expectEqual(1500, encoderContext(h, 10 * 16_000, true));
     h.n_audio_layer = 32;
+    h.n_text_layer = 4;
+    try std.testing.expectEqual(1500, encoderContext(h, 10 * 16_000, true));
+    h.n_text_layer = 32;
+    try std.testing.expectEqual(600, encoderContext(h, 10 * 16_000, true));
     h.n_audio_ctx = 128;
     try std.testing.expectEqual(128, encoderContext(h, 14_848, true));
 }
