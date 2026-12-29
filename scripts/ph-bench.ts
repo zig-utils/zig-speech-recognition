@@ -90,10 +90,17 @@ function fleursManifest(fleursDir: string, config: string, split: string): strin
   if (!existsSync(tsv) || !existsSync(audioDir))
     throw new Error(`Missing ${tsv} or ${audioDir}. Extract audio/${split}.tar.gz into ${join(fleursDir, config, 'audio')}.`)
   const rows: string[] = [`# FLEURS ${config} ${split}: audio<TAB>raw transcription`]
+  let tooLong = 0
   for (const line of readFileSync(tsv, 'utf8').split('\n')) {
     const cols = line.split('\t')
     if (cols.length < 3)
       continue
+    // `asr train` takes at most one 30 s window per clip; column 6 is the
+    // clip length in 16 kHz samples. Test clips stay, since eval chunks them.
+    if (split !== 'test' && Number(cols[5]) > 30 * 16_000) {
+      tooLong++
+      continue
+    }
     const audio = join(audioDir, cols[1]!)
     const text = cols[2]!.replace(/\s+/g, ' ').trim()
     if (text && existsSync(audio))
@@ -102,7 +109,7 @@ function fleursManifest(fleursDir: string, config: string, split: string): strin
   // The test split keeps the plain name the benchmark sets read.
   const out = join(dataDir, split === 'test' ? `${config}.tsv` : `${config}.${split}.tsv`)
   writeFileSync(out, `${rows.join('\n')}\n`)
-  console.error(`Wrote ${rows.length - 1} rows to ${out}`)
+  console.error(`Wrote ${rows.length - 1} rows to ${out}${tooLong ? ` (skipped ${tooLong} clips over 30 s)` : ''}`)
   return out
 }
 

@@ -213,8 +213,8 @@ vary between runs, so they are given as ranges:
 
 `large-v3-turbo` is the most accurate model for both languages, and `small`
 is the fastest one that is still usable. Cebuano stays far behind Filipino on
-every model because Whisper has no Cebuano training label; a LoRA adapter
-(below) is the next lever.
+every model because Whisper has no Cebuano training label. A LoRA adapter
+trained on FLEURS (below) brings `small` to 37.83% on the same clips.
 
 Models with a shallow decoder (`tiny`, `base` and `large-v3-turbo`, under
 12 decoder layers) always encode the full 30 s window. Trimming it to the
@@ -256,7 +256,9 @@ with `--lora` on `transcribe`, `stream`, `eval` and `serve`.
 
    `--no-spec-augment` turns off random masking and caches the frozen
    encoder output (up to 128 MiB), which is faster for small sets but
-   overfits sooner.
+   overfits sooner. Training encodes the same trimmed window inference
+   uses; `--no-dynamic-ctx` encodes the full 30 s window instead, about
+   three times slower on `small` with no accuracy gain in our runs.
 
 4. Compare with the adapter, and keep it only if held-out WER drops:
 
@@ -265,6 +267,40 @@ with `--lora` on `transcribe`, `stream`, `eval` and `serve`.
    bun scripts/ph-bench.ts run --models small --sets custom --custom dev.tsv --custom-language ceb \
      --lora adapters/ceb-small.safetensors
    ```
+
+### Measured: Cebuano adapter from FLEURS
+
+The FLEURS Cebuano training split (3,261 clips of 1,502 sentences, none of
+them in the test split) is enough to train a useful adapter with no data
+of your own:
+
+```bash
+bun scripts/ph-bench.ts prepare --download --split train --configs ceb_ph
+# writes bench/ph/data/ceb_ph.train.tsv, skipping the 16 clips over 30 s
+asr train -m small -l ceb --manifest bench/ph/data/ceb_ph.train.tsv -o adapters/ceb-small.safetensors --epochs 1 -t 8
+```
+
+One epoch over 3,243 clips (a 29.9 s cutoff; the script now keeps 3,245) took 67 minutes on the M2 Pro (1.2 s per clip,
+1.6 GB peak) and produced a 49 KB adapter. On the first 100 FLEURS test
+clips with `-l ceb`:
+
+| Adapter | WER | CER | S/I/D |
+| --- | ---: | ---: | --- |
+| none | 50.31% | 14.74% | 1041/106/164 |
+| 200 clips, 1 epoch | 42.75% | 12.76% | 855/95/164 |
+| 3,243 clips, 1 epoch | 38.26% | 11.70% | 748/144/105 |
+
+The full adapter improved 79 of the 100 clips and worsened 11. It mostly
+teaches Cebuano function words the base model writes in Tagalog or drops:
+across those clips `nga` rose from 29 to 166 (175 in the references) as
+Tagalog `ng` fell from 62 to 0, `og` from 2 to 32 (41) and `usa` from 3 to
+38 (37). It also raises insertions: on hard clips it sometimes repeats a
+short function word (`nga mga mga`). On the 25-clip benchmark set it scores 37.83% against the
+base 50.38%, ahead of `medium` (43.95%) and `large-v3-turbo` (40.12%)
+without an adapter, at `small`'s speed.
+
+A leading space on training targets, matching how Whisper writes text,
+made no measurable difference, so targets are encoded as written.
 
 An adapter only fits the model it was trained on. It mostly corrects
 spelling and word choice the base model already almost gets right. It does
