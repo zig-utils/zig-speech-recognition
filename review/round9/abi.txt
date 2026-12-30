@@ -1,0 +1,63 @@
+defaults 0 
+empty language 1 UnsupportedLanguage
+whitespace auto 0 
+explicit boost 0 1 InvalidArgument
+positive boost 1 InvalidArgument
+redact comma 0 
+redact empty 0 
+language mixed 0 
+blank prompt 0 
+two beams best of two 0 
+vad false 0 
+greedy and beam 0 
+padding present 1 InvalidVadOptions
+empty hotwords 1 InvalidArgument
+empty hotword element 1 InvalidArgument
+words=0 srt variant=0 code=0 bytes=150 1|00:00:00,000 --> 00:00:02,800|The quick-brown fox jumps over the lazy|dog.||2|00:00:02,800 --> 00:00:04,72
+words=0 srt variant=1 code=0 bytes=150 1|00:00:00,000 --> 00:00:02,800|The quick-brown fox jumps over the lazy|dog.||2|00:00:02,800 --> 00:00:04,72
+words=0 srt variant=2 code=0 bytes=150 1|00:00:00,000 --> 00:00:02,800|The quick-brown fox jumps over the lazy dog.||2|00:00:02,800 --> 00:00:04,72
+words=0 srt variant=3 code=0 bytes=150 1|00:00:00,000 --> 00:00:02,800|The quick-brown fox jumps over the lazy|dog.||2|00:00:02,800 --> 00:00:04,72
+words=0 vtt variant=0 code=0 bytes=154 WEBVTT||00:00:00.000 --> 00:00:02.800|The quick-brown fox jumps over the lazy|dog.||00:00:02.800 --> 00:00:0
+words=0 vtt variant=1 code=0 bytes=154 WEBVTT||00:00:00.000 --> 00:00:02.800|The quick-brown fox jumps over the lazy|dog.||00:00:02.800 --> 00:00:0
+words=0 vtt variant=2 code=0 bytes=154 WEBVTT||00:00:00.000 --> 00:00:02.800|The quick-brown fox jumps over the lazy dog.||00:00:02.800 --> 00:00:0
+words=0 vtt variant=3 code=0 bytes=154 WEBVTT||00:00:00.000 --> 00:00:02.800|The quick-brown fox jumps over the lazy|dog.||00:00:02.800 --> 00:00:0
+words=0 html variant=0 code=0 bytes=5756 <!DOCTYPE html>|<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-widt
+words=0 html variant=1 code=0 bytes=5756 <!DOCTYPE html>|<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-widt
+words=0 html variant=2 code=0 bytes=5756 <!DOCTYPE html>|<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-widt
+words=0 html variant=3 code=0 bytes=5756 <!DOCTYPE html>|<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-widt
+words=0 ass variant=0 code=0 bytes=696 [Script Info]|ScriptType: v4.00+|PlayResX: 1920|PlayResY: 1080||[V4+ Styles]|Format: Name, Fontname, Fontsiz
+words=0 ass variant=1 code=0 bytes=696 [Script Info]|ScriptType: v4.00+|PlayResX: 1920|PlayResY: 1080||[V4+ Styles]|Format: Name, Fontname, Fontsiz
+words=0 ass variant=2 code=1 bytes=0 
+words=0 ass variant=3 code=1 bytes=0 
+words=0 tsv_speakers variant=0 code=0 bytes=132 start_ms	end_ms	speaker	text|0	2800		The quick-brown fox jumps over the lazy dog.|2800	4720		Please call me 
+words=0 tsv_speakers variant=1 code=0 bytes=132 start_ms	end_ms	speaker	text|0	2800		The quick-brown fox jumps over the lazy dog.|2800	4720		Please call me 
+words=0 tsv_speakers variant=2 code=1 bytes=0 
+words=0 tsv_speakers variant=3 code=1 bytes=0 
+words=0 json variant=0 code=0 bytes=95 {"text":"The quick-brown fox jumps over the lazy dog. Please call me back on Friday morning."}|
+words=0 json variant=1 code=0 bytes=95 {"text":"The quick-brown fox jumps over the lazy dog. Please call me back on Friday morning."}|
+words=0 json variant=2 code=1 bytes=0 
+words=0 json variant=3 code=1 bytes=0 
+words=1 srt variant=0 code=0 bytes=150 1|00:00:00,000 --> 00:00:02,800|The quick-brown fox jumps over the lazy|dog.||2|00:00:02,800 --> 00:00:04,72
+words=1 srt variant=1 code=0 bytes=150 1|00:00:00,000 --> 00:00:02,800|The quick-brown fox jumps over the lazy|dog.||2|00:00:02,800 --> 00:00:04,72
+words=1 srt variant=2 code=0 bytes=150 1|00:00:00,000 --> 00:00:02,800|The quick-brown fox jumps over the lazy dog.||2|00:00:02,800 --> 00:00:04,72
+words=1 srt variant=3 code=0 bytes=585 1|00:00:00,000 --> 00:00:00,220|The||2|00:00:00,220 --> 00:00:00,700|quick-brown||3|00:00:00,700 --> 00:00:0
+words=1 vtt variant=0 code=0 bytes=154 WEBVTT||00:00:00.000 --> 00:00:02.800|The quick-brown fox jumps over the lazy|dog.||00:00:02.800 --> 00:00:0
+words=1 vtt variant=1 code=0 bytes=154 WEBVTT||00:00:00.000 --> 00:00:02.800|The quick-brown fox jumps over the lazy|dog.||00:00:02.800 --> 00:00:0
+words=1 vtt variant=2 code=0 bytes=154 WEBVTT||00:00:00.000 --> 00:00:02.800|The quick-brown fox jumps over the lazy dog.||00:00:02.800 --> 00:00:0
+words=1 vtt variant=3 code=0 bytes=557 WEBVTT||00:00:00.000 --> 00:00:00.220|The||00:00:00.220 --> 00:00:00.700|quick-brown||00:00:00.700 --> 00:00
+words=1 html variant=0 code=0 bytes=6539 <!DOCTYPE html>|<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-widt
+words=1 html variant=1 code=0 bytes=6539 <!DOCTYPE html>|<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-widt
+words=1 html variant=2 code=0 bytes=6539 <!DOCTYPE html>|<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-widt
+words=1 html variant=3 code=0 bytes=7007 <!DOCTYPE html>|<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-widt
+words=1 ass variant=0 code=0 bytes=910 [Script Info]|ScriptType: v4.00+|PlayResX: 1920|PlayResY: 1080||[V4+ Styles]|Format: Name, Fontname, Fontsiz
+words=1 ass variant=1 code=0 bytes=910 [Script Info]|ScriptType: v4.00+|PlayResX: 1920|PlayResY: 1080||[V4+ Styles]|Format: Name, Fontname, Fontsiz
+words=1 ass variant=2 code=1 bytes=0 
+words=1 ass variant=3 code=1 bytes=0 
+words=1 tsv_speakers variant=0 code=0 bytes=132 start_ms	end_ms	speaker	text|0	2800		The quick-brown fox jumps over the lazy dog.|2800	4720		Please call me 
+words=1 tsv_speakers variant=1 code=0 bytes=132 start_ms	end_ms	speaker	text|0	2800		The quick-brown fox jumps over the lazy dog.|2800	4720		Please call me 
+words=1 tsv_speakers variant=2 code=1 bytes=0 
+words=1 tsv_speakers variant=3 code=1 bytes=0 
+words=1 json variant=0 code=0 bytes=95 {"text":"The quick-brown fox jumps over the lazy dog. Please call me back on Friday morning."}|
+words=1 json variant=1 code=0 bytes=95 {"text":"The quick-brown fox jumps over the lazy dog. Please call me back on Friday morning."}|
+words=1 json variant=2 code=1 bytes=0 
+words=1 json variant=3 code=1 bytes=0 

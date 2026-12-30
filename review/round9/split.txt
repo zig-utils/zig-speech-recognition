@@ -1,0 +1,99 @@
+Call 555.1234 ext twenty	Call [REDACTED:PHONE] ext twenty	Call [REDACTED:PHONE] ext twenty
+Call 555 1212 extension 034, then 2	Call [REDACTED:PHONE], then 2	Call 555 1212 extension 034, then 2
+Call 555-0100 ext. 234-56	Call [REDACTED:PHONE]-56	Call [REDACTED:PHONE]-56
+Call 555-0123 extension: one two three	Call [REDACTED:PHONE] extension: one two three	Call 555-0123 extension: one two three
+Call +1 202 555 0100 # 345	Call [REDACTED:PHONE]	Call [REDACTED:PHONE]
+Fax (212) 555-1212, x. 987	Fax [REDACTED:PHONE]	Fax [REDACTED:PHONE]
+tel:+1-202-555-0177;ext=123	tel:[REDACTED:PHONE]	tel:[REDACTED:PHONE]
+tel:555-0102	tel:[REDACTED:PHONE]	tel:[REDACTED:PHONE]
+my number is 555 0135	my number is 555 0135	my number is 555 0135
+phone is 555 0177	phone is 555 0177	phone is 555 0177
+reach me on 555-0100	reach me on 555-0100	reach me on 555-0100
+Phone number: 555 0100	Phone number: [REDACTED:PHONE]	Phone number: [REDACTED:PHONE]
+text me at 555-0121	text me at 555-0121	text me at 555-0121
+call me on five five five zero one two three	call me on five five five zero one two three	call me on five five five zero one two three
+Call 1 (800) FLOWERS	Call 1 (800) FLOWERS	Call 1 (800) FLOWERS
++44 (0)20 7946 0018	[REDACTED:PHONE]	[REDACTED:PHONE]
++33 6 12 34 56 78	[REDACTED:PHONE]	[REDACTED:PHONE]
++49 (30) 1234 5678	[REDACTED:PHONE]	[REDACTED:PHONE]
++81-3-1234-5678	[REDACTED:PHONE]	[REDACTED:PHONE]
+0044 20 7946 0018	[REDACTED:CARD]	[REDACTED:CARD]
+Call +1 202 555 0140 or 0141	Call [REDACTED:PHONE] or 0141	Call [REDACTED:PHONE] or 0141
+call 202/555/0123 now	call [REDACTED:PHONE] now	call [REDACTED:PHONE] now
+Call 202 555 0123	Call [REDACTED:PHONE]	Call [REDACTED:PHONE]
+Call ２０２（５５５）０１９０	Call ２０２（５５５）０１９０	Call ２０２（５５５）０１９０
+Call ٢٠٢ ٥٥٥ ٠١٩٩	Call [REDACTED:PHONE]	Call [REDACTED:PHONE]
+Call 202, 555, 0147	Call 202, 555, 0147	Call 202, 555, 0147
+Call us 202 555 0123 then extension 888	Call us [REDACTED:PHONE] then extension 888	Call us [REDACTED:PHONE] then extension 888
+Call +1.202.555.0123, extension number is 222	Call [REDACTED:PHONE], extension number is 222	Call [REDACTED:PHONE], extension number is 222
+My SSN is 123 4 5 6789.	My SSN is 123 4 5 6789.	My SSN is 123 4 5 6789.
+SSN 123-45-6789 and 123-45-6790	SSN [REDACTED:SSN] and [REDACTED:SSN]	SSN [REDACTED:SSN] and [REDACTED:SSN]
+Social security number is 1 2 3 4 5 6 7 8 9	Social security number is [REDACTED:SSN]	Social security number is [REDACTED:SSN]
+SSN is one two three four five six seven eight nine	SSN is one two three four five six seven eight nine	SSN is one two three four five six seven eight nine
+SSN 123/45/6789	SSN 123/45/6789	SSN 123/45/6789
+account: 123456789	account: [REDACTED:SSN]	account: [REDACTED:SSN]
+SSN 12 34 56 789	SSN 12 34 56 789	SSN 12 34 56 789
+Card 3782 822463 10005	Card [REDACTED:CARD]	Card [REDACTED:CARD]
+Card 4111-1111 1111-1111	Card [REDACTED:CARD]	Card [REDACTED:CARD]
+Card 4111 1111 1111 1111	Card [REDACTED:CARD]	Car d [REDACTED:CARD]
+Card number is 4 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1	Card number is [REDACTED:CARD]	Card number is [REDACTED:CARD]
+Card 4111 1111 1111 1111 expires 03 29	Card [REDACTED:CARD] expires 03 29	Car d [REDACTED:CARD] expires 03 29
+card 4111 1111 1111 1111 03/29	card [REDACTED:CARD] 03/29	car d [REDACTED:CARD] 03/29
+card 4111 1111 1111 1111. CVV is 123.	card [REDACTED:CARD]. CVV is 123.	car d [REDACTED:CARD]. CVV is 123.
+Send it to john plus billing at example dot com	Send it to [REDACTED:EMAIL]	Send it to [REDACTED:EMAIL]
+My email is user dash name at example dot com	My email is [REDACTED:EMAIL]	My email is [REDACTED:EMAIL]
+Jane Doe at example dot com	Jane [REDACTED:EMAIL]	Jane [REDACTED:EMAIL]
+email j. d. at example dot org	email j. [REDACTED:EMAIL]	email j. [REDACTED:EMAIL]
+email j o h n dot s m i t h at example dot org	email j o h n dot s m i t [REDACTED:EMAIL]	email j o h n dot s m i t [REDACTED:EMAIL]
+email john smith at example dot org	email john [REDACTED:EMAIL]	email john [REDACTED:EMAIL]
+email joe at example dot co dot nz or bob at example dot net	email [REDACTED:EMAIL] or [REDACTED:EMAIL]	email [REDACTED:EMAIL] or [REDACTED:EMAIL]
+email joe at example dot com and jane at work dot net	email [REDACTED:EMAIL] and [REDACTED:EMAIL]	email [REDACTED:EMAIL] and [REDACTED:EMAIL]
+Email jane at foo dash bar dot org	Email jane at foo dash bar dot org	Email jane at foo dash bar dot org
+Email jane at foo hyphen bar dot org	Email jane at foo hyphen bar dot org	Email jane at foo hyphen bar dot org
+Email jane at example dot com, thanks	Email [REDACTED:EMAIL], thanks	Email [REDACTED:EMAIL], thanks
+mail a_b @ domain . org	mail [REDACTED:EMAIL]	mail [REDACTED:EMAIL]
+a@example.com and b@example.com	[REDACTED:EMAIL] and [REDACTED:EMAIL]	[REDACTED:EMAIL] and [REDACTED:EMAIL]
+mail a@localhost	mail a@localhost	mail a@localhost
+Email alice at example dot co.uk	Email [REDACTED:EMAIL]	Email [REDACTED:EMAIL]
+Email foo@example.com’s inbox	Email [REDACTED:EMAIL] inbox	Email [REDACTED:EMAIL] inbox
+Email user@example.com—thanks	Email [REDACTED:EMAIL]—thanks	Email [REDACTED:EMAIL]—thanks
+Mail x@example.com/other	Mail [REDACTED:EMAIL]/other	Mail [REDACTED:EMAIL]/other
+Email user＠domain。com	Email user＠domain。com	Email user＠domain。com
+メール a@example.com、b@example.com。	メール [REDACTED:EMAIL]、[REDACTED:EMAIL]。	メ ー ル [REDACTED:EMAIL]、[REDACTED:EMAIL]。
+我的邮件是alice@example.com谢谢	[REDACTED:EMAIL]	[REDACTED:EMAIL]
+Try https://example.com/path(foo) now.	Try [REDACTED:URL] now.	Try [REDACTED:URL] now.
+See (https://example.test/x).	See ([REDACTED:URL]).	See ([REDACTED:URL]).
+Visit https colon slash slash example dot com now	Visit https colon slash slash example dot com now	Visit https colon slash slash example dot com now
+Go to www . example . org	Go to www . example . org	Go to www . example . org
+URL www.example.com/path?a=1&b=2	URL [REDACTED:URL]	URL [REDACTED:URL]
+See http ://example.net	See [REDACTED:URL]	See [REDACTED:URL]
+URL https: // site.example.com/a	URL [REDACTED:URL]	URL [REDACTED:URL]
+Visit https://a.org,https://b.org.	Visit [REDACTED:URL].	Visit [REDACTED:URL].
+IP is 10 point 0 point 0 point 1	IP is 10 point 0 point 0 point 1	IP is 10 point 0 point 0 point 1
+IP address: one nine two dot one six eight dot zero dot one	IP address: one nine two dot one six eight dot zero dot one	IP address: one nine two dot one six eight dot zero dot one
+IP: 192 . 168 . 1 . 1	IP: [REDACTED:IP]	IP: [REDACTED:IP]
+Our IP address is: 192 dot 168 dot 1 dot 1	Our IP address is: [REDACTED:IP]	Our IP address is: [REDACTED:IP]
+IP 10 dot 0 dot 0 dot 1:8080	IP [REDACTED:IP]:8080	IP [REDACTED:IP]:8080
+IP 10 dot 0 dot 0 dot 1/24	IP [REDACTED:IP]/24	IP [REDACTED:IP]/24
+IP address 192 dot 168 dot 0 dot 1 and 192 dot 168 dot 0 dot 2	IP address [REDACTED:IP] and 192 dot 168 dot 0 dot 2	IP address 192 dot 168 dot 0 dot 1 and 192 dot 168 dot 0 dot 2
+[fe80::1%en0]:1234	[[REDACTED:IP]]:1234	[[REDACTED:IP]]:1234
+IPv6 ::ffff:192.0.2.1	IPv6 [REDACTED:IP]	IPv6 [REDACTED:IP]
+IPv6 2001:db8:0:0:8:800:200c:417a	IPv6 [REDACTED:IP]	IPv6 [REDACTED:IP]
+born on January 5th, 1995	born on [REDACTED:DOB]	born on [REDACTED:DOB]
+DOB: 05-Sept-1988	DOB: 05-Sept-1988	DOB: 05-Sept-1988
+born 1988-05-22	born [REDACTED:DOB]	born [REDACTED:DOB]
+date of birth 1990.05.22	date of birth [REDACTED:DOB]	date of birth [REDACTED:DOB]
+date of birth 5 / 4 / 1985	date of birth 5 / 4 / 1985	date of birth 5 / 4 / 1985
+DOB Apr 1 '88	DOB Apr 1 '88	DOB Apr 1 '88
+DOB 31st December, 1990	DOB [REDACTED:DOB]	DOB [REDACTED:DOB]
+Born the 1st of May, 1999	Born the [REDACTED:DOB]	Born the [REDACTED:DOB]
+DOB February 29th 1900	DOB February 29th 1900	DOB February 29th 1900
+Date 12/12/1212	Date 12/12/1212	Date 12/12/1212
+date of birth is 1 2 3 1 1 9 9 0	date of birth is 1 2 3 1 1 9 9 0	date of birth is 1 2 3 1 1 9 9 0
+temperature 123456789 degrees	temperature [REDACTED:SSN] degrees	temperature [REDACTED:SSN] degrees
+volume 1234567890 ml	volume [REDACTED:PHONE] ml	volume [REDACTED:PHONE] ml
+Meet at home dot com is down.	[REDACTED:EMAIL] is down.	[REDACTED:EMAIL] is down.
+Contact a friend at school dot Then return.	Contact a friend at school dot Then return.	Contact a friend at school dot Then return.
+The score is 3.14.15.92 points.	The score is [REDACTED:IP] points.	The score is [REDACTED:IP] points.
+Order number 1234567890123	Order number [REDACTED:CARD]	Order number [REDACTED:CARD]
+Time 12:34:56:78	Time 12:34:56:78	Time 12:34:56:78

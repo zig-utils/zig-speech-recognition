@@ -1,0 +1,299 @@
+mask	Call 555.1234 ext twenty
+mask	Call 555 1212 extension 034, then 2
+mask	Call 555-0100 ext. 234-56
+mask	Call 555-0123 extension: one two three
+mask	Call +1 202 555 0100 # 345
+mask	Fax (212) 555-1212, x. 987
+mask	tel:+1-202-555-0177;ext=123
+mask	tel:555-0102
+mask	my number is 555 0135
+mask	phone is 555 0177
+mask	reach me on 555-0100
+mask	Phone number: 555 0100
+mask	text me at 555-0121
+mask	call me on five five five zero one two three
+mask	Call 1 (800) FLOWERS
+mask	+44 (0)20 7946 0018
+mask	+33 6 12 34 56 78
+mask	+49 (30) 1234 5678
+mask	+81-3-1234-5678
+mask	0044 20 7946 0018
+mask	Call +1 202 555 0140 or 0141
+mask	call 202/555/0123 now
+mask	Call 202 555 0123
+mask	Call ２０２（５５５）０１９０
+mask	Call ٢٠٢ ٥٥٥ ٠١٩٩
+mask	Call 202, 555, 0147
+mask	Call us 202 555 0123 then extension 888
+mask	Call +1.202.555.0123, extension number is 222
+mask	My SSN is 123 4 5 6789.
+mask	SSN 123-45-6789 and 123-45-6790
+mask	Social security number is 1 2 3 4 5 6 7 8 9
+mask	SSN is one two three four five six seven eight nine
+mask	SSN 123/45/6789
+mask	account: 123456789
+mask	SSN 12 34 56 789
+mask	Card 3782 822463 10005
+mask	Card 4111-1111 1111-1111
+mask	Card 4111 1111 1111 1111
+mask	Card number is 4 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1
+mask	Card 4111 1111 1111 1111 expires 03 29
+mask	card 4111 1111 1111 1111 03/29
+mask	card 4111 1111 1111 1111. CVV is 123.
+mask	Send it to john plus billing at example dot com
+mask	My email is user dash name at example dot com
+mask	Jane Doe at example dot com
+mask	email j. d. at example dot org
+mask	email j o h n dot s m i t h at example dot org
+mask	email john smith at example dot org
+mask	email joe at example dot co dot nz or bob at example dot net
+mask	email joe at example dot com and jane at work dot net
+mask	Email jane at foo dash bar dot org
+mask	Email jane at foo hyphen bar dot org
+mask	Email jane at example dot com, thanks
+mask	mail a_b @ domain . org
+mask	a@example.com and b@example.com
+mask	mail a@localhost
+mask	Email alice at example dot co.uk
+mask	Email foo@example.com’s inbox
+mask	Email user@example.com—thanks
+mask	Mail x@example.com/other
+mask	Email user＠domain。com
+mask	メール a@example.com、b@example.com。
+mask	我的邮件是alice@example.com谢谢
+mask	Try https://example.com/path(foo) now.
+mask	See (https://example.test/x).
+mask	Visit https colon slash slash example dot com now
+mask	Go to www . example . org
+mask	URL www.example.com/path?a=1&b=2
+mask	See http ://example.net
+mask	URL https: // site.example.com/a
+mask	Visit https://a.org,https://b.org.
+mask	IP is 10 point 0 point 0 point 1
+mask	IP address: one nine two dot one six eight dot zero dot one
+mask	IP: 192 . 168 . 1 . 1
+mask	Our IP address is: 192 dot 168 dot 1 dot 1
+mask	IP 10 dot 0 dot 0 dot 1:8080
+mask	IP 10 dot 0 dot 0 dot 1/24
+mask	IP address 192 dot 168 dot 0 dot 1 and 192 dot 168 dot 0 dot 2
+mask	[fe80::1%en0]:1234
+mask	IPv6 ::ffff:192.0.2.1
+mask	IPv6 2001:db8:0:0:8:800:200c:417a
+mask	born on January 5th, 1995
+mask	DOB: 05-Sept-1988
+mask	born 1988-05-22
+mask	date of birth 1990.05.22
+mask	date of birth 5 / 4 / 1985
+mask	DOB Apr 1 '88
+mask	DOB 31st December, 1990
+mask	Born the 1st of May, 1999
+mask	DOB February 29th 1900
+mask	Date 12/12/1212
+mask	date of birth is 1 2 3 1 1 9 9 0
+mask	temperature 123456789 degrees
+mask	volume 1234567890 ml
+mask	Meet at home dot com is down.
+mask	Contact a friend at school dot Then return.
+mask	The score is 3.14.15.92 points.
+mask	Order number 1234567890123
+mask	Time 12:34:56:78
+en	2 0.5	2.5
+en	2 1/4	two and a quarter
+en	2 3/4	two and three quarters
+en	1/3	one third
+en	-1/4	negative one quarter
+en	-.5	minus a half
+en	0.75	three fourths
+en	3½	three and a half
+en	½	0.5
+en	⅓	1/3
+en	¼	one quarter
+en	one and a half hours	1.5 hours
+en	one hundred and a half	100.5
+en	one and one half	1.5
+en	2.5 km	two point five kilometres
+en	2km	two kilometers
+en	30 mph	thirty miles per hour
+en	5 km/h	five kilometers per hour
+en	5ft	five feet
+en	6'2"	six feet two inches
+en	37°C	thirty seven degrees Celsius
+en	-5 °F	minus five degrees Fahrenheit
+en	10 kg	ten kilograms
+en	10kg	10 kg
+en	4 m	four meters
+en	2.50%	two point five percent
+en	.5%	half a percent
+en	3–5	three to five
+en	3-5	35
+en	3-5	3 5
+en	3 - 5	3 5
+en	3 − 5	3 5
+en	- 5%	negative five percent
+en	+ 3	3
+en	-0.00	0
+en	50¢	fifty cents
+en	$0.05	five cents
+en	$1.01	one dollar and one cent
+en	$1.50	one dollar fifty
+en	$2.50	two dollars and fifty cents
+en	$12.05	twelve dollars and five cents
+en	$.50	fifty cents
+en	$1.2 million	one million two hundred thousand dollars
+en	$5k	five thousand dollars
+en	€1.01	one euro one cent
+en	£1.01	one pound and one penny
+en	£0.05	five pence
+en	USD 5	five dollars
+en	5 USD	five dollars
+en	JPY 100	one hundred yen
+en	$-5	minus five dollars
+en	($100)	minus one hundred dollars
+en	$100.00	100
+en	-€ 5	5 euros
+en	.05	5
+en	1e3	1000
+en	1.2.3	123
+en	code zero one two three	code 0123
+en	code one zero oh three	code 1003
+en	room one oh two	room 102
+en	code first second third	code 123
+en	room two oh five six	room 2056
+en	PIN one two three four	PIN 1234
+en	code five double six	code 566
+en	zero oh one	001
+en	zip zero two one three nine	zip 02139
+en	eight oh five	8:05
+en	12:00	noon
+en	6:30	half past six
+en	6:45	quarter to seven
+en	5:05	five oh five
+en	05:05	five oh five
+en	9:15	a quarter past nine
+en	11:50	ten to twelve
+en	7:30pm	seven thirty p.m.
+en	7 p.m.	7 PM
+en	7 P.M.	seven p.m.
+en	in 1805	in eighteen oh five
+en	in 1999	in nineteen ninety nine
+en	in 2001	in twenty oh one
+en	in 2000	in twenty hundred
+en	in 2024	in twenty twenty-four
+en	2000s	two thousands
+en	1990s	nineteen nineties
+en	the 21st	the twenty-first
+en	21st century	twenty first century
+en	code 007	code 7
+en	three hundred and five	305
+en	one million two hundred thousand	1200000
+en	one hundred thousandth	100000th
+en	one billionth	1000000000th
+en	one millionth	1000000th
+en	one hundred first	101st
+en	ninety-ninth	99th
+en	Dr. Smith	Doctor Smith
+en	St. Louis	Saint Louis
+en	Main St.	Main Street
+en	12 King St., London	12 King Street London
+en	Dr. Jones Dr.	doctor jones drive
+en	Prof. Brown	Professor Brown
+en	Ms. Jones	miss jones
+en	U.S.A.	USA
+en	u.s.a.	USA
+en	U. S. A.	USA
+en	I.B.M.'s	IBM's
+en	A.B.C.1	ABC1
+en	F B I	FBI
+en	A. B. Smith	AB Smith
+en	3 a.m.	three AM
+en	e.g.	eg
+en	E.g.	eg
+en	t.v.	TV
+en	can't've	cannot have
+en	I'd've	I would have
+en	y'all	you all
+en	it's	it has
+en	he'd	he had
+en	won't	will not
+en	let’s	let us
+en	d'you	do you
+en	gonna	going to
+en	wanna	want to
+en	rock 'n' roll	rock and roll
+en	[ Music ]hello	hello
+en	［music］hello	hello
+en	[background noise] stop	stop
+en	(background noise)hello	hello
+en	[noise]hello[noise]	hello
+en	music [Music playing]	music
+en	[CROSSTALK] yes	yes
+en	[laughs] yes	yes
+en	[inaudible] yes	yes
+en	C++	C
+en	C#	C
+en	A+	A
+en	H₂O	H2O
+en	3×4	3 4
+fr	1 234,56	1234,56
+fr	1 234,56 €	1234,56 euros
+fr	1.234	1234
+es	1.000,50	1000,5
+de	1.000,50	1000,5
+it	1.000,50	1000,5
+pt	1.000,50	1000,5
+hi	१,२३,४५६	123456
+ar	٣٫١٤	3.14
+ar	١٬٠٠٠	1000
+ja	ガ	ガ
+ja	ｶﾀｶﾅ	カタカナ
+ko	한	한
+zh	你好，世界	你好世界
+th	กา​แฟ	กาแฟ
+fr	café	cafe
+de	Straße	STRASSE
+vi	má	ma
+pl	ŁÓDŹ	łódź
+el	ΣΟΣ	σος
+tr	IŞIK	ışık
+he	שָׁלוֹם	שלום
+fa	می‌روم	میروم
+en	-.5	5
+en	.5	5
+en	.5%	5 percent
+en	- 5%	5%
+en	1 + 2	1 2
+en	10 - 2	10 2
+en	2 1/2	2.5
+en	-2 1/2	negative two and a half
+en	E.g.	e g
+en	12:30	12 30
+en	A.M.	AM
+en	1. 2. 3.	123
+en	£0.99	ninety nine pence
+en	3/4/24	3 4 24
+en	3/4/24	0.75 24
+en	1,20	120
+en	2.00.07	2.00 07
+en	2.5 million	2500000
+en	2.5 million	2.5 1000000
+en	123.05	one hundred twenty three point zero five
+en	0.005	zero point zero zero five
+en	123.45	one hundred and twenty three point forty five
+en	100.10	one hundred point one zero
+en	one point twenty five	1.25
+en	first oh second	102
+en	21st St.	twenty first street
+en	one third	1 3rd
+en	half past six	6 30
+en	2020	twenty twenty
+en	0.25	a quarter
+en	one oh one	101
+en	40+	forty plus
+en	9:00 am	nine am
+en	00123	123
+en	5 + 6	11
+en	zero zero zero	0
+en	12:06	12:6
+en	young Dr. King	young doctor king
+en	$1.02	one dollar two cents
+en	$1.002	one dollar two cents

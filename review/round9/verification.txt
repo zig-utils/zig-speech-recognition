@@ -1,0 +1,68 @@
++zsh:1> zig version
+0.17.1
++zsh:1> bun --version
+1.4.4
++zsh:1> zig build test '-Dstrip=true' -j1 --summary all
+Build Summary: 15/15 steps succeeded
+test success
++- run test cached
+|  +- compile test debug native cached 285ms MaxRSS:32M
+|     +- options cached
+|     +- options cached
++- run test cached
+|  +- compile test debug native cached 797ms MaxRSS:32M
+|     +- options (reused)
+|     +- options (reused)
++- run test cached
+|  +- compile test debug native cached 792ms MaxRSS:32M
+|     +- options (reused)
+|     +- options (reused)
++- run test cached
+|  +- compile test debug native cached 803ms MaxRSS:32M
+|     +- options (reused)
+|     +- options (reused)
++- run exe c-smoke success 85ms
+   +- compile exe c-smoke debug native cached 733ms MaxRSS:31M
+      +- WriteFile cached
+      +- compile lib zig-speech-recognition debug native cached 198ms MaxRSS:32M
+      |  +- options (reused)
+      |  +- options (reused)
+      +- compile lib zig-speech-recognition debug native (+2 more reused dependencies)
+
++zsh:1> zig build lib '-Doptimize=fast' '-Dstrip=true' -j1
++zsh:1> zig build '-Doptimize=fast' '-Dstrip=true' -j1
++zsh:1> bun test ./ts
+bun test v1.4.4 (38afee6c8)
+
+ts/index.test.ts:
+(pass) zig-speech-recognition Bun FFI > reports library version >= 0.1.0 [52.86ms]
+(pass) zig-speech-recognition Bun FFI > loads synthetic model, transcribes PCM, and runs streaming session [135.90ms]
+(pass) stream retains its model beyond the owner disposal scope [0.67ms]
+(pass) rejects unsupported search options and tasks and preserves verbose metadata [14.77ms]
+(pass) stream privacy, reset and change notifications share one lifetime [26.00ms]
+(pass) encoded readers handle short reads, trailing MP4 and callback cancellation [343.96ms]
+(pass) worker keeps the event loop responsive, bounds pending work and drains on close [400.62ms]
+(pass) invalid C strings, runtime options and synchronous callback failures [8.21ms]
+(pass) worker preserves errors, pending speech and transfer ownership [32.65ms]
+(pass) validate before detaching and preserve empty stream cursors [7.63ms]
+(pass) worker preflight keeps invalid inputs usable and resets stream format on flush [12.18ms]
+(pass) preflight protects buffers and agrees with local validation [9.64ms]
+(pass) unexpected worker exit rejects the outstanding call and settles close [5.16ms]
+(pass) silent formats, typed PCM and input-aware checks agree before transfer [7.90ms]
+(pass) worker and local model report stable option codes and detection scan details [11.14ms]
+
+ 15 pass
+ 0 fail
+ 169 expect() calls
+Ran 15 tests across 1 file. [2.07s]
++zsh:1> bun tests/integration.ts
+CLI, PCM uploads, multipart validation and SSE passed
++zsh:1> python3 tests/distribution.py
+Distribution guards passed
++zsh:1> bun scripts/check-pin.ts --compiler
+Zig pin 0.17.1 agrees across 4 files
+Package version 0.1.28 agrees across build.zig.zon and package.json
+Checked 7 distribution targets
++zsh:1> bun scripts/formats.ts --check
++zsh:1> zig fmt --check build.zig build.zig.zon src bench tools
++zsh:1> git diff --check

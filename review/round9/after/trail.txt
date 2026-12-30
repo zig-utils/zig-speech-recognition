@@ -1,0 +1,34 @@
+phone	Call 555-1234	Call [REDACTED:PHONE] and please call me next Thursday after lunch.	0/59	0	
+all	Call 555-1234	Call [REDACTED:PHONE] and please call me next Thursday after lunch.	0/59	0	
+phone	Call 555 1234	Call [REDACTED:PHONE] and please call me next Thursday after lunch.	0/59	0	
+all	Call 555 1234	Call [REDACTED:PHONE] and please call me next Thursday after lunch.	0/59	0	
+phone	Call 555 1234 extension 21	Call [REDACTED:PHONE] and please call me next Thursday after lunch.	0/72	0	
+all	Call 555 1234 extension 21	Call [REDACTED:PHONE] and please call me next Thursday after lunch.	0/72	0	
+phone	Phone number 555 0199	Phone number [REDACTED:PHONE] and please call me next Thursday after lunch.	0/67	0	
+all	Phone number 555 0199	Phone number [REDACTED:PHONE] and please call me next Thursday after lunch.	0/67	0	
+phone	Phone (212) 555-1212 ext 1234	Phone [REDACTED:PHONE] and please call me next Thursday after lunch.	0/75	0	
+all	Phone (212) 555-1212 ext 1234	Phone [REDACTED:PHONE] and please call me next Thursday after lunch.	0/75	0	
+ip	IP address is 10 dot 0 dot 0 dot 1	IP address is [REDACTED:IP] and please call me next Thursday after lunch.	0/80	0	
+all	IP address is 10 dot 0 dot 0 dot 1	IP address is [REDACTED:IP] and please call me next Thursday after lunch.	0/80	0	
+ip	IPv4 127 dot 0 dot 0 dot 1	IPv4 [REDACTED:IP] and please call me next Thursday after lunch.	0/72	0	
+all	IPv4 127 dot 0 dot 0 dot 1	IPv4 [REDACTED:IP] and please call me next Thursday after lunch.	0/72	0	
+ssn	SSN is 1 2 3 4 5 6 7 8 9	SSN is [REDACTED:SSN] and please call me next Thursday after lunch.	0/70	0	
+all	SSN is 1 2 3 4 5 6 7 8 9	SSN is [REDACTED:SSN] and please call me next Thursday after lunch.	0/70	0	
+ssn	social security number is 1 2 3 4 5 6 7 8 9	social security number is [REDACTED:SSN] and please call me next Thursday after lunch.	0/89	0	
+all	social security number is 1 2 3 4 5 6 7 8 9	social security number is [REDACTED:SSN] and please call me next Thursday after lunch.	0/89	0	
+dob	born on 5th of April 1992	born on [REDACTED:DOB] and please call me next Thursday after lunch.	0/71	0	
+all	born on 5th of April 1992	born on [REDACTED:DOB] and please call me next Thursday after lunch.	0/71	0	
+email	Email j o e at example dot com	Email [REDACTED:EMAIL] and please call me next Thursday after lunch.	0/76	0	
+all	Email j o e at example dot com	Email [REDACTED:EMAIL] and please call me next Thursday after lunch.	0/76	0	
+email	Email jane dot smith at example dot com	Email [REDACTED:EMAIL] and please call me next Thursday after lunch.	0/85	0	
+all	Email jane dot smith at example dot com	Email [REDACTED:EMAIL] and please call me next Thursday after lunch.	0/85	0	
+email	Email a@example.com	Email [REDACTED:EMAIL] and please call me next Thursday after lunch.	0/65	0	
+all	Email a@example.com	Email [REDACTED:EMAIL] and please call me next Thursday after lunch.	0/65	0	
+url	Open HTTPS : / / example.org/a?b=c	Open [REDACTED:URL] and please call me next Thursday after lunch.	0/80	0	
+all	Open HTTPS : / / example.org/a?b=c	Open [REDACTED:URL] and please call me next Thursday after lunch.	0/80	0	
+card	Card 4111 1111 1111 1111	Card [REDACTED:CARD] and please call me next Thursday after lunch.	0/70	0	
+all	Card 4111 1111 1111 1111	Card [REDACTED:CARD] and please call me next Thursday after lunch.	0/70	0	
+phone	Call 0044 20 7946 0018	Call [REDACTED:PHONE] and please call me next Thursday after lunch.	0/68	0	
+all	Call 0044 20 7946 0018	Call [REDACTED:PHONE] and please call me next Thursday after lunch.	0/68	0	
+ssn	SSN 123-45-6789	SSN [REDACTED:SSN] and please call me next Thursday after lunch.	0/61	0	
+all	SSN 123-45-6789	SSN [REDACTED:SSN] and please call me next Thursday after lunch.	0/61	0	

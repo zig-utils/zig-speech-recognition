@@ -1,0 +1,73 @@
+{"voice":"Samantha","word":"no","insertions":0,"deletions":0}
+{"voice":"Samantha","word":"now","insertions":0,"deletions":0}
+{"name":"Samantha","ok":true,"text":"No, No, No, I said now Now, Now"}
+{"voice":"Karen","word":"no","insertions":0,"deletions":0}
+{"voice":"Karen","word":"now","insertions":0,"deletions":0}
+{"name":"Karen","ok":true,"text":"No, no, no, I said now, now, now."}
+{"voice":"Daniel","word":"no","insertions":0,"deletions":0}
+{"voice":"Daniel","word":"now","insertions":0,"deletions":0}
+{"name":"Daniel","ok":true,"text":"No no no, I said now, now, now."}
+{"name":"closing 0","ok":true,"text":"Before we begin, could you turn the air conditioner off? Pfft!"}
+{"name":"closing 1","ok":true,"text":"Before we begin, could you turn the air conditioner off? Thank you."}
+{"name":"response gap 0","ok":true,"text":"{\"ids\":[\"SPEAKER_00\",\"SPEAKER_01\",\"SPEAKER_00\"],\"text\":\"Yes. No. Yes.\"}"}
+{"name":"response gap 100","ok":true,"text":"{\"ids\":[\"SPEAKER_00\",\"SPEAKER_01\",\"SPEAKER_00\"],\"text\":\"Yes. No. Yes.\"}"}
+{"name":"response gap 175","ok":true,"text":"{\"ids\":[\"SPEAKER_00\",\"SPEAKER_01\",\"SPEAKER_00\"],\"text\":\"Yes. No. Yes.\"}"}
+{"name":"response gap 250","ok":true,"text":"{\"ids\":[\"SPEAKER_00\",\"SPEAKER_01\",\"SPEAKER_00\"],\"text\":\"Yes. No. Yes.\"}"}
+{"name":"response gap 350","ok":true,"text":"{\"ids\":[\"SPEAKER_00\",\"SPEAKER_01\",\"SPEAKER_00\"],\"text\":\"Yes. No. Yes.\"}"}
+{"name":"response gap 500","ok":true,"text":"{\"ids\":[\"SPEAKER_00\",\"SPEAKER_01\",\"SPEAKER_00\"],\"text\":\"Yes. No. Yes.\"}"}
+{"name":"response gap 800","ok":true,"text":"{\"ids\":[\"SPEAKER_00\",\"SPEAKER_01\",\"SPEAKER_00\"],\"text\":\"Yes. No. Yes.\"}"}
+{"name":"response gap 1200","ok":true,"text":"{\"ids\":[\"SPEAKER_00\",\"SPEAKER_01\",\"SPEAKER_00\"],\"text\":\"Yes. No. Yes.\"}"}
+{"name":"opening command","ok":true,"text":"Stop. The train to Oxford leaves at noon from Platform 9."}
+{"name":"final consonant 1600","ok":true,"text":"the train to Oxford leaves at noon from platform 9. Please bring the green bag, the green bag and the blue one. Stop."}
+{"name":"final consonant 8191","ok":true,"text":"the train to Oxford leaves at noon from platform 9. Please bring the green bag, the green bag and the blue one. Stop."}
+{"name":"final consonant 121050","ok":true,"text":"the train to Oxford leaves at noon from platform 9. Please bring the green bag, the green bag and the blue one. Stop."}
+{"name":"isolated and trailing stop","ok":true,"text":"{\"single\":\"Stop.\",\"pair\":\"the train to Oxford leaves at noon from platform 9. Stop.\"}"}
+{"name":"isolated and trailing no","ok":true,"text":"{\"single\":\"No.\",\"pair\":\"the train to Oxford leaves at noon from platform nine. No.\"}"}
+{"name":"isolated and trailing yes","ok":true,"text":"{\"single\":\"Yes.\",\"pair\":\"the train to Oxford leaves at noon from platform 9. Yes.\"}"}
+{"name":"Samantha name","ok":true,"text":"Noah."}
+{"name":"Karen name","ok":true,"text":"Noah."}
+{"name":"Daniel name","ok":true,"text":"Noah is coming tomorrow."}
+{"name":"three returning voices","ok":true,"text":"{\"labels\":[\"SPEAKER_00\",\"SPEAKER_01\",\"SPEAKER_02\",\"SPEAKER_00\",\"SPEAKER_01\",\"SPEAKER_02\"],\"stats\":{\"requested\":0,\"usable_windows\":19,\"clusters\":3,\"assigned\":3,\"unlabeled_segment_ms\":0}}"}
+{"name":"short and long turns","ok":true,"text":"{\"labels\":[\"SPEAKER_00\",\"SPEAKER_01\",\"SPEAKER_00\",\"SPEAKER_01\"],\"stats\":{\"requested\":0,\"usable_windows\":34,\"clusters\":2,\"assigned\":2,\"unlabeled_segment_ms\":0}}"}
+{"name":"relative gain","ok":true,"text":"{\"labels\":[\"SPEAKER_00\",\"SPEAKER_01\",\"SPEAKER_00\"],\"stats\":{\"requested\":0,\"usable_windows\":9,\"clusters\":2,\"assigned\":2,\"unlabeled_segment_ms\":0}}"}
+{"name":"isolated Help","ok":true,"text":"Help..."}
+{"name":"isolated Cancel","ok":true,"text":"Cancel."}
+{"name":"isolated Pause","ok":true,"text":"Pause."}
+{"name":"count with one voice","ok":true,"text":"{\"ids\":[\"SPEAKER_00\"],\"text\":\"1, 2, 3, 4, turn right, turn right.\"}"}
+{"name":"count with handoff","ok":true,"text":"{\"ids\":[\"SPEAKER_00\",\"SPEAKER_01\"],\"text\":\"1, 2, 3, 4, turn right, turn right.\"}"}
+{"name":"direction change","ok":true,"text":"{\"offline\":\"Left, left, left, left, right, please listen.\",\"live\":\"Left. Left. Left. Left. Right. Please listen.\"}"}
+{"name":"genuine still","ok":true,"text":"{\"offline\":\"Still. Still.\",\"live\":\"Still. Still.\"}"}
+{"name":"double no","ok":true,"text":"{\"offline\":\"No. No.\",\"live\":\"No. No.\"}"}
+{"name":"isolated name auto","ok":true,"text":"Noah."}
+{"name":"isolated name 3","ok":true,"text":"Noah."}
+{"name":"pairs fixed","ok":true,"text":"{\"firstConfirmationMs\":2000,\"firstAtFlush\":false,\"largestUnconfirmedMs\":6649.5625,\"text\":\"Yes. No. Yes. No. Yes. No.\"}"}
+{"name":"opening fixed","ok":true,"text":"{\"firstConfirmationMs\":4893.25,\"firstAtFlush\":true,\"largestUnconfirmedMs\":4893.25,\"text\":\"Stop. Stop. The train to Oxford leaves at noon from platform 9.\"}"}
+{"name":"closing fixed","ok":true,"text":"{\"firstConfirmationMs\":3000,\"firstAtFlush\":false,\"largestUnconfirmedMs\":3000,\"text\":\"the train to Oxford leaves at noon from platform 9. Stop. Stop.\"}"}
+{"name":"pairs adaptive","ok":true,"text":"{\"firstConfirmationMs\":1100,\"firstAtFlush\":false,\"largestUnconfirmedMs\":2700,\"text\":\"Yes No. Yes. No. Yes. No.\"}"}
+{"name":"opening adaptive","ok":true,"text":"{\"firstConfirmationMs\":4893.25,\"firstAtFlush\":false,\"largestUnconfirmedMs\":4893.25,\"text\":\"Stop. Stop. The train to Oxford leaves at noon from platform 9.\"}"}
+{"name":"closing adaptive","ok":true,"text":"{\"firstConfirmationMs\":3000,\"firstAtFlush\":false,\"largestUnconfirmedMs\":3000,\"text\":\"the train to Oxford leaves at noon from platform 9. Stop. Stop.\"}"}
+{"name":"ordered list with one instruction","ok":true,"text":"1, 2, 3, 4, turn right."}
+{"name":"short speakers 0","ok":true,"text":"{\"ids\":[\"SPEAKER_00\",\"SPEAKER_01\",\"SPEAKER_00\"],\"transcript\":\"yes no yes\"}"}
+{"name":"interruption speakers 0","ok":true,"text":"{\"ids\":[\"SPEAKER_00\",\"SPEAKER_01\",\"SPEAKER_00\"],\"transcript\":\"the train to oxford leaves at noon from platform 9 no the train to oxford leaves at noon from platform 9\"}"}
+{"name":"return speakers 0","ok":true,"text":"{\"ids\":[\"SPEAKER_00\",\"SPEAKER_01\",\"SPEAKER_02\",\"SPEAKER_00\"],\"transcript\":\"the train to oxford leaves at noon from platform 9 please bring the green bag the green bag and the blue one stop the train to oxford leaves at noon from platform 9\"}"}
+{"name":"short speakers 2","ok":true,"text":"{\"ids\":[\"SPEAKER_00\",\"SPEAKER_01\",\"SPEAKER_00\"],\"transcript\":\"yes no yes\"}"}
+{"name":"interruption speakers 2","ok":true,"text":"{\"ids\":[\"SPEAKER_00\",\"SPEAKER_01\",\"SPEAKER_00\"],\"transcript\":\"the train to oxford leaves at noon from platform 9 no the train to oxford leaves at noon from platform 9\"}"}
+{"name":"return speakers 2","ok":true,"text":"{\"ids\":[\"SPEAKER_00\",\"SPEAKER_01\",\"SPEAKER_00\"],\"transcript\":\"the train to oxford leaves at noon from platform 9 please bring the green bag the green bag and the blue one stop the train to oxford leaves at noon from platform 9\"}"}
+{"name":"repeated answer","ok":true,"text":"Yes. Yes."}
+{"name":"two instructions","ok":true,"text":"Turn left. Turn left."}
+{"voice":"Daniel","word":"Wait","commands":1,"insertions":0,"deletions":0}
+{"name":"Daniel four Wait","ok":true,"text":"Wait, wait, wait, wait. I said go."}
+{"voice":"Daniel","word":"Now","commands":1,"insertions":0,"deletions":0}
+{"name":"Daniel four Now","ok":true,"text":"Now, now, now, now, turn left."}
+{"voice":"Karen","word":"Wait","commands":1,"insertions":0,"deletions":0}
+{"name":"Karen four Wait","ok":true,"text":"Wait, wait, wait, wait. I said go."}
+{"voice":"Karen","word":"Now","commands":1,"insertions":0,"deletions":0}
+{"name":"Karen four Now","ok":true,"text":"Now, now, now, now, turn left."}
+{"seed":8,"offline":"the train to Oxford leaves at noon from platform 9. Please bring the green bag, the green bag and the blue one.","live":"the train to Oxford leaves at noon from platform 9. Please bring the green bag, the green bag and the blue one.","onsetErrorMs":-93,"offlineMiss":false,"liveMiss":false}
+{"seed":17,"offline":"the train to Oxford leaves at noon from platform 9. Please bring the green bag, the green bag and the blue one.","live":"the train to Oxford leaves at noon from platform 9. Please bring the green bag, the green bag and the blue one.","onsetErrorMs":-93,"offlineMiss":false,"liveMiss":false}
+{"seed":41,"offline":"the train to Oxford leaves at noon from platform 9. Please bring the green bag, the green bag and the blue one.","live":"the train to Oxford leaves at noon from platform 9. Please bring the green bag, the green bag and the blue one.","onsetErrorMs":-93,"offlineMiss":false,"liveMiss":false}
+{"name":"speakers","ok":true,"text":"[\"SPEAKER_00\",\"SPEAKER_01\",\"SPEAKER_00\"]"}
+{"name":"stream 0","ok":true,"text":"the train to Oxford leaves at noon from platform 9. Please bring the green bag, the green bag and the blue one."}
+{"name":"stream 1199","ok":true,"text":"the train to Oxford leaves at noon from platform 9. Please bring the green bag, the green bag and the blue one."}
+{"name":"stream 1200","ok":true,"text":"the train to Oxford leaves at noon from platform 9. Please bring the green bag, the green bag and the blue one."}
+{"name":"stream 1201","ok":true,"text":"the train to Oxford leaves at noon from platform 9. Please bring the green bag, the green bag and the blue one."}

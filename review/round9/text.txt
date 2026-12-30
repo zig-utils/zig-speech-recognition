@@ -1,0 +1,299 @@
+mask	Call 555.1234 ext twenty	Call [REDACTED:PHONE] ext twenty
+mask	Call 555 1212 extension 034, then 2	Call [REDACTED:PHONE], then 2
+mask	Call 555-0100 ext. 234-56	Call [REDACTED:PHONE]-56
+mask	Call 555-0123 extension: one two three	Call [REDACTED:PHONE] extension: one two three
+mask	Call +1 202 555 0100 # 345	Call [REDACTED:PHONE]
+mask	Fax (212) 555-1212, x. 987	Fax [REDACTED:PHONE]
+mask	tel:+1-202-555-0177;ext=123	tel:[REDACTED:PHONE]
+mask	tel:555-0102	tel:[REDACTED:PHONE]
+mask	my number is 555 0135	my number is 555 0135
+mask	phone is 555 0177	phone is 555 0177
+mask	reach me on 555-0100	reach me on 555-0100
+mask	Phone number: 555 0100	Phone number: [REDACTED:PHONE]
+mask	text me at 555-0121	text me at 555-0121
+mask	call me on five five five zero one two three	call me on five five five zero one two three
+mask	Call 1 (800) FLOWERS	Call 1 (800) FLOWERS
+mask	+44 (0)20 7946 0018	[REDACTED:PHONE]
+mask	+33 6 12 34 56 78	[REDACTED:PHONE]
+mask	+49 (30) 1234 5678	[REDACTED:PHONE]
+mask	+81-3-1234-5678	[REDACTED:PHONE]
+mask	0044 20 7946 0018	[REDACTED:CARD]
+mask	Call +1 202 555 0140 or 0141	Call [REDACTED:PHONE] or 0141
+mask	call 202/555/0123 now	call [REDACTED:PHONE] now
+mask	Call 202 555 0123	Call [REDACTED:PHONE]
+mask	Call ２０２（５５５）０１９０	Call ２０２（５５５）０１９０
+mask	Call ٢٠٢ ٥٥٥ ٠١٩٩	Call [REDACTED:PHONE]
+mask	Call 202, 555, 0147	Call 202, 555, 0147
+mask	Call us 202 555 0123 then extension 888	Call us [REDACTED:PHONE] then extension 888
+mask	Call +1.202.555.0123, extension number is 222	Call [REDACTED:PHONE], extension number is 222
+mask	My SSN is 123 4 5 6789.	My SSN is 123 4 5 6789.
+mask	SSN 123-45-6789 and 123-45-6790	SSN [REDACTED:SSN] and [REDACTED:SSN]
+mask	Social security number is 1 2 3 4 5 6 7 8 9	Social security number is [REDACTED:SSN]
+mask	SSN is one two three four five six seven eight nine	SSN is one two three four five six seven eight nine
+mask	SSN 123/45/6789	SSN 123/45/6789
+mask	account: 123456789	account: [REDACTED:SSN]
+mask	SSN 12 34 56 789	SSN 12 34 56 789
+mask	Card 3782 822463 10005	Card [REDACTED:CARD]
+mask	Card 4111-1111 1111-1111	Card [REDACTED:CARD]
+mask	Card 4111 1111 1111 1111	Card [REDACTED:CARD]
+mask	Card number is 4 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1	Card number is [REDACTED:CARD]
+mask	Card 4111 1111 1111 1111 expires 03 29	Card [REDACTED:CARD] expires 03 29
+mask	card 4111 1111 1111 1111 03/29	card [REDACTED:CARD] 03/29
+mask	card 4111 1111 1111 1111. CVV is 123.	card [REDACTED:CARD]. CVV is 123.
+mask	Send it to john plus billing at example dot com	Send it to [REDACTED:EMAIL]
+mask	My email is user dash name at example dot com	My email is [REDACTED:EMAIL]
+mask	Jane Doe at example dot com	Jane [REDACTED:EMAIL]
+mask	email j. d. at example dot org	email j. [REDACTED:EMAIL]
+mask	email j o h n dot s m i t h at example dot org	email j o h n dot s m i t [REDACTED:EMAIL]
+mask	email john smith at example dot org	email john [REDACTED:EMAIL]
+mask	email joe at example dot co dot nz or bob at example dot net	email [REDACTED:EMAIL] or [REDACTED:EMAIL]
+mask	email joe at example dot com and jane at work dot net	email [REDACTED:EMAIL] and [REDACTED:EMAIL]
+mask	Email jane at foo dash bar dot org	Email jane at foo dash bar dot org
+mask	Email jane at foo hyphen bar dot org	Email jane at foo hyphen bar dot org
+mask	Email jane at example dot com, thanks	Email [REDACTED:EMAIL], thanks
+mask	mail a_b @ domain . org	mail [REDACTED:EMAIL]
+mask	a@example.com and b@example.com	[REDACTED:EMAIL] and [REDACTED:EMAIL]
+mask	mail a@localhost	mail a@localhost
+mask	Email alice at example dot co.uk	Email [REDACTED:EMAIL]
+mask	Email foo@example.com’s inbox	Email [REDACTED:EMAIL] inbox
+mask	Email user@example.com—thanks	Email [REDACTED:EMAIL]—thanks
+mask	Mail x@example.com/other	Mail [REDACTED:EMAIL]/other
+mask	Email user＠domain。com	Email user＠domain。com
+mask	メール a@example.com、b@example.com。	メール [REDACTED:EMAIL]、[REDACTED:EMAIL]。
+mask	我的邮件是alice@example.com谢谢	[REDACTED:EMAIL]
+mask	Try https://example.com/path(foo) now.	Try [REDACTED:URL] now.
+mask	See (https://example.test/x).	See ([REDACTED:URL]).
+mask	Visit https colon slash slash example dot com now	Visit https colon slash slash example dot com now
+mask	Go to www . example . org	Go to www . example . org
+mask	URL www.example.com/path?a=1&b=2	URL [REDACTED:URL]
+mask	See http ://example.net	See [REDACTED:URL]
+mask	URL https: // site.example.com/a	URL [REDACTED:URL]
+mask	Visit https://a.org,https://b.org.	Visit [REDACTED:URL].
+mask	IP is 10 point 0 point 0 point 1	IP is 10 point 0 point 0 point 1
+mask	IP address: one nine two dot one six eight dot zero dot one	IP address: one nine two dot one six eight dot zero dot one
+mask	IP: 192 . 168 . 1 . 1	IP: [REDACTED:IP]
+mask	Our IP address is: 192 dot 168 dot 1 dot 1	Our IP address is: [REDACTED:IP]
+mask	IP 10 dot 0 dot 0 dot 1:8080	IP [REDACTED:IP]:8080
+mask	IP 10 dot 0 dot 0 dot 1/24	IP [REDACTED:IP]/24
+mask	IP address 192 dot 168 dot 0 dot 1 and 192 dot 168 dot 0 dot 2	IP address [REDACTED:IP] and 192 dot 168 dot 0 dot 2
+mask	[fe80::1%en0]:1234	[[REDACTED:IP]]:1234
+mask	IPv6 ::ffff:192.0.2.1	IPv6 [REDACTED:IP]
+mask	IPv6 2001:db8:0:0:8:800:200c:417a	IPv6 [REDACTED:IP]
+mask	born on January 5th, 1995	born on [REDACTED:DOB]
+mask	DOB: 05-Sept-1988	DOB: 05-Sept-1988
+mask	born 1988-05-22	born [REDACTED:DOB]
+mask	date of birth 1990.05.22	date of birth [REDACTED:DOB]
+mask	date of birth 5 / 4 / 1985	date of birth 5 / 4 / 1985
+mask	DOB Apr 1 '88	DOB Apr 1 '88
+mask	DOB 31st December, 1990	DOB [REDACTED:DOB]
+mask	Born the 1st of May, 1999	Born the [REDACTED:DOB]
+mask	DOB February 29th 1900	DOB February 29th 1900
+mask	Date 12/12/1212	Date 12/12/1212
+mask	date of birth is 1 2 3 1 1 9 9 0	date of birth is 1 2 3 1 1 9 9 0
+mask	temperature 123456789 degrees	temperature [REDACTED:SSN] degrees
+mask	volume 1234567890 ml	volume [REDACTED:PHONE] ml
+mask	Meet at home dot com is down.	[REDACTED:EMAIL] is down.
+mask	Contact a friend at school dot Then return.	Contact a friend at school dot Then return.
+mask	The score is 3.14.15.92 points.	The score is [REDACTED:IP] points.
+mask	Order number 1234567890123	Order number [REDACTED:CARD]
+mask	Time 12:34:56:78	Time 12:34:56:78
+en	2 0.5	2.5	true	2 0.5 | 2.5
+en	2 1/4	two and a quarter	false	2 1 4 | 2 and a quarter
+en	2 3/4	two and three quarters	false	2 3 4 | 2 and 3 quarters
+en	1/3	one third	false	1 3 | 1 3rd
+en	-1/4	negative one quarter	false	-1 4 | -1 quarter
+en	-.5	minus a half	false	5 | minus a half
+en	0.75	three fourths	false	0.75 | 3 fourths
+en	3½	three and a half	false	3½ | 3 and a half
+en	½	0.5	false	½ | 0.5
+en	⅓	1/3	false	⅓ | 1 3
+en	¼	one quarter	false	¼ | 1 quarter
+en	one and a half hours	1.5 hours	true	1 and a half hours | 1.5 hours
+en	one hundred and a half	100.5	true	100 and a half | 100.5
+en	one and one half	1.5	true	1 and 1 half | 1.5
+en	2.5 km	two point five kilometres	true	2.5 km | 2.5 kilometres
+en	2km	two kilometers	true	2km | 2 kilometers
+en	30 mph	thirty miles per hour	false	30 mph | 30 miles per hour
+en	5 km/h	five kilometers per hour	false	5 km h | 5 kilometers per hour
+en	5ft	five feet	false	5ft | 5 feet
+en	6'2"	six feet two inches	false	6'2 | 6 feet 2 inches
+en	37°C	thirty seven degrees Celsius	false	37°c | 37 degrees celsius
+en	-5 °F	minus five degrees Fahrenheit	false	-5 °f | -5 degrees fahrenheit
+en	10 kg	ten kilograms	false	10 kg | 10 kilograms
+en	10kg	10 kg	false	10kg | 10 kg
+en	4 m	four meters	false	4 m | 4 meters
+en	2.50%	two point five percent	true	2.5 % | 2.5 %
+en	.5%	half a percent	false	5 % | half a %
+en	3–5	three to five	false	3 5 | 3 to 5
+en	3-5	35	false	3 5 | 35
+en	3-5	3 5	true	3 5 | 3 5
+en	3 - 5	3 5	true	3 5 | 3 5
+en	3 − 5	3 5	false	3 − 5 | 3 5
+en	- 5%	negative five percent	false	5 % | -5 %
+en	+ 3	3	true	3 | 3
+en	-0.00	0	false	-0 | 0
+en	50¢	fifty cents	true	50 cents | 50 cents
+en	$0.05	five cents	true	5 cents | 5 cents
+en	$1.01	one dollar and one cent	true	1 dollars 1 cents | 1 dollars 1 cents
+en	$1.50	one dollar fifty	false	1 dollars 50 cents | 1 dollars 50
+en	$2.50	two dollars and fifty cents	true	2 dollars 50 cents | 2 dollars 50 cents
+en	$12.05	twelve dollars and five cents	true	12 dollars 5 cents | 12 dollars 5 cents
+en	$.50	fifty cents	false	$ 50 | 50 cents
+en	$1.2 million	one million two hundred thousand dollars	true	1200000 dollars | 1200000 dollars
+en	$5k	five thousand dollars	false	5k dollars | 5000 dollars
+en	€1.01	one euro one cent	true	1 euros 1 cents | 1 euros 1 cents
+en	£1.01	one pound and one penny	true	1 pounds 1 pence | 1 pounds 1 pence
+en	£0.05	five pence	true	5 pence | 5 pence
+en	USD 5	five dollars	false	usd 5 | 5 dollars
+en	5 USD	five dollars	false	5 usd | 5 dollars
+en	JPY 100	one hundred yen	false	jpy 100 | 100 yen
+en	$-5	minus five dollars	true	-5 dollars | -5 dollars
+en	($100)	minus one hundred dollars	false	100 dollars | -100 dollars
+en	$100.00	100	false	100 dollars | 100
+en	-€ 5	5 euros	false	-5 euros | 5 euros
+en	.05	5	false	05 | 5
+en	1e3	1000	false	1e3 | 1000
+en	1.2.3	123	false	1.2.3 | 123
+en	code zero one two three	code 0123	true	code 0 1 2 3 | code 0123
+en	code one zero oh three	code 1003	true	code 1 0 oh 3 | code 1003
+en	room one oh two	room 102	true	room 1 oh 2 | room 102
+en	code first second third	code 123	true	code 1st 2nd 3rd | code 123
+en	room two oh five six	room 2056	true	room 2 oh 5 6 | room 2056
+en	PIN one two three four	PIN 1234	false	pin 1 2 3 4 | pin 1234
+en	code five double six	code 566	false	code 5 double 6 | code 566
+en	zero oh one	001	true	0 oh 1 | 001
+en	zip zero two one three nine	zip 02139	false	zip 0 2 1 3 9 | zip 02139
+en	eight oh five	8:05	false	8 oh 5 | 8 05
+en	12:00	noon	false	12 00 | noon
+en	6:30	half past six	false	6 30 | half past 6
+en	6:45	quarter to seven	false	6 45 | quarter to 7
+en	5:05	five oh five	false	5 05 | 5 oh 5
+en	05:05	five oh five	false	05 05 | 5 oh 5
+en	9:15	a quarter past nine	false	9 15 | a quarter past 9
+en	11:50	ten to twelve	false	11 50 | 10 to 12
+en	7:30pm	seven thirty p.m.	false	7 30pm | 7 30 p m
+en	7 p.m.	7 PM	true	7 p m | 7 pm
+en	7 P.M.	seven p.m.	true	7 p m | 7 p m
+en	in 1805	in eighteen oh five	false	in 1805 | in 18 oh 5
+en	in 1999	in nineteen ninety nine	true	in 1999 | in 19 99
+en	in 2001	in twenty oh one	true	in 2001 | in 20 oh 1
+en	in 2000	in twenty hundred	true	in 2000 | in 2000
+en	in 2024	in twenty twenty-four	true	in 2024 | in 20 24
+en	2000s	two thousands	false	2000s | 2 thousands
+en	1990s	nineteen nineties	false	1990s | 19 nineties
+en	the 21st	the twenty-first	true	the 21st | the 21st
+en	21st century	twenty first century	true	21st century | 21st century
+en	code 007	code 7	false	code 007 | code 7
+en	three hundred and five	305	true	305 | 305
+en	one million two hundred thousand	1200000	true	1200000 | 1200000
+en	one hundred thousandth	100000th	true	100000th | 100000th
+en	one billionth	1000000000th	false	1 billionth | 1000000000th
+en	one millionth	1000000th	true	1000000th | 1000000th
+en	one hundred first	101st	true	101st | 101st
+en	ninety-ninth	99th	true	99th | 99th
+en	Dr. Smith	Doctor Smith	true	dr smith | doctor smith
+en	St. Louis	Saint Louis	false	st louis | saint louis
+en	Main St.	Main Street	false	main st | main street
+en	12 King St., London	12 King Street London	false	12 king st london | 12 king street london
+en	Dr. Jones Dr.	doctor jones drive	false	dr jones dr | doctor jones drive
+en	Prof. Brown	Professor Brown	false	prof brown | professor brown
+en	Ms. Jones	miss jones	false	ms jones | miss jones
+en	U.S.A.	USA	true	u s a | usa
+en	u.s.a.	USA	false	u s a | usa
+en	U. S. A.	USA	true	u s a | usa
+en	I.B.M.'s	IBM's	true	i b m s | ibm's
+en	A.B.C.1	ABC1	false	a b c 1 | abc1
+en	F B I	FBI	false	f b i | fbi
+en	A. B. Smith	AB Smith	true	a b smith | ab smith
+en	3 a.m.	three AM	true	3 a m | 3 am
+en	e.g.	eg	true	e g | eg
+en	E.g.	eg	false	e g | eg
+en	t.v.	TV	false	t v | tv
+en	can't've	cannot have	false	can't've | cannot have
+en	I'd've	I would have	false	i'd've | i would have
+en	y'all	you all	false	y'all | you all
+en	it's	it has	false	it is | it has
+en	he'd	he had	false	he'd | he had
+en	won't	will not	true	will not | will not
+en	let’s	let us	true	let us | let us
+en	d'you	do you	false	d'you | do you
+en	gonna	going to	true	going to | going to
+en	wanna	want to	true	want to | want to
+en	rock 'n' roll	rock and roll	false	rock n roll | rock and roll
+en	[ Music ]hello	hello	true	music hello | hello
+en	［music］hello	hello	false	music hello | hello
+en	[background noise] stop	stop	false	background noise stop | stop
+en	(background noise)hello	hello	true	background noise hello | hello
+en	[noise]hello[noise]	hello	true	noise hello noise | hello
+en	music [Music playing]	music	true	music music playing | music
+en	[CROSSTALK] yes	yes	false	crosstalk yes | yes
+en	[laughs] yes	yes	false	laughs yes | yes
+en	[inaudible] yes	yes	false	inaudible yes | yes
+en	C++	C	false	c | c
+en	C#	C	false	c | c
+en	A+	A	false	a | a
+en	H₂O	H2O	false	h₂o | h2o
+en	3×4	3 4	false	3×4 | 3 4
+fr	1 234,56	1234,56	true	
+fr	1 234,56 €	1234,56 euros	false	
+fr	1.234	1234	true	
+es	1.000,50	1000,5	true	
+de	1.000,50	1000,5	true	
+it	1.000,50	1000,5	true	
+pt	1.000,50	1000,5	true	
+hi	१,२३,४५६	123456	false	
+ar	٣٫١٤	3.14	true	
+ar	١٬٠٠٠	1000	true	
+ja	ガ	ガ	true	
+ja	ｶﾀｶﾅ	カタカナ	false	
+ko	한	한	true	
+zh	你好，世界	你好世界	true	
+th	กา​แฟ	กาแฟ	false	
+fr	café	cafe	false	
+de	Straße	STRASSE	true	
+vi	má	ma	false	
+pl	ŁÓDŹ	łódź	true	
+el	ΣΟΣ	σος	true	
+tr	IŞIK	ışık	true	
+he	שָׁלוֹם	שלום	false	
+fa	می‌روم	میروم	false	
+en	-.5	5	true	5 | 5
+en	.5	5	true	5 | 5
+en	.5%	5 percent	true	5 % | 5 %
+en	- 5%	5%	true	5 % | 5 %
+en	1 + 2	1 2	false	1 +2 | 1 2
+en	10 - 2	10 2	true	10 2 | 10 2
+en	2 1/2	2.5	true	2 1 2 | 2.5
+en	-2 1/2	negative two and a half	true	-2 1 2 | -2 and a half
+en	E.g.	e g	true	e g | e g
+en	12:30	12 30	true	12 30 | 12 30
+en	A.M.	AM	true	a m | am
+en	1. 2. 3.	123	false	1 2 3 | 123
+en	£0.99	ninety nine pence	true	99 pence | 99 pence
+en	3/4/24	3 4 24	true	3 4 24 | 3 4 24
+en	3/4/24	0.75 24	false	3 4 24 | 0.75 24
+en	1,20	120	false	1,20 | 120
+en	2.00.07	2.00 07	false	2.00.07 | 2 07
+en	2.5 million	2500000	true	2500000 | 2500000
+en	2.5 million	2.5 1000000	false	2500000 | 2.5 1000000
+en	123.05	one hundred twenty three point zero five	true	123.05 | 123.05
+en	0.005	zero point zero zero five	true	0.005 | 0.005
+en	123.45	one hundred and twenty three point forty five	false	123.45 | 123 point 45
+en	100.10	one hundred point one zero	true	100.1 | 100.1
+en	one point twenty five	1.25	false	1 point 25 | 1.25
+en	first oh second	102	true	1st oh 2nd | 102
+en	21st St.	twenty first street	false	21st st | 21st street
+en	one third	1 3rd	true	1 3rd | 1 3rd
+en	half past six	6 30	false	half past 6 | 6 30
+en	2020	twenty twenty	true	2020 | 20 20
+en	0.25	a quarter	true	0.25 | a quarter
+en	one oh one	101	true	1 oh 1 | 101
+en	40+	forty plus	false	40 | 40 plus
+en	9:00 am	nine am	false	9 00 am | 9 am
+en	00123	123	false	00123 | 123
+en	5 + 6	11	false	5 +6 | 11
+en	zero zero zero	0	false	0 0 0 | 0
+en	12:06	12:6	false	12 06 | 12 6
+en	young Dr. King	young doctor king	true	young dr king | young doctor king
+en	$1.02	one dollar two cents	true	1 dollars 2 cents | 1 dollars 2 cents
+en	$1.002	one dollar two cents	false	1.002 dollars | 1 dollars 2 cents
