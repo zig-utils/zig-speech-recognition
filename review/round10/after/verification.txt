@@ -1,0 +1,111 @@
+macOS arm64, CPU, Zig 0.17.1, Bun 1.4.4
+Runs were collected during implementation. A successful cached step may have run in an earlier invocation.
+
+Full Zig run before the final PCM16 and short-command adjustments
+Build Summary: 15/15 steps succeeded; 185/188 tests passed (3 skipped)
+test success
++- run test 172 pass, 3 skip (175 total) 2s MaxRSS:21M
+|  +- compile test debug native success 6s MaxRSS:565M
+|     +- options cached
+|     +- options cached
++- run test 4 pass (4 total) 182ms MaxRSS:7M
+|  +- compile test debug native success 8s MaxRSS:427M
+|     +- options (reused)
+|     +- options (reused)
++- run test 4 pass (4 total) 213ms MaxRSS:2M
+|  +- compile test debug native success 1s MaxRSS:184M
+|     +- options (reused)
+|     +- options (reused)
++- run test 5 pass (5 total) 452ms MaxRSS:3M
+|  +- compile test debug native success 9s MaxRSS:579M
+|     +- options (reused)
+|     +- options (reused)
++- run exe c-smoke success 175ms
+   +- compile exe c-smoke debug native success 293ms MaxRSS:79M
+      +- WriteFile cached
+      +- compile lib zig-speech-recognition debug native success 8s MaxRSS:426M
+      |  +- options (reused)
+      |  +- options (reused)
+      +- compile lib zig-speech-recognition debug native (+2 more reused dependencies)
+
+
+Bun bindings before final decoder adjustments
+ 17 pass
+ 0 fail
+ 216 expect() calls
+Ran 17 tests across 1 file. [530.00ms]
+
+Final debug CLI, integration and focused short-command tests
+Build Summary: 5/5 steps succeeded
+install success
++- install asr success
+   +- compile exe asr debug native success 7s MaxRSS:621M
+      +- options cached
+      +- options cached
+
+CLI, PCM uploads, multipart validation and SSE passed
+1/2 lib.test_0...OK
+2/2 decode.decoder.test.rescore approximate loops only with insufficient acoustic time...OK
+All 2 tests passed.
+
+Saved evidence checks
+Ranks Counter({'Implemented': 207, 'Partial': 13})
+Matched text schedules 13016 grouped outputs 160 timed pairs 12
+Matched file/pipe cases 32 conversion cases 32
+Matched repeated-row losses and identities at all three mel budgets
+Matched 14 negation comparisons and both live step sizes
+Correct speaker counts for Samantha [2, 3, 0]
+Correct speaker counts for Daniel [1, 0, 3]
+Correct speaker counts for Karen [0, 2, 3]
+Matched grouped captions, key order and negative corpus controls
+Command errors by target Counter({'Ride.': 3})
+Rhythm errors by target count and cap Counter({(5, 1): 3, (5, 0): 2, (4, 1): 1, (6, 1): 1})
+
+Final debug builds with cached dependencies
+Build Summary: 15/15 steps succeeded; 172/175 tests passed (3 skipped)
+test success
++- run test 172 pass, 3 skip (175 total) 3s MaxRSS:21M
+|  +- compile test debug native success 11s MaxRSS:476M
+|     +- options cached
+|     +- options cached
++- run test cached
+|  +- compile test debug native cached 1s MaxRSS:32M
+|     +- options (reused)
+|     +- options (reused)
++- run test cached
+|  +- compile test debug native cached 2s MaxRSS:31M
+|     +- options (reused)
+|     +- options (reused)
++- run test cached
+|  +- compile test debug native cached 138ms MaxRSS:32M
+|     +- options (reused)
+|     +- options (reused)
++- run exe c-smoke success 66ms
+   +- compile exe c-smoke debug native cached 107ms MaxRSS:31M
+      +- WriteFile cached
+      +- compile lib zig-speech-recognition debug native cached 116ms MaxRSS:32M
+      |  +- options (reused)
+      |  +- options (reused)
+      +- compile lib zig-speech-recognition debug native (+2 more reused dependencies)
+
+Build Summary: 8/8 steps succeeded
+lib success
++- install zig-speech-recognition cached
+|  +- compile lib zig-speech-recognition debug native cached 120ms MaxRSS:32M
+|     +- options cached
+|     +- options cached
++- install zig-speech-recognition success
+|  +- compile lib zig-speech-recognition debug native success 7s MaxRSS:410M
+|     +- options (reused)
+|     +- options (reused)
++- install include/zig_speech_recognition.h to zig_speech_recognition.h cached
+
+
+Final Bun binding tests
+ 17 pass
+ 0 fail
+ 216 expect() calls
+Ran 17 tests across 1 file. [799.00ms]
+
+Final CLI, HTTP and SSE integration
+CLI, PCM uploads, multipart validation and SSE passed

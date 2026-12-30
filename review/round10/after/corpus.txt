@@ -1,0 +1,44 @@
+valid 0 [] [] [] [] 
+schema ['mode', 'manifest', 'total', 'p95Ms', 'identity', 'modelHash', 'binaryHash', 'config', 'runner', 'repeats', 'budget', 'failures', 'regressions', 'improved', 'annotationChanges', 'controlChanges', 'expansionChanges', 'expansionMeasuredClips', 'expandedClips', 'fullContext', 'referenceTurns', 'turnEnds', 'regressed', 'items', 'languages'] ['id', 'row', 'language', 'failed', 'empty', 'falseSpeech', 'words', 'characters', 'edits', 'charEdits', 'wallMs', 'duration', 'annotationHash', 'recognizedLanguage', 'recovery', 'segmentsWithWords', 'missingWordLabels', 'observationCount', 'zeroLengthWords', 'overlaps', 'duplicates', 'timedWords', 'labelledWords', 'coveredLabels', 'turns', 'boundaryWords', 'unknownWords', 'controlHash', 'hypothesisWords', 'fullContext']
+reordered recovery 0 [] [] [] [] 
+grouped 0 [] [] [] [] {'intervals': 2, 'words': 2, 'errors': 0, 'changes': 1, 'missed': 0, 'spurious': 0, 'uncovered': 0, 'assignmentErrors': 0}
+display overrun 1 [{'row': 1, 'error': 'Error: Invalid redaction display bound'}] [] [] [] None
+unchanged 0 [] [] [] [] 
+merged 1 [{'row': 1, 'error': 'Error: Transcript and annotations disagree'}] [] [] [] None
+partial 1 [{'row': 1, 'error': 'Error: Transcript and annotations disagree'}] [] [] [] None
+zero 0 [] [] [] [] {'intervals': 2, 'words': 1, 'errors': 0, 'changes': 1, 'missed': 1, 'spurious': 0, 'uncovered': 1, 'assignmentErrors': 0}
+nul 1 [{'row': 1, 'error': 'Error: Invisible speaker label'}] [] [] [] None
+negative 1 [{'row': 1, 'error': 'Error: Invalid language probability'}] [] [] [] None
+tokens 1 [{'row': 1, 'error': 'Error: Invalid token id'}] [] [] [] None
+bad confidence 1 [{'row': 1, 'error': 'Error: Invalid segment confidence'}] [] [] [] None
+bad language 1 [{'row': 1, 'error': 'Error: Invalid detected language'}] [] [] [] None
+bad timings 1 [{'row': 1, 'error': 'Error: Invalid timings'}] [] [] [] None
+searches 1 [{'row': 1, 'error': 'Error: Inconsistent search metadata'}] [] [] [] None
+duration 0 [] [] [{'row': 1, 'error': 'Error: Control duration differs from primary'}] [] {'intervals': 2, 'words': 2, 'errors': 0, 'changes': 1, 'missed': 0, 'spurious': 0, 'uncovered': 0, 'assignmentErrors': 0}
+double 1 [{'row': 1, 'error': 'Error: Segment and aligned words disagree'}] [] [] [] None
+speaker drift 0 [] [] [] [] {'intervals': 2, 'words': 2, 'errors': 1, 'changes': 1, 'missed': 1, 'spurious': 0, 'uncovered': 0, 'assignmentErrors': 1}
+legacy 1 [{'row': 1, 'error': 'Error: Transcript and annotations disagree'}] [] [] [] None
+('segmentsWithWords', 55) 1 [] ['Baseline row 1 invalid speaker counts'] [] [] 
+('missingWordLabels', 1) 1 [] ['Baseline row 1 invalid speaker counts'] [] [] 
+('boundaryWords', 23) 1 [] ['Inconsistent boundaryWords', 'Row 1 changed timed word coverage'] [] [] 
+('overlaps', 1) 0 [] [] [] [] 
+('row', -2) 1 [] ['Baseline row -2 invalid source line', 'Baseline row -2 invalid row', 'en inconsistent p95 rows', 'Baseline source line changed at row 1'] [] [] 
+('row', 0.5) 1 [] ['Baseline row 0.5 invalid source line', 'Baseline row 0.5 invalid row', 'en inconsistent p95 rows', 'Baseline source line changed at row 1'] [] [] 
+('annotationHash', ['aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa']) 1 [] ['Baseline row 1 invalid annotation or expansion metadata'] [] [] 
+('controlHash', ['aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa']) 1 [] ['Baseline row 1 missing or malformed control fingerprint'] [] [] 
+('expandedPasses', 50) 1 [] ['Inconsistent expansion summary', 'Baseline row 1 inconsistent recovery metadata'] [] [] 
+('failed', 0) 1 [] ['Baseline row 1 invalid failed'] [] [] 
+('wallMs', [0]) 1 [] ['Inconsistent overall p95', 'Baseline row 1 inconsistent control times', 'en invalid baseline rates or timing'] [] [] 
+('recovery', {'joint_searches': -3}) 1 [] ['Baseline row 1 inconsistent recovery metadata'] [] [] 
+('p95Ms', 100000000) 1 [] ['Inconsistent overall p95'] [] [] 
+('p95Ms', 0) 1 [] ['Inconsistent overall p95'] [] [] 
+('binaryHash', '1111111111111111111111111111111111111111111111111111111111111111') 0 [] [] [] [] 
+('runner', {}) 1 [] ['Missing baseline runner or binary identity'] [] [] 
+('failures', {}) 1 [] ['Incomplete baseline metadata or incompatible configuration'] [] [] 
+('budget', None) 1 [] ['Invalid baseline promotion metadata'] [] [] 
+against negative 1 [{'row': 1, 'error': 'Error: Invalid language probability'}] ['Pause-end coverage changed', 'Reference turn intervals changed', 'Reference turn words changed', 'Reference turn changes changed', 'en coverage changed', 'Baseline reference changed at row 1', '1 individual clips regressed'] [] [] None
+against duration 1 [] ['Baseline reference changed at row 1'] [{'row': 1, 'error': 'Error: Control duration differs from primary'}] [] {'intervals': 2, 'words': 2, 'errors': 0, 'changes': 1, 'missed': 0, 'spurious': 0, 'uncovered': 0, 'assignmentErrors': 0}
+against merged 1 [{'row': 1, 'error': 'Error: Transcript and annotations disagree'}] ['Pause-end coverage changed', 'Reference turn intervals changed', 'Reference turn words changed', 'Reference turn changes changed', 'en coverage changed', 'Baseline reference changed at row 1', '1 individual clips regressed'] [] [] None
+against double 1 [{'row': 1, 'error': 'Error: Segment and aligned words disagree'}] ['Pause-end coverage changed', 'Reference turn intervals changed', 'Reference turn words changed', 'Reference turn changes changed', 'en coverage changed', 'Baseline reference changed at row 1', '1 individual clips regressed'] [] [] None
+against searches 1 [{'row': 1, 'error': 'Error: Inconsistent search metadata'}] ['Pause-end coverage changed', 'Reference turn intervals changed', 'Reference turn words changed', 'Reference turn changes changed', 'en coverage changed', 'Baseline reference changed at row 1', '1 individual clips regressed'] [] [] None
+against zero 1 [] ['Pause-end coverage changed', 'Reference turn words changed', 'Reference turn missed changed', 'Reference turn uncovered changed', 'Row 1 increased zeroLengthWords', 'Row 1 changed timed word coverage', 'Row 1 increased missed', 'Row 1 increased uncovered'] [] [] {'intervals': 2, 'words': 1, 'errors': 0, 'changes': 1, 'missed': 1, 'spurious': 0, 'uncovered': 1, 'assignmentErrors': 0}

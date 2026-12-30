@@ -1,0 +1,190 @@
+en	1:00	one o'clock	false	false
+en	10:00	ten o'clock	false	false
+en	09:05	nine oh five	true	false
+en	at 7:15	at quarter past seven	true	false
+en	at 7:15	at a quarter past seven	true	false
+en	at 7:15	at quarter past 7	false	false
+en	at 8:10	at 10 past eight	false	false
+en	at 5:30	at half five	false	false
+en	ten to one	12:50	true	false
+en	five to ten miles	9:55 miles	true	false
+en	ten to twelve people	10 to 12 people	false	true
+en	five past ten	10:05	true	false
+en	9:00 am	nine in the morning	false	false
+en	ten a.m.	10am	false	false
+en	2:05pm	two oh five pm	true	false
+en	14:30	two thirty pm	false	false
+en	noon	12 pm	false	false
+en	midnight	12 am	false	false
+en	twelve am	00:00	false	false
+en	noon	midday	false	false
+en	12:00 pm	noon	false	false
+en	07:30:01	seven thirty and one second	false	false
+en	19:20	nineteen twenty	false	true
+en	at twenty thirty	at 20:30	false	true
+en	in twenty thirty	in 2030	true	false
+en	in eighteen hundred	in 1800	true	true
+en	in ten sixty six	in 1066	true	false
+en	in nineteen ninety-nine	in 1999	true	false
+en	May nineteenth 2025	May 19, 2025	false	false
+en	May 1st	May first	true	true
+en	July 4th	July four	false	false
+en	21st century	twenty first century	true	true
+en	the nineties	the 90s	false	false
+en	the nineteen hundreds	the 1900s	false	false
+en	two thousands	2000s	true	false
+en	in twenty oh one	in 2001	true	false
+en	in twelve oh five	in 1205	true	false
+en	one oh one	101	false	false
+en	code one two three	code 123	true	false
+en	code one two hundred	code 1200	false	false
+en	code zero zero seven	code 007	true	false
+en	code 007	code 7	false	false
+en	room zero zero seven	room 7	false	false
+en	zip 01234	zip 1234	false	false
+en	zip zero one two three four	zip 01234	true	false
+en	pin zero one two three	pin 0123	true	false
+en	pin triple zero one	pin 0001	true	false
+en	pin double 0 1 2	pin 0012	false	false
+en	pin 1 two 3 four	pin 1234	false	false
+en	code is zero one two three	code is 0123	false	false
+en	flight one oh one	flight 101	false	false
+en	model 007	model 7	false	false
+en	phone five five five one two three four	phone 5551234	false	false
+en	route sixty six	route 66	true	true
+en	3-year-old	three year old	true	true
+en	1-2	one to two	true	false
+en	5–10 miles	five to ten miles	false	false
+en	5 - 2	5 2	false	false
+en	5 - 2	five minus two	true	true
+en	3 × 5	3 5	false	false
+en	3 × 5	three times five	false	false
+en	3:2	3 2	true	true
+en	1/2	1 2	false	true
+en	3/5	3 5	true	true
+en	1/2/23	1 2 23	true	true
+en	-3/4	minus three quarters	true	false
+en	-1/3	negative one third	true	false
+en	2 1/3	two and a third	false	false
+en	2 2/3	two and two thirds	false	false
+en	2⅓	two and one third	false	false
+en	2¾	two and three quarters	true	false
+en	1½	one and a half	true	false
+en	⅛	one eighth	false	false
+en	⅔	two thirds	false	false
+en	⅓	a third	true	false
+en	half an hour	0.5 hours	false	false
+en	one and one half	1.5	true	false
+en	one half of one percent	0.5%	false	false
+en	a quarter of a percent	0.25%	false	false
+en	two and a half percent	2.5%	true	false
+en	one hundredth	0.01	false	false
+en	one tenth	0.1	false	false
+en	one fourth place	0.25 place	true	false
+en	3/4 cup	three quarters cup	true	false
+en	two point zero five	2.05	true	true
+en	minus point oh five	-0.05	false	false
+en	one point five zero	1.5	true	true
+en	+.5	plus point five	false	false
+en	–5	minus five	true	true
+en	−0.5	negative one half	true	false
+en	1.0	1	true	true
+en	01.05	1.05	false	false
+en	.50	0.50	true	true
+en	USD 1.05	one dollar and five cents	false	false
+en	$1.05	one dollar five	false	false
+en	$1.50	one dollar fifty	true	false
+en	$2.50	two dollars fifty	true	false
+en	$2.50 each	two dollars fifty each	false	false
+en	$2.05	two dollars oh five	false	false
+en	$2.50	two bucks fifty	false	false
+en	$0.05	five cents	true	true
+en	$0.50	zero dollars and fifty cents	true	true
+en	50¢	fifty cents	true	true
+en	£1.01	one pound and one penny	true	true
+en	€1.50	one euro fifty	true	false
+en	$3 and $4	three and four dollars	false	false
+en	-$1.20	minus one dollar twenty cents	true	true
+en	$-1.20	minus one dollar twenty cents	true	true
+en	$1,234.56	one thousand two hundred thirty four dollars and fifty six cents	true	true
+en	3 USD	three dollars	true	false
+en	USD 3	three dollars	true	false
+en	CAD 3	three Canadian dollars	false	false
+en	$3m	three million dollars	false	false
+en	3%	three percent	true	true
+en	100%	one hundred per cent	true	true
+en	10% off	ten percent off	true	true
+en	1 kg	one kilogram	false	false
+en	1 ft	one foot	false	false
+en	1 m	one meter	false	false
+en	2m	two meters	true	false
+en	2 m	two metres	true	false
+en	one km	one kilometer	true	false
+en	5 km/h	five kilometres per hour	true	false
+en	1 mph	one mile per hour	false	false
+en	55mph	fifty five miles an hour	false	false
+en	-1°C	minus one degree Celsius	false	false
+en	20 ° C	twenty degrees Celsius	false	false
+en	32°F	thirty two degrees Fahrenheit	true	false
+en	3 m²	three square meters	false	false
+en	3 m²	3 m2	false	false
+en	3m/s	three meters per second	false	false
+en	2 lbs	two pounds	false	false
+en	2 cm	two centimeters	false	false
+en	5' 10"	five feet ten inches	false	false
+en	10+	ten plus	true	false
+en	C++	C	false	true
+en	A+	A	false	true
+en	B-52	B 52	false	false
+en	the U.S.A.	the USA	true	false
+en	U.S. Army	US Army	true	false
+en	U. S. A.	USA	true	false
+en	a b c	ABC	false	false
+en	I'm	I am	true	true
+en	I'd go	I would go	false	false
+en	I'd gone	I had gone	false	false
+en	she's gone	she has gone	false	false
+en	won’t	will not	true	true
+en	y'all	you all	true	true
+en	can't've	cannot have	true	true
+en	we’d’ve	we would have	true	true
+en	Dr. Smith	doctor smith	true	false
+en	St. Louis	saint louis	true	false
+en	12 Main St., Apt 3	12 Main Street apartment 3	false	false
+en	Dr. Martin Luther King Jr. Dr.	Doctor Martin Luther King Junior Drive	false	false
+en	Smith St. and Main St.	Smith street and Main street	true	false
+en	[music] hello	hello	true	false
+en	( music ) hello	hello	true	false
+en	[Music playing] hello	hello	true	false
+en	[music]hello[applause]	hello	true	false
+en	[NOISE] hello	hello	true	false
+en	<noise> hello	hello	false	false
+en	[laughter] [music]	...	true	false
+en	Uh um hmm	...	true	true
+en	the résumé	the resume	true	true
+en	São Paulo	Sao Paulo	true	true
+ja	ﾊﾟｰﾃｨｰ	パーティー	true	true
+ja	ｶﾞｯﾂ	ガッツ	true	true
+ja	ｳﾞｧ	ヴァ	true	true
+ja	ガ	ガ	true	true
+ja	かたかな	カタカナ	false	false
+ko	한	한	true	true
+th	ไทย​ดี	ไทยดี	true	true
+th	ไทย ดี	ไทยดี	true	true
+zh	１２３	123	true	true
+zh	你好，世界	你好世界	true	true
+zh	你好、世界	你好世界	true	true
+fr	1 234,50	1234,5	true	true
+fr	1 234,50	1234,5	true	true
+de	1.234,56	1234,56	true	true
+de	Straße	STRASSE	true	true
+es	año	ano	false	false
+pt	1.234,56	1234,56	true	true
+hi	१,२३,४५६	123456	true	true
+hi	12,34,567.89	1234567.89	true	true
+en-IN	12,34,567	1234567	false	false
+ar	١٢٣٫٥	123.5	true	true
+ar	١٬٢٣٤	1234	true	true
+tr	İSTANBUL	istanbul	true	true
+el	κόσμος	ΚΌΣΜΟΣ	true	true
+ru	ёлка	елка	false	false

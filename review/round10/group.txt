@@ -1,0 +1,160 @@
+phone	Call me on five five five zero one two three extension four five	Call me on [REDACTED:PHONE] and please call me next Thursday after lunch.	Call me on [REDACTED:PHONE]          and please call me next Thursday after lunch. 
+all	Call me on five five five zero one two three extension four five	Call me on [REDACTED:PHONE] and please call me next Thursday after lunch.	Call me on [REDACTED:PHONE]          and please call me next Thursday after lunch. 
+phone	Call five five five zero one two three	Call [REDACTED:PHONE] and please call me next Thursday after lunch.	Call [REDACTED:PHONE]       and please call me next Thursday after lunch. 
+all	Call five five five zero one two three	Call [REDACTED:PHONE] and please call me next Thursday after lunch.	Call [REDACTED:PHONE]       and please call me next Thursday after lunch. 
+phone	Phone five five five, zero one two three	Phone five five five, zero one two three and please call me next Thursday after lunch.	Phone five five five, zero one two three and please call me next Thursday after lunch. 
+all	Phone five five five, zero one two three	Phone five five five, zero one two three and please call me next Thursday after lunch.	Phone five five five, zero one two three and please call me next Thursday after lunch. 
+phone	Telephone is five five five oh one two three	Telephone is five five five oh one two three and please call me next Thursday after lunch.	Telephone is five five five oh one two three and please call me next Thursday after lunch. 
+all	Telephone is five five five oh one two three	Telephone is five five five oh one two three and please call me next Thursday after lunch.	Telephone is five five five oh one two three and please call me next Thursday after lunch. 
+phone	My number is five five five double one two three	My number is five five five double one two three and please call me next Thursday after lunch.	My number is five five five double one two three and please call me next Thursday after lunch. 
+all	My number is five five five double one two three	My number is five five five double one two three and please call me next Thursday after lunch.	My number is five five five double one two three and please call me next Thursday after lunch. 
+phone	Call five five five zero one two three tomorrow at four	Call [REDACTED:PHONE] tomorrow at four and please call me next Thursday after lunch.	Call [REDACTED:PHONE]       tomorrow at four and please call me next Thursday after lunch. 
+all	Call five five five zero one two three tomorrow at four	Call [REDACTED:PHONE] tomorrow at four and please call me next Thursday after lunch.	Call [REDACTED:PHONE]       tomorrow at four and please call me next Thursday after lunch. 
+phone	Call 555 0123 x42	Call [REDACTED:PHONE] and please call me next Thursday after lunch.	Call [REDACTED:PHONE]   and please call me next Thursday after lunch. 
+all	Call 555 0123 x42	Call [REDACTED:PHONE] and please call me next Thursday after lunch.	Call [REDACTED:PHONE]   and please call me next Thursday after lunch. 
+phone	Dial 555.0123	Dial 555.0123 and please call me next Thursday after lunch.	Dial 555.0123 and please call me next Thursday after lunch. 
+all	Dial 555.0123	Dial 555.0123 and please call me next Thursday after lunch.	Dial 555.0123 and please call me next Thursday after lunch. 
+phone	Call me at 555 0123 then 555 0145	Call me at [REDACTED:PHONE] then 555 0145 and please call me next Thursday after lunch.	Call me at [REDACTED:PHONE]  then 555 0145 and please call me next Thursday after lunch. 
+all	Call me at 555 0123 then 555 0145	Call me at [REDACTED:PHONE] then 555 0145 and please call me next Thursday after lunch.	Call me at [REDACTED:PHONE]  then 555 0145 and please call me next Thursday after lunch. 
+phone	Telephone 212-555-0123 extension is 89	Telephone [REDACTED:PHONE] and please call me next Thursday after lunch.	Telephone [REDACTED:PHONE]    and please call me next Thursday after lunch. 
+all	Telephone 212-555-0123 extension is 89	Telephone [REDACTED:PHONE] and please call me next Thursday after lunch.	Telephone [REDACTED:PHONE]    and please call me next Thursday after lunch. 
+phone	Fax number 555 0199	Fax number 555 0199 and please call me next Thursday after lunch.	Fax number 555 0199 and please call me next Thursday after lunch. 
+all	Fax number 555 0199	Fax number 555 0199 and please call me next Thursday after lunch.	Fax number 555 0199 and please call me next Thursday after lunch. 
+phone	Call +44 (0)20 7946 0958	Call [REDACTED:PHONE] and please call me next Thursday after lunch.	Call [REDACTED:PHONE]    and please call me next Thursday after lunch. 
+all	Call +44 (0)20 7946 0958	Call [REDACTED:PHONE] and please call me next Thursday after lunch.	Call [REDACTED:PHONE]    and please call me next Thursday after lunch. 
+phone	Phone 1-800-FLOWERS	Phone 1-800-FLOWERS and please call me next Thursday after lunch.	Phone 1-800-FLOWERS and please call me next Thursday after lunch. 
+all	Phone 1-800-FLOWERS	Phone 1-800-FLOWERS and please call me next Thursday after lunch.	Phone 1-800-FLOWERS and please call me next Thursday after lunch. 
+phone	Phone two one two five five five zero one two three extension one two	Phone [REDACTED:PHONE] and please call me next Thursday after lunch.	Phone [REDACTED:PHONE]             and please call me next Thursday after lunch. 
+all	Phone two one two five five five zero one two three extension one two	Phone [REDACTED:PHONE] and please call me next Thursday after lunch.	Phone [REDACTED:PHONE]             and please call me next Thursday after lunch. 
+phone	Call 555 0123 or text 555 0124	Call [REDACTED:PHONE] or text 555 0124 and please call me next Thursday after lunch.	Call [REDACTED:PHONE]  or text 555 0124 and please call me next Thursday after lunch. 
+all	Call 555 0123 or text 555 0124	Call [REDACTED:PHONE] or text 555 0124 and please call me next Thursday after lunch.	Call [REDACTED:PHONE]  or text 555 0124 and please call me next Thursday after lunch. 
+phone	Call 5550123 at 2	Call [REDACTED:PHONE] at 2 and please call me next Thursday after lunch.	Call [REDACTED:PHONE] at 2 and please call me next Thursday after lunch. 
+all	Call 5550123 at 2	Call [REDACTED:PHONE] at 2 and please call me next Thursday after lunch.	Call [REDACTED:PHONE] at 2 and please call me next Thursday after lunch. 
+phone	The year was 2024 123 days ago	The year was 2024 123 days ago and please call me next Thursday after lunch.	The year was 2024 123 days ago and please call me next Thursday after lunch. 
+all	The year was 2024 123 days ago	The year was 2024 123 days ago and please call me next Thursday after lunch.	The year was 2024 123 days ago and please call me next Thursday after lunch. 
+phone	Order 1234567890	Order [REDACTED:PHONE] and please call me next Thursday after lunch.	Order [REDACTED:PHONE] and please call me next Thursday after lunch. 
+all	Order 1234567890	Order [REDACTED:PHONE] and please call me next Thursday after lunch.	Order [REDACTED:PHONE] and please call me next Thursday after lunch. 
+ssn	SSN one two three four five six seven eight nine	SSN [REDACTED:SSN] and please call me next Thursday after lunch.	SSN [REDACTED:SSN]         and please call me next Thursday after lunch. 
+all	SSN one two three four five six seven eight nine	SSN [REDACTED:SSN] and please call me next Thursday after lunch.	SSN [REDACTED:SSN]         and please call me next Thursday after lunch. 
+ssn	SSN one two three, four five, six seven eight nine	SSN one two three, four five, six seven eight nine and please call me next Thursday after lunch.	SSN one two three, four five, six seven eight nine and please call me next Thursday after lunch. 
+all	SSN one two three, four five, six seven eight nine	SSN one two three, four five, six seven eight nine and please call me next Thursday after lunch.	SSN one two three, four five, six seven eight nine and please call me next Thursday after lunch. 
+ssn	SSN is one two three four five six seven eight nine one more time	SSN is one two three four five six seven eight nine one more time and please call me next Thursday after lunch.	SSN is one two three four five six seven eight nine one more time and please call me next Thursday after lunch. 
+all	SSN is one two three four five six seven eight nine one more time	SSN is one two three four five six seven eight nine one more time and please call me next Thursday after lunch.	SSN is one two three four five six seven eight nine one more time and please call me next Thursday after lunch. 
+ssn	Social Security Number 123 45 6789, 321 54 9876	Social Security Number [REDACTED:SSN], [REDACTED:SSN] and please call me next Thursday after lunch.	Social Security Number [REDACTED:SSN]  , [REDACTED:SSN]   and please call me next Thursday after lunch. 
+all	Social Security Number 123 45 6789, 321 54 9876	Social Security Number [REDACTED:SSN], [REDACTED:SSN] and please call me next Thursday after lunch.	Social Security Number [REDACTED:SSN]  , [REDACTED:SSN]   and please call me next Thursday after lunch. 
+ssn	SSN 123.45.6789	SSN [REDACTED:SSN] and please call me next Thursday after lunch.	SSN [REDACTED:SSN] and please call me next Thursday after lunch. 
+all	SSN 123.45.6789	SSN [REDACTED:SSN] and please call me next Thursday after lunch.	SSN [REDACTED:SSN] and please call me next Thursday after lunch. 
+ssn	SSN 123-45-6789 2 copies	SSN [REDACTED:SSN] 2 copies and please call me next Thursday after lunch.	SSN [REDACTED:SSN] 2 copies and please call me next Thursday after lunch. 
+all	SSN 123-45-6789 2 copies	SSN [REDACTED:PHONE] copies and please call me next Thursday after lunch.	SSN [REDACTED:PHONE]  copies and please call me next Thursday after lunch. 
+ssn	SSN ending in 1234	SSN ending in 1234 and please call me next Thursday after lunch.	SSN ending in 1234 and please call me next Thursday after lunch. 
+all	SSN ending in 1234	SSN ending in 1234 and please call me next Thursday after lunch.	SSN ending in 1234 and please call me next Thursday after lunch. 
+ssn	SSN last four digits are one two three four	SSN last four digits are one two three four and please call me next Thursday after lunch.	SSN last four digits are one two three four and please call me next Thursday after lunch. 
+all	SSN last four digits are one two three four	SSN last four digits are one two three four and please call me next Thursday after lunch.	SSN last four digits are one two three four and please call me next Thursday after lunch. 
+ssn	SSN is 123 45 six seven eight nine	SSN is [REDACTED:SSN] and please call me next Thursday after lunch.	SSN is [REDACTED:SSN]      and please call me next Thursday after lunch. 
+all	SSN is 123 45 six seven eight nine	SSN is [REDACTED:SSN] and please call me next Thursday after lunch.	SSN is [REDACTED:SSN]      and please call me next Thursday after lunch. 
+ip	IP address one zero dot zero dot zero dot one	IP address [REDACTED:IP] and please call me next Thursday after lunch.	IP address [REDACTED:IP]        and please call me next Thursday after lunch. 
+all	IP address one zero dot zero dot zero dot one	IP address [REDACTED:IP] and please call me next Thursday after lunch.	IP address [REDACTED:IP]        and please call me next Thursday after lunch. 
+ip	IP is one ninety two dot one sixty eight dot zero dot one	IP is one ninety two dot one sixty eight dot zero dot one and please call me next Thursday after lunch.	IP is one ninety two dot one sixty eight dot zero dot one and please call me next Thursday after lunch. 
+all	IP is one ninety two dot one sixty eight dot zero dot one	IP is one ninety two dot one sixty eight dot zero dot one and please call me next Thursday after lunch.	IP is one ninety two dot one sixty eight dot zero dot one and please call me next Thursday after lunch. 
+ip	IP address 10 point 0 point 0 point 1 port 80	IP address [REDACTED:IP] port 80 and please call me next Thursday after lunch.	IP address [REDACTED:IP]       port 80 and please call me next Thursday after lunch. 
+all	IP address 10 point 0 point 0 point 1 port 80	IP address [REDACTED:IP] port 80 and please call me next Thursday after lunch.	IP address [REDACTED:IP]       port 80 and please call me next Thursday after lunch. 
+ip	IP 192.168.1.1:8080	IP [REDACTED:IP]:8080 and please call me next Thursday after lunch.	IP [REDACTED:IP]:8080 and please call me next Thursday after lunch. 
+all	IP 192.168.1.1:8080	IP [REDACTED:IP]:8080 and please call me next Thursday after lunch.	IP [REDACTED:IP]:8080 and please call me next Thursday after lunch. 
+ip	IP address is 192 dot 168 dot 0 dot 1, 10 dot 0 dot 0 dot 1	IP address is [REDACTED:IP], 10 dot 0 dot 0 dot 1 and please call me next Thursday after lunch.	IP address is [REDACTED:IP]      , 10 dot 0 dot 0 dot 1 and please call me next Thursday after lunch. 
+all	IP address is 192 dot 168 dot 0 dot 1, 10 dot 0 dot 0 dot 1	IP address is [REDACTED:IP], 10 dot 0 dot 0 dot 1 and please call me next Thursday after lunch.	IP address is [REDACTED:IP]      , 10 dot 0 dot 0 dot 1 and please call me next Thursday after lunch. 
+ip	IP 10.0.0.1/24	IP [REDACTED:IP]/24 and please call me next Thursday after lunch.	IP [REDACTED:IP]/24 and please call me next Thursday after lunch. 
+all	IP 10.0.0.1/24	IP [REDACTED:IP]/24 and please call me next Thursday after lunch.	IP [REDACTED:IP]/24 and please call me next Thursday after lunch. 
+card	Card four one one one one one one one one one one one one one one one	Card four one one one one one one one one one one one one one one one and please call me next Thursday after lunch.	Card four one one one one one one one one one one one one one one one and please call me next Thursday after lunch. 
+all	Card four one one one one one one one one one one one one one one one	Card four one one one one one one one one one one one one one one one and please call me next Thursday after lunch.	Card four one one one one one one one one one one one one one one one and please call me next Thursday after lunch. 
+card	Card 4111 1111 1111 1111 CVV 123	Card [REDACTED:CARD] CVV [REDACTED:CARD] and please call me next Thursday after lunch.	Card [REDACTED:CARD]    CVV 123 and please call me next Thursday after lunch. 
+all	Card 4111 1111 1111 1111 CVV 123	Card [REDACTED:CARD] CVV [REDACTED:CARD] and please call me next Thursday after lunch.	Card [REDACTED:CARD]    CVV 123 and please call me next Thursday after lunch. 
+card	Card 4111 1111 1111 1111 CVV is one two three	Card [REDACTED:CARD] CVV is one two three and please call me next Thursday after lunch.	Card [REDACTED:CARD]    CVV is one two three and please call me next Thursday after lunch. 
+all	Card 4111 1111 1111 1111 CVV is one two three	Card [REDACTED:CARD] CVV is one two three and please call me next Thursday after lunch.	Card [REDACTED:CARD]    CVV is one two three and please call me next Thursday after lunch. 
+card	Card 4111 1111 1111 1111 security code 123	Card [REDACTED:CARD] security code 123 and please call me next Thursday after lunch.	Card [REDACTED:CARD]    security code 123 and please call me next Thursday after lunch. 
+all	Card 4111 1111 1111 1111 security code 123	Card [REDACTED:CARD] security code 123 and please call me next Thursday after lunch.	Card [REDACTED:CARD]    security code 123 and please call me next Thursday after lunch. 
+card	Card 4111 1111 1111 1111 CVC: 1234	Card [REDACTED:CARD] CVC: [REDACTED:CARD] and please call me next Thursday after lunch.	Card [REDACTED:CARD]    CVC: 1234 and please call me next Thursday after lunch. 
+all	Card 4111 1111 1111 1111 CVC: 1234	Card [REDACTED:CARD] CVC: [REDACTED:CARD] and please call me next Thursday after lunch.	Card [REDACTED:CARD]    CVC: 1234 and please call me next Thursday after lunch. 
+card	Card 4111 1111 1111 1111 expires 01/30 CVV 123	Card [REDACTED:CARD] expires 01/30 CVV 123 and please call me next Thursday after lunch.	Card [REDACTED:CARD]    expires 01/30 CVV 123 and please call me next Thursday after lunch. 
+all	Card 4111 1111 1111 1111 expires 01/30 CVV 123	Card [REDACTED:CARD] expires 01/30 CVV 123 and please call me next Thursday after lunch.	Card [REDACTED:CARD]    expires 01/30 CVV 123 and please call me next Thursday after lunch. 
+card	Card 4111 1111 1111 1111, and the CVV is 123	Card [REDACTED:CARD], and the CVV is 123 and please call me next Thursday after lunch.	Card [REDACTED:CARD]   , and the CVV is 123 and please call me next Thursday after lunch. 
+all	Card 4111 1111 1111 1111, and the CVV is 123	Card [REDACTED:CARD], and the CVV is 123 and please call me next Thursday after lunch.	Card [REDACTED:CARD]   , and the CVV is 123 and please call me next Thursday after lunch. 
+card	Card 4111 1111 1111 1111 CVV 1 2 3	Card [REDACTED:CARD] CVV 1 2 3 and please call me next Thursday after lunch.	Card [REDACTED:CARD]    CVV 1 2 3 and please call me next Thursday after lunch. 
+all	Card 4111 1111 1111 1111 CVV 1 2 3	Card [REDACTED:CARD] CVV 1 2 3 and please call me next Thursday after lunch.	Card [REDACTED:CARD]    CVV 1 2 3 and please call me next Thursday after lunch. 
+card	Card 4111 1111 1111 1111 CVV 123 and 2 more	Card [REDACTED:CARD] CVV [REDACTED:CARD] and 2 more and please call me next Thursday after lunch.	Card [REDACTED:CARD]    CVV 123 and 2 more and please call me next Thursday after lunch. 
+all	Card 4111 1111 1111 1111 CVV 123 and 2 more	Card [REDACTED:CARD] CVV [REDACTED:CARD] and 2 more and please call me next Thursday after lunch.	Card [REDACTED:CARD]    CVV 123 and 2 more and please call me next Thursday after lunch. 
+card	Card 4111 1111 1111 1111 CVV 1234 2 more	Card [REDACTED:CARD] CVV [REDACTED:CARD] 2 more and please call me next Thursday after lunch.	Card [REDACTED:CARD]    CVV 1234 2 more and please call me next Thursday after lunch. 
+all	Card 4111 1111 1111 1111 CVV 1234 2 more	Card [REDACTED:CARD] CVV [REDACTED:CARD] 2 more and please call me next Thursday after lunch.	Card [REDACTED:CARD]    CVV 1234 2 more and please call me next Thursday after lunch. 
+card	Card 4111 1111 1111 1111 123	Card [REDACTED:CARD] and please call me next Thursday after lunch.	Card [REDACTED:CARD]     and please call me next Thursday after lunch. 
+all	Card 4111 1111 1111 1111 123	Card [REDACTED:CARD] and please call me next Thursday after lunch.	Card [REDACTED:CARD]     and please call me next Thursday after lunch. 
+card	Card 4111, 1111, 1111, 1111	Card 4111, 1111, 1111, 1111 and please call me next Thursday after lunch.	Card 4111, 1111, 1111, 1111 and please call me next Thursday after lunch. 
+all	Card 4111, 1111, 1111, 1111	Card 4111, 1111, 1111, 1111 and please call me next Thursday after lunch.	Card 4111, 1111, 1111, 1111 and please call me next Thursday after lunch. 
+card	Card 4111-1111-1111-1111 CVV is 123.	Card [REDACTED:CARD] CVV is [REDACTED:CARD]. and please call me next Thursday after lunch.	Card [REDACTED:CARD] CVV is 123. and please call me next Thursday after lunch. 
+all	Card 4111-1111-1111-1111 CVV is 123.	Card [REDACTED:CARD] CVV is [REDACTED:CARD]. and please call me next Thursday after lunch.	Card [REDACTED:CARD] CVV is 123. and please call me next Thursday after lunch. 
+dob	Birthday is January first nineteen ninety	Birthday is January first nineteen ninety and please call me next Thursday after lunch.	Birthday is January first nineteen ninety and please call me next Thursday after lunch. 
+all	Birthday is January first nineteen ninety	Birthday is January first nineteen ninety and please call me next Thursday after lunch.	Birthday is January first nineteen ninety and please call me next Thursday after lunch. 
+dob	I was born on the 5th of May 1980	I was born on the [REDACTED:DOB] and please call me next Thursday after lunch.	I was born on the [REDACTED:DOB]    and please call me next Thursday after lunch. 
+all	I was born on the 5th of May 1980	I was born on the [REDACTED:DOB] and please call me next Thursday after lunch.	I was born on the [REDACTED:DOB]    and please call me next Thursday after lunch. 
+dob	DOB 1990 12 31	DOB 1990 12 31 and please call me next Thursday after lunch.	DOB 1990 12 31 and please call me next Thursday after lunch. 
+all	DOB 1990 12 31	DOB 1990 12 31 and please call me next Thursday after lunch.	DOB 1990 12 31 and please call me next Thursday after lunch. 
+dob	Date of birth 01/01/90	Date of birth 01/01/90 and please call me next Thursday after lunch.	Date of birth 01/01/90 and please call me next Thursday after lunch. 
+all	Date of birth 01/01/90	Date of birth 01/01/90 and please call me next Thursday after lunch.	Date of birth 01/01/90 and please call me next Thursday after lunch. 
+dob	Meeting is on May 1, 2025	Meeting is on [REDACTED:DOB] and please call me next Thursday after lunch.	Meeting is on [REDACTED:DOB]   and please call me next Thursday after lunch. 
+all	Meeting is on May 1, 2025	Meeting is on [REDACTED:DOB] and please call me next Thursday after lunch.	Meeting is on [REDACTED:DOB]   and please call me next Thursday after lunch. 
+dob	DOB Feb 29 1900	DOB Feb 29 1900 and please call me next Thursday after lunch.	DOB Feb 29 1900 and please call me next Thursday after lunch. 
+all	DOB Feb 29 1900	DOB Feb 29 1900 and please call me next Thursday after lunch.	DOB Feb 29 1900 and please call me next Thursday after lunch. 
+dob	DOB 29th February 2024	DOB [REDACTED:DOB] and please call me next Thursday after lunch.	DOB 29th February 2024 and please call me next Thursday after lunch. 
+all	DOB 29th February 2024	DOB [REDACTED:DOB] and please call me next Thursday after lunch.	DOB 29th February 2024 and please call me next Thursday after lunch. 
+dob	DOB 1st January, 1990	DOB [REDACTED:DOB] and please call me next Thursday after lunch.	DOB 1st January, 1990 and please call me next Thursday after lunch. 
+all	DOB 1st January, 1990	DOB [REDACTED:DOB] and please call me next Thursday after lunch.	DOB 1st January, 1990 and please call me next Thursday after lunch. 
+dob	DOB April 31st 2000	DOB April 31st 2000 and please call me next Thursday after lunch.	DOB April 31st 2000 and please call me next Thursday after lunch. 
+all	DOB April 31st 2000	DOB April 31st 2000 and please call me next Thursday after lunch.	DOB April 31st 2000 and please call me next Thursday after lunch. 
+email	Email jane plus work at example dot org	Email [REDACTED:EMAIL] and please call me next Thursday after lunch.	Email [REDACTED:EMAIL]       and please call me next Thursday after lunch. 
+all	Email jane plus work at example dot org	Email [REDACTED:EMAIL] and please call me next Thursday after lunch.	Email [REDACTED:EMAIL]       and please call me next Thursday after lunch. 
+email	Email jane underscore doe at example dot org	Email [REDACTED:EMAIL] and please call me next Thursday after lunch.	Email [REDACTED:EMAIL]       and please call me next Thursday after lunch. 
+all	Email jane underscore doe at example dot org	Email [REDACTED:EMAIL] and please call me next Thursday after lunch.	Email [REDACTED:EMAIL]       and please call me next Thursday after lunch. 
+email	Email jane at sub dot example dot co dot uk	Email [REDACTED:EMAIL] and please call me next Thursday after lunch.	Email [REDACTED:EMAIL]         and please call me next Thursday after lunch. 
+all	Email jane at sub dot example dot co dot uk	Email [REDACTED:EMAIL] and please call me next Thursday after lunch.	Email [REDACTED:EMAIL]         and please call me next Thursday after lunch. 
+email	Email j a n e at e x a m p l e dot org	Email j a n e at e x a m p l e dot org and please call me next Thursday after lunch.	Email j a n e at e x a m p l e dot org and please call me next Thursday after lunch. 
+all	Email j a n e at e x a m p l e dot org	Email j a n e at e x a m p l e dot org and please call me next Thursday after lunch.	Email j a n e at e x a m p l e dot org and please call me next Thursday after lunch. 
+email	Email jane at example dot c o m	Email jane at example dot c o m and please call me next Thursday after lunch.	Email jane at example dot c o m and please call me next Thursday after lunch. 
+all	Email jane at example dot c o m	Email jane at example dot c o m and please call me next Thursday after lunch.	Email jane at example dot c o m and please call me next Thursday after lunch. 
+email	Email jane at example dot org, and john at example dot org	Email [REDACTED:EMAIL], and [REDACTED:EMAIL] and please call me next Thursday after lunch.	Email [REDACTED:EMAIL]    , and [REDACTED:EMAIL]     and please call me next Thursday after lunch. 
+all	Email jane at example dot org, and john at example dot org	Email [REDACTED:EMAIL], and [REDACTED:EMAIL] and please call me next Thursday after lunch.	Email [REDACTED:EMAIL]    , and [REDACTED:EMAIL]     and please call me next Thursday after lunch. 
+email	Email jane at example.com	Email [REDACTED:EMAIL] and please call me next Thursday after lunch.	Email [REDACTED:EMAIL]   and please call me next Thursday after lunch. 
+all	Email jane at example.com	Email [REDACTED:EMAIL] and please call me next Thursday after lunch.	Email [REDACTED:EMAIL]   and please call me next Thursday after lunch. 
+email	Email jane@example dot org	Email [REDACTED:EMAIL] and please call me next Thursday after lunch.	Email [REDACTED:EMAIL]   and please call me next Thursday after lunch. 
+all	Email jane@example dot org	Email [REDACTED:EMAIL] and please call me next Thursday after lunch.	Email [REDACTED:EMAIL]   and please call me next Thursday after lunch. 
+email	Email jane [at] example [dot] org	Email jane [at] example [dot] org and please call me next Thursday after lunch.	Email jane [at] example [dot] org and please call me next Thursday after lunch. 
+all	Email jane [at] example [dot] org	Email jane [at] example [dot] org and please call me next Thursday after lunch.	Email jane [at] example [dot] org and please call me next Thursday after lunch. 
+email	Email jane+ops@example.org, jane+qa@example.org	Email [REDACTED:EMAIL], [REDACTED:EMAIL] and please call me next Thursday after lunch.	Email [REDACTED:EMAIL], [REDACTED:EMAIL] and please call me next Thursday after lunch. 
+all	Email jane+ops@example.org, jane+qa@example.org	Email [REDACTED:EMAIL], [REDACTED:EMAIL] and please call me next Thursday after lunch.	Email [REDACTED:EMAIL], [REDACTED:EMAIL] and please call me next Thursday after lunch. 
+email	Email jane at example dot org dot	Email jane at example dot org dot and please call me next Thursday after lunch.	Email jane at example dot org dot and please call me next Thursday after lunch. 
+all	Email jane at example dot org dot	Email jane at example dot org dot and please call me next Thursday after lunch.	Email jane at example dot org dot and please call me next Thursday after lunch. 
+email	We met at three dot five	We met at three dot five and please call me next Thursday after lunch.	We met at three dot five and please call me next Thursday after lunch. 
+all	We met at three dot five	We met at three dot five and please call me next Thursday after lunch.	We met at three dot five and please call me next Thursday after lunch. 
+email	Email jane@localhost	Email jane@localhost and please call me next Thursday after lunch.	Email jane@localhost and please call me next Thursday after lunch. 
+all	Email jane@localhost	Email jane@localhost and please call me next Thursday after lunch.	Email jane@localhost and please call me next Thursday after lunch. 
+email	Email <jane@example.org>	Email <[REDACTED:EMAIL]> and please call me next Thursday after lunch.	Email <[REDACTED:EMAIL]> and please call me next Thursday after lunch. 
+all	Email <jane@example.org>	Email <[REDACTED:EMAIL]> and please call me next Thursday after lunch.	Email <[REDACTED:EMAIL]> and please call me next Thursday after lunch. 
+email	Email a@example.org/b@example.org	Email [REDACTED:EMAIL] and please call me next Thursday after lunch.	Email [REDACTED:EMAIL] and please call me next Thursday after lunch. 
+all	Email a@example.org/b@example.org	Email [REDACTED:EMAIL] and please call me next Thursday after lunch.	Email [REDACTED:EMAIL] and please call me next Thursday after lunch. 
+email	Email jane dot doe plus travel at example dot com	Email [REDACTED:EMAIL] and please call me next Thursday after lunch.	Email [REDACTED:EMAIL]         and please call me next Thursday after lunch. 
+all	Email jane dot doe plus travel at example dot com	Email [REDACTED:EMAIL] and please call me next Thursday after lunch.	Email [REDACTED:EMAIL]         and please call me next Thursday after lunch. 
+url	Visit www dot example dot org slash path	Visit [REDACTED:URL] slash path and please call me next Thursday after lunch.	Visit [REDACTED:URL]     slash path and please call me next Thursday after lunch. 
+all	Visit www dot example dot org slash path	Visit [REDACTED:URL] slash path and please call me next Thursday after lunch.	Visit [REDACTED:URL]     slash path and please call me next Thursday after lunch. 
+url	Visit https colon slash slash example dot org slash path	Visit [REDACTED:URL] slash path and please call me next Thursday after lunch.	Visit [REDACTED:URL]       slash path and please call me next Thursday after lunch. 
+all	Visit https colon slash slash example dot org slash path	Visit [REDACTED:URL] slash path and please call me next Thursday after lunch.	Visit [REDACTED:URL]       slash path and please call me next Thursday after lunch. 
+url	Visit example dot org slash help	Visit example dot org slash help and please call me next Thursday after lunch.	Visit example dot org slash help and please call me next Thursday after lunch. 
+all	Visit example dot org slash help	Visit example dot org slash help and please call me next Thursday after lunch.	Visit example dot org slash help and please call me next Thursday after lunch. 
+url	Go to https://example.org/a(b)c.	Go to [REDACTED:URL]. and please call me next Thursday after lunch.	Go to [REDACTED:URL]. and please call me next Thursday after lunch. 
+all	Go to https://example.org/a(b)c.	Go to [REDACTED:URL]. and please call me next Thursday after lunch.	Go to [REDACTED:URL]. and please call me next Thursday after lunch. 
+url	Go to www.example.org/path?x=12	Go to [REDACTED:URL] and please call me next Thursday after lunch.	Go to [REDACTED:URL] and please call me next Thursday after lunch. 
+all	Go to www.example.org/path?x=12	Go to [REDACTED:URL] and please call me next Thursday after lunch.	Go to [REDACTED:URL] and please call me next Thursday after lunch. 
+url	Go to example.org/about	Go to example.org/about and please call me next Thursday after lunch.	Go to example.org/about and please call me next Thursday after lunch. 
+all	Go to example.org/about	Go to example.org/about and please call me next Thursday after lunch.	Go to example.org/about and please call me next Thursday after lunch. 
+url	Visit h t t p s colon slash slash example dot com	Visit h t t p s colon slash slash example dot com and please call me next Thursday after lunch.	Visit h t t p s colon slash slash example dot com and please call me next Thursday after lunch. 
+all	Visit h t t p s colon slash slash example dot com	Visit h t t p s colon slash slash example dot com and please call me next Thursday after lunch.	Visit h t t p s colon slash slash example dot com and please call me next Thursday after lunch. 
+url	Open https://example.org,a second link	Open [REDACTED:URL] second link and please call me next Thursday after lunch.	Open [REDACTED:URL] second link and please call me next Thursday after lunch. 
+all	Open https://example.org,a second link	Open [REDACTED:URL] second link and please call me next Thursday after lunch.	Open [REDACTED:URL] second link and please call me next Thursday after lunch. 
+url	Open https : // example.org/foo	Open [REDACTED:URL] and please call me next Thursday after lunch.	Open [REDACTED:URL]    and please call me next Thursday after lunch. 
+all	Open https : // example.org/foo	Open [REDACTED:URL] and please call me next Thursday after lunch.	Open [REDACTED:URL]    and please call me next Thursday after lunch. 

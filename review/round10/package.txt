@@ -1,0 +1,20 @@
+control accepted 1
+exports accepted 1
+module accepted 1
+type accepted 1
+files accepted 1
+license accepted 1
+wrong engine accepted 1
+no deps accepted 1
+no ts test accepted 1
+no pin accepted 1
+zero cli accepted 1
+zero library accepted 1
+empty worker accepted 1
+no transcriber accepted 1
+absent root name accepted 1
+bad filecount ValueError 1 Registry fileCount differs from 34
+string size ValueError 1 Registry unpackedSize '375995' differs from 375995 bytes
+stub zone accepted 1
+duplicate description accepted 1
+no root release files accepted 1

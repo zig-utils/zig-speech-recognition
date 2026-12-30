@@ -1,0 +1,20 @@
+control accepted 1
+exports ValueError 0 Staged package differs for exports
+module ValueError 0 Staged package differs for module
+type ValueError 0 Staged package differs for type
+files ValueError 0 Staged package differs for files
+license ValueError 0 Staged package differs for license
+wrong engine ValueError 0 Staged package differs for engines
+no deps ValueError 0 Staged file missing or different from tested checkout deps.yaml
+no ts test ValueError 0 Staged file missing or different from tested checkout ts/index.test.ts
+no pin ValueError 0 Staged file missing or different from tested checkout scripts/check-pin.ts
+zero cli ValueError 0 Empty release executable or library for linux-x64
+zero library ValueError 0 Empty release executable or library for linux-x64
+empty worker ValueError 0 Staged file missing or different from tested checkout ts/worker.ts
+no transcriber ValueError 0 Staged file missing or different from tested checkout src/decode/Transcriber.zig
+absent root name accepted 1
+bad filecount ValueError 1 Registry fileCount differs from 77
+string size ValueError 1 Registry unpackedSize '2046583' differs from 2046583 bytes
+stub zone ValueError 0 Staged file missing or different from tested checkout build.zig.zon
+duplicate description accepted 1
+no root release files ValueError 0 Staged file missing or different from tested checkout .github/workflows/release.yml

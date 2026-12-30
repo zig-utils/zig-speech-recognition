@@ -1,0 +1,2 @@
+["ynyn", "live", "--step-ms 500", 2566, 3345, "Yes. No. Yes. No.", [[0, 2566, "flush", "Yes. No. Yes. No."]], 2566, 2566]
+["mixed", "live", "--step-ms 500", 3989, 2852, "Yes, stop, no, go, stop. Yes.", [[0, 2500, "agreement", "Yes,"], [2500, 3310, "adaptive_pause", " stop, no, go, stop."], [3310, 3989, "flush", " Yes."]], 2500, 3989]

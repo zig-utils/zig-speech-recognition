@@ -1,0 +1,106 @@
+macOS arm64 CPU, Zig 0.17.1, Bun 1.4.4, Python 3.15.3
+
+During implementation, before the final retry and confidence adjustments
+Build Summary: 15/15 steps succeeded; 189/192 tests passed (3 skipped)
+Build Summary: 5/5 steps succeeded
+Build Summary: 8/8 steps succeeded
+
+Final checkout
+zig build test -Dstrip=true -j1 --summary all
+Build Summary: 15/15 steps succeeded
+test success
++- run test cached
+|  +- compile test debug native cached 236ms MaxRSS:32M
+|     +- options cached
+|     +- options cached
++- run test cached
+|  +- compile test debug native cached 1s MaxRSS:31M
+|     +- options (reused)
+|     +- options (reused)
++- run test cached
+|  +- compile test debug native cached 409ms MaxRSS:30M
+|     +- options (reused)
+|     +- options (reused)
++- run test cached
+|  +- compile test debug native cached 737ms MaxRSS:31M
+|     +- options (reused)
+|     +- options (reused)
++- run exe c-smoke success 82ms
+   +- compile exe c-smoke debug native cached 185ms MaxRSS:31M
+      +- WriteFile cached
+      +- compile lib zig-speech-recognition debug native cached 202ms MaxRSS:32M
+      |  +- options (reused)
+      |  +- options (reused)
+      +- compile lib zig-speech-recognition debug native (+2 more reused dependencies)
+
+zig build lib -Dstrip=true -j1 --summary all
+Build Summary: 8/8 steps succeeded
+lib success
++- install zig-speech-recognition cached
+|  +- compile lib zig-speech-recognition debug native cached 180ms MaxRSS:32M
+|     +- options cached
+|     +- options cached
++- install zig-speech-recognition success
+|  +- compile lib zig-speech-recognition debug native success 7s MaxRSS:340M
+|     +- options (reused)
+|     +- options (reused)
++- install include/zig_speech_recognition.h to zig_speech_recognition.h cached
+
+
+Build constraint
+The single-module CLI builds in debug and fast mode and the fast native
+library build were terminated with signal KILL under host resource pressure.
+A retry of the standard debug library succeeded. The C smoke step passed.
+No standard optimized release build was verified.
+
+For the CLI and dylib speech captures, the same fast Zig compilation inputs
+were emitted as LLVM bitcode with -fllvm -fno-libllvm -fno-emit-bin and
+--verbose-llvm-bc. The textual IR was passed through llvm-split -j 10
+after removing the unsupported nocreateundeforpoison attribute from
+attribute lists. Zig cc compiled the partitions at -O2 and linked them.
+The dylib used -dynamiclib. This local workaround does not change build.zig.
+It can affect floating-point results. The paired timing builds share this
+procedure. The instrumented builds were used only for sample windows.
+
+Partitioned CLI and dylib, same ts and tests/integration.ts in an isolated tree
+
+ 17 pass
+ 0 fail
+ 216 expect() calls
+Ran 17 tests across 1 file. [312.00ms]
+CLI, PCM uploads, multipart validation and SSE passed
+Standard debug library with partitioned CLI
+
+ 17 pass
+ 0 fail
+ 216 expect() calls
+Ran 17 tests across 1 file. [1.55s]
+CLI, PCM uploads, multipart validation and SSE passed
+Zig formatting passed
+git diff --check passed
+Distribution guards passed
+Zig pin 0.17.1 agrees across 4 files
+Package version 0.1.28 agrees across build.zig.zon and package.json
+Checked 7 distribution targets
+Generated format check passed
+Earlier Round 10 comparisons and all 220 tracker references passed
+Speaker count 27/27, 18 switches within 9.6875 ms. Three returns and two exchanges passed.
+Kresume Museum. warnings 1
+Sride Right. warnings 1
+Sright Right. warnings 0
+Kmuseum Museum. Museum. warnings 1
+Moonshine dont ['Sdont']
+Moonshine short ['Sshort', 'Dshort', 'Kshort']
+Moonshine do ['Sdo', 'Ddo', 'Kdo']
+alternating [3276, 1978] p50 reduction 39.6 %
+mixed [3719, 2328] p50 reduction 37.4 %
+list [3487, 804] p50 reduction 76.9 %
+10 single endings, 8 exact requests, 4 genuine repeats and 3 complete lists.
+Beat grid, cap 0 exact 9 of 9
+Beat grid, cap 1 exact 6 of 9
+Seven input/search paths per fixture, including 14 negation checks.
+Single words, correct False warnings 14 of 17
+Single words, correct True warnings 31 of 55
+before 6 expanded windows, 59296 samples, 0 overlap
+after 1 expanded windows, 59296 samples, 0 overlap
+Live edges, Wait counts [6, 6, 6] expected 5

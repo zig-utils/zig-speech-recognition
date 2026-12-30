@@ -1,0 +1,18 @@
+1/1 pool.test.ticket handoff comparison preserves FIFO under sustained contention...
+broadcast callers=1 p95_ns=2541 wait_ns=0 peak_queue=0 wakes=0 handoffs=0
+
+broadcast callers=2 p95_ns=15458 wait_ns=1413335 peak_queue=1 wakes=169 handoffs=169
+
+broadcast callers=4 p95_ns=61750 wait_ns=12556319 peak_queue=3 wakes=1094 handoffs=397
+
+broadcast callers=8 p95_ns=164500 wait_ns=88045141 peak_queue=7 wakes=4232 handoffs=797
+
+directed callers=1 p95_ns=3333 wait_ns=0 peak_queue=0 wakes=0 handoffs=0
+
+directed callers=2 p95_ns=23375 wait_ns=1771202 peak_queue=1 wakes=191 handoffs=191
+
+directed callers=4 p95_ns=56500 wait_ns=10923493 peak_queue=3 wakes=394 handoffs=394
+
+directed callers=8 p95_ns=96083 wait_ns=46337170 peak_queue=7 wakes=798 handoffs=798
+OK
+All 1 tests passed.
