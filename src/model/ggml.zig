@@ -761,8 +761,12 @@ test "multilingual GGML vocabularies load with the empty legacy endoftext slot" 
     // Official multilingual ggml-*.bin files store GPT-2's <|endoftext|>
     // (50256) as an empty string. Multilingual Whisper ends text at 50257.
     const legacy = sp.eot - 1;
-    a.free(synth.tokenizer.tokens[legacy]);
-    synth.tokenizer.tokens[legacy] = &.{};
+    const original = synth.tokenizer.tokens;
+    defer synth.tokenizer.tokens = original;
+    const pieces = try a.dupe([]const u8, original);
+    defer a.free(pieces);
+    synth.tokenizer.tokens = pieces;
+    pieces[legacy] = "";
     const blob = try saveToBytes(a, &synth, .f32);
     defer a.free(blob);
     var loaded = try loadFromBytes(a, blob);
@@ -771,8 +775,7 @@ test "multilingual GGML vocabularies load with the empty legacy endoftext slot" 
     try std.testing.expectEqual(sp.languageToken("tl"), loaded.tokenizer.special.languageToken("fil-PH"));
 
     // Any other empty text piece is still an incomplete vocabulary.
-    a.free(synth.tokenizer.tokens[100]);
-    synth.tokenizer.tokens[100] = &.{};
+    pieces[100] = "";
     const broken = try saveToBytes(a, &synth, .f32);
     defer a.free(broken);
     try std.testing.expectError(error.InvalidVocabulary, loadFromBytes(a, broken));
