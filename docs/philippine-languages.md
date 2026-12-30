@@ -312,7 +312,33 @@ without an adapter, at `small`'s speed.
 A leading space on training targets, matching how Whisper writes text,
 made no measurable difference, so targets are encoded as written.
 
-#### Where the extra insertions come from
+### Measured: Filipino adapter from FLEURS
+
+The same recipe on the FLEURS Filipino training split (1,884 clips, 13 over
+30 s skipped, no sentence shared with the test split) ships as
+[`adapters/fil-small-fleurs.safetensors`](../adapters/README.md):
+
+```bash
+bun scripts/ph-bench.ts prepare --download --split train --configs fil_ph
+asr train -m small -l fil --manifest bench/ph/data/fil_ph.train.tsv -o adapters/fil-small.safetensors --epochs 1 -t 4
+```
+
+One epoch over 1,871 clips took 49 minutes with 4 threads (486 MB peak).
+On the first 100 FLEURS `fil_ph` test clips with `-l fil`, measured on
+the same build:
+
+| Adapter | WER | CER | S/I/D |
+| --- | ---: | ---: | --- |
+| none | 27.41% | 8.70% | 589/130/79 |
+| Filipino, 1 epoch | 24.15% | 7.77% | 517/116/70 |
+
+It improved 48 of the 100 clips and worsened 13, and on the 25-clip
+benchmark set it scores 25.85% against 29.52%. Unlike the Cebuano adapter
+it lowers insertions too: Whisper already writes Filipino well, so the
+adapter only tightens spelling rather than teaching a new set of function
+words.
+
+#### Where the extra Cebuano insertions come from
 
 Aligning each hypothesis against its reference (hyphens joined, as the
 scorer does) splits the adapter's insertions on the 100 test clips into:

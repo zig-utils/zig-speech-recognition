@@ -792,7 +792,7 @@ environment.
 
 ## Philippine languages
 
-Filipino and Tagalog (`fil`, `tl`, `fil-PH`), Cebuano (`ceb`, `bisaya`), Philippine English (`en-PH`) and Taglish or Bislish code switching (`taglish`, `bislish`, `tl,en`) work on every interface. Whisper has no Cebuano token, so Cebuano decodes with the Tagalog token and a Cebuano prompt and reports `ceb`. `asr eval -l fil` and `-l ceb` score with Filipino and Cebuano normalization. See [docs/philippine-languages.md](docs/philippine-languages.md) for language selection, scoring rules, hotwords, streaming, the benchmark script and LoRA adaptation. A Cebuano adapter for `small`, trained on FLEURS, ships in [adapters/](adapters/README.md) and cuts Cebuano WER from 50% to 38%.
+Filipino and Tagalog (`fil`, `tl`, `fil-PH`), Cebuano (`ceb`, `bisaya`), Philippine English (`en-PH`) and Taglish or Bislish code switching (`taglish`, `bislish`, `tl,en`) work on every interface. Whisper has no Cebuano token, so Cebuano decodes with the Tagalog token and a Cebuano prompt and reports `ceb`. `asr eval -l fil` and `-l ceb` score with Filipino and Cebuano normalization. See [docs/philippine-languages.md](docs/philippine-languages.md) for language selection, scoring rules, hotwords, streaming, the benchmark script and LoRA adaptation. Cebuano and Filipino adapters for `small`, trained on FLEURS, ship in [adapters/](adapters/README.md): Cebuano WER drops from 50% to 38% and Filipino from 27% to 24%.
 
 ## Training and evaluation
 
