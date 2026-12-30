@@ -1,6 +1,7 @@
 //! Real-Time Streaming ASR Session (`StreamSession`) using the SOTA **LocalAgreement-2**
 //! confirmation algorithm (longest common word prefix across consecutive overlapping hypotheses)
 //! + rolling 30s PCM ring buffer + VAD silence trimming!
+const transcriber = @import("Transcriber.zig");
 const std = @import("std");
 const builtin = @import("builtin");
 const wm_mod = @import("../model/WhisperModel.zig");
@@ -17,6 +18,8 @@ const Vec = @Vector(VecLen, f32);
 pub const StreamOptions = struct {
     /// Minimum newly arrived audio before re-decoding (ms).
     step_ms: u32 = 1000,
+    /// Maximum beam for automatic final corrections. One retains strict greedy search.
+    recovery_beam: u8 = 1,
     /// Maximum rolling audio buffer retained before forced commit (ms).
     max_window_ms: u32 = 24_000,
     /// Number of consecutive matching hypotheses required to confirm words (default 2).
@@ -27,23 +30,57 @@ pub const StreamOptions = struct {
     adaptive_gate: bool = true,
     /// With this opt-in, an unchanged tentative snapshot is omitted.
     changes_only: bool = false,
+    lock_language: bool = false,
     /// Trailing silence duration (ms) that automatically commits pending tentative words & resets window.
     silence_commit_ms: u32 = 1200,
+    /// Adaptive mode also commits at pauses after sustained speech.
+    adaptive_endpoint: bool = true,
     /// Optional real-time PII redaction categories applied to live streaming hypotheses.
     redact: []const redact_mod.RedactCategory = &.{},
+    spoken_digits: bool = false,
+    verification_codes: bool = false,
+    partial_card: bool = false,
+    partial_ssn: bool = false,
+    birth_cues_only: bool = false,
+    preserve_quantities: bool = false,
+    internal_mailboxes: bool = false,
     decode: decoder.DecodeOptions = .{
         .without_timestamps = true,
         .temperature_fallback = false,
     },
 };
 
+pub const CommitReason = enum { agreement, adaptive_pause, silence, window, flush, buffering };
+fn confirmsBoundary(reused: bool, samples: usize) bool {
+    return reused and samples >= 8000;
+}
+test "only reuse on this half-second part confirms the boundary" {
+    try std.testing.expect(!confirmsBoundary(true, 7999));
+    try std.testing.expect(confirmsBoundary(true, 8000));
+    try std.testing.expect(confirmsBoundary(true, 8001));
+    try std.testing.expect(!confirmsBoundary(false, 8001));
+}
+pub const StreamWork = struct {
+    decoded_samples: u64 = 0,
+    encoder_frames: u64 = 0,
+    cache_hits: u32 = 0,
+    deferred_samples: u64 = 0,
+    eligible_fragments: u32 = 0,
+    verified_boundary: bool = false,
+    private_context: bool = false,
+};
 pub const StreamUpdate = struct {
+    work: StreamWork = .{},
+    reason: CommitReason = .agreement,
+    span_start_ms: u64 = 0,
+    first_confirmation_ms: ?u64 = null,
     /// Newly confirmed (immutable) words emitted on this step.
     confirmed_text: [:0]u8,
     /// Current unconfirmed tentative hypothesis (may change on next chunk).
     tentative_text: [:0]u8,
     /// Total audio cursor processed so far (ms).
     audio_cursor_ms: u64,
+    replay_from_ms: u64 = 0,
     tentative_changed: bool,
 
     pub fn deinit(self: *const StreamUpdate, allocator: std.mem.Allocator) void {
@@ -57,15 +94,33 @@ pub const StreamSession = struct {
     model: *const wm_mod.WhisperModel,
     opts: StreamOptions,
     pcm_buf: std.ArrayList(f32) = .empty,
+    level: @import("../audio/level.zig").QuietSpeech = .{},
     prompt_tokens: std.ArrayList(u32) = .empty,
     current_ids: std.ArrayList(u32) = .empty,
     combined: std.ArrayList(u32) = .empty,
+    reason: CommitReason = .agreement,
+    published_cursor: u64 = 0,
+    replay_from_ms: u64 = 0,
+    first_confirmation_ms: ?u64 = null,
     samples_since_decode: usize = 0,
     activity_samples: usize = 0,
     noise: f32 = 0,
     failed: bool = false,
-    revised: bool = false,
     last_aligned: usize = 0,
+    previous_scalar: ?u21 = null,
+    candidate_language: ?[]const u8 = null,
+    needs_final: bool = false,
+    gap_scan: GapScan = .{},
+    // Reuse only fully closed acoustic turns. The trailing turn stays
+    // provisional. Validate every cut again as more audio arrives.
+
+    work: StreamWork = .{},
+    closed_turns: std.ArrayList(ClosedTurn) = .empty,
+    closed_text: std.ArrayList(u8) = .empty,
+    closed_offset: u64 = 0,
+    closed_language: ?[]const u8 = null,
+
+    visible: std.ArrayList(u8) = .empty,
     repaired: bool = false,
     voiced_since_decode: bool = false,
     trailing_silence_samples: usize = 0,
@@ -89,6 +144,11 @@ pub const StreamSession = struct {
     /// mid-utterance in code-switched speech and revise confirmed words.
     locked_language: ?[]const u8 = null,
 
+    const ClosedTurn = struct { end: usize, bytes: usize };
+    fn clearClosed(self: *StreamSession) void {
+        self.closed_turns.clearRetainingCapacity();
+        self.closed_text.clearRetainingCapacity();
+    }
     pub fn init(allocator: std.mem.Allocator, model: *const wm_mod.WhisperModel, opts: StreamOptions) StreamSession {
         return .{
             .allocator = allocator,
@@ -101,24 +161,34 @@ pub const StreamSession = struct {
         self.dec_scratch.deinit(self.allocator);
         self.alignment.deinit(self.allocator);
         self.private_tail.deinit(self.allocator);
+        self.visible.deinit(self.allocator);
         self.pcm_buf.deinit(self.allocator);
+        self.level.deinit(self.allocator);
         self.prompt_tokens.deinit(self.allocator);
         self.current_ids.deinit(self.allocator);
         self.combined.deinit(self.allocator);
         if (self.prev_hypothesis.len > 0) self.allocator.free(self.prev_hypothesis);
         for (self.extra_hyps[0..self.extra_count]) |eh| self.allocator.free(eh);
         if (self.cross_kv) |*ckv| ckv.deinit(self.allocator);
+        self.closed_turns.deinit(self.allocator);
+        self.closed_text.deinit(self.allocator);
         self.spectra.deinit(self.allocator);
         self.enc_ws.deinit(self.allocator);
         if (self.redactor) |*r| r.deinit();
     }
 
     pub fn reset(self: *StreamSession) void {
+        self.work = .{};
+        self.clearClosed();
+        self.visible.clearRetainingCapacity();
+        self.previous_scalar = null;
         self.locked_language = null;
+        self.candidate_language = null;
+        self.needs_final = false;
+        self.gap_scan = .{};
         self.last_aligned = 0;
         self.repaired = false;
         self.failed = false;
-        self.revised = false;
         self.noise = 0;
         self.private_tail.clearRetainingCapacity();
         self.context_samples = 0;
@@ -126,6 +196,10 @@ pub const StreamSession = struct {
         self.pcm_buf.clearRetainingCapacity();
         self.prompt_tokens.clearRetainingCapacity();
         self.current_ids.clearRetainingCapacity();
+        self.reason = .agreement;
+        self.published_cursor = 0;
+        self.replay_from_ms = 0;
+        self.first_confirmation_ms = null;
         self.samples_since_decode = 0;
         self.trailing_silence_samples = 0;
         self.total_samples_seen = 0;
@@ -158,7 +232,7 @@ pub const StreamSession = struct {
     fn validate(self: *StreamSession) !void {
         if (self.failed) return error.StreamNeedsReset;
         const opts = self.opts;
-        if (opts.agreement_n < 2 or opts.agreement_n > 8 or opts.step_ms == 0 or opts.decode.max_tokens == 0 or
+        if (opts.recovery_beam < 1 or opts.recovery_beam > 8 or opts.agreement_n < 2 or opts.agreement_n > 8 or opts.step_ms == 0 or opts.decode.max_tokens == 0 or
             !(opts.silence_rms_threshold >= 0 and opts.silence_rms_threshold <= 1)) return error.InvalidArgument;
     }
 
@@ -191,6 +265,31 @@ pub const StreamSession = struct {
         return self.update(&committed, false);
     }
 
+    /// Borrow each step update for the duration of receiver.update.
+    pub fn pushPcmEvents(self: *StreamSession, samples: []const f32, receiver: anytype) !void {
+        try self.validate();
+        errdefer self.failed = true;
+        try @import("../audio/ingest.zig").validateSamples(samples);
+        var rest = samples;
+        var committed: std.ArrayList(u8) = .empty;
+        defer committed.deinit(self.allocator);
+        const step = @as(usize, self.opts.step_ms) * 16;
+        const target = silenceSamples(self.opts.silence_commit_ms);
+        while (rest.len != 0) {
+            // Stop at each activity boundary. Only materialize a snapshot
+            // when the decoder has stepped, rotated or reached an endpoint.
+            const frame = if (target == 0) 160 else @min(160, target - self.trailing_silence_samples);
+            const n = @min(rest.len, step - self.samples_since_decode, frame - self.activity_samples);
+            try self.consume(rest[0..n], &committed);
+            rest = rest[n..];
+            if (rest.len != 0 and self.samples_since_decode != 0 and self.reason == .agreement) continue;
+            const change = try self.update(&committed, false);
+            defer change.deinit(self.allocator);
+            committed.clearRetainingCapacity();
+            try receiver.update(change);
+        }
+    }
+
     pub fn pushPcm(self: *StreamSession, samples: []const f32) !StreamUpdate {
         try self.validate();
         try @import("../audio/ingest.zig").validateSamples(samples);
@@ -202,6 +301,10 @@ pub const StreamSession = struct {
         return self.update(&committed, false);
     }
 
+    pub fn silenceSamples(ms: u32) usize {
+        return if (ms == 0) 0 else @as(usize, @max(125, ms)) *| 16;
+    }
+
     fn consume(self: *StreamSession, samples: []const f32, committed: *std.ArrayList(u8)) !void {
         const a = self.allocator;
         if (samples.len == 0) return;
@@ -209,7 +312,7 @@ pub const StreamSession = struct {
         const window = @min(@as(usize, self.model.hparams.n_audio_ctx) * 320, @max(800, @as(usize, self.opts.max_window_ms) * 16));
         const step = @as(usize, self.opts.step_ms) * 16;
         if (step > window) return error.InvalidArgument;
-        const target = @as(usize, self.opts.silence_commit_ms) * 16;
+        const target = silenceSamples(self.opts.silence_commit_ms);
         var remaining = samples;
         while (remaining.len != 0) {
             const frame = if (target == 0) 160 else @min(160, target - self.trailing_silence_samples);
@@ -222,7 +325,7 @@ pub const StreamSession = struct {
             if (self.activity_samples == frame) {
                 const tail = self.pcm_buf.items[self.pcm_buf.items.len - frame ..];
                 const rms = bufferRms(tail);
-                const quiet = rms < self.threshold();
+                const quiet = rms < self.threshold() or (self.opts.adaptive_gate and rms < 0.00017);
                 // Follow dips quickly and rise slowly, even during long utterances.
                 self.noise += (if (rms < self.noise) @as(f32, 0.3) else 0.01) * (@min(rms, self.threshold()) - self.noise);
                 self.voiced_since_decode = self.voiced_since_decode or !quiet;
@@ -230,30 +333,38 @@ pub const StreamSession = struct {
                 self.activity_samples = 0;
             }
             const rotate = self.pcm_buf.items.len == window;
-            const endpoint = target != 0 and self.trailing_silence_samples >= target;
+            const active_samples = self.pcm_buf.items.len - self.context_samples;
+            const natural = target != 0 and self.opts.adaptive_endpoint and ((active_samples >= 11200 and active_samples -| self.trailing_silence_samples <= 13600 and self.trailing_silence_samples >= 9600) or (active_samples >= 44000 and self.trailing_silence_samples >= 2240) or (active_samples >= 32000 and self.trailing_silence_samples >= 5600));
+            const endpoint = natural or (target != 0 and self.trailing_silence_samples >= target);
             if (self.samples_since_decode < step and !rotate and !endpoint) continue;
             const voiced = self.pendingVoice();
             self.voiced_since_decode = false;
             self.samples_since_decode = 0;
-            if (!voiced and self.prev_hypothesis.len == 0) {
+            if (!voiced and !self.needs_final and self.prev_hypothesis.len == 0) {
                 if (endpoint) self.trailing_silence_samples = 0;
-                if (endpoint or self.pcm_buf.items.len >= 320) self.keepContext(if (endpoint) 0 else @min(16000, window / 2));
+                if (endpoint or rotate or (self.activity_samples == 0 and self.pcm_buf.items.len >= 320)) self.keepContext(if (endpoint) 0 else @min(16000, window / 2));
                 continue;
             }
-            if (!endpoint or voiced or self.prev_hypothesis.len == 0) {
+            if (!endpoint or voiced or self.needs_final or self.prev_hypothesis.len == 0) {
                 self.decodeCurrentBuffer(!endpoint, rotate, committed) catch |err| switch (err) {
                     error.NeedMoreAudio => continue,
                     else => return err,
                 };
             }
             if (endpoint or (rotate and self.pcm_buf.items.len == window)) {
+                self.reason = if (natural) .adaptive_pause else if (endpoint) .silence else .window;
                 try self.commitTail(committed);
                 self.keepContext(if (endpoint) 0 else @min(16000, window / 2));
+                if (endpoint) {
+                    self.prompt_tokens.clearRetainingCapacity();
+                    self.noise = 0;
+                }
             }
         }
     }
 
     fn keepContext(self: *StreamSession, count: usize) void {
+        self.clearClosed();
         const n = @min(self.pcm_buf.items.len, count) / 320 * 320;
         self.spectra.advance(self.pcm_buf.items.len - n);
         std.mem.copyForwards(f32, self.pcm_buf.items[0..n], self.pcm_buf.items[self.pcm_buf.items.len - n ..]);
@@ -263,6 +374,12 @@ pub const StreamSession = struct {
     }
 
     fn observe(self: *StreamSession, raw: []u8, committed: *std.ArrayList(u8)) !void {
+        return self.observeTurn(raw, committed, false);
+    }
+
+    // Reuse belongs to a single decode. Update counters can cover several
+    // decoding steps when callers deliver a large packet.
+    fn observeTurn(self: *StreamSession, raw: []u8, committed: *std.ArrayList(u8), verified_boundary: bool) !void {
         const a = self.allocator;
         var hyp = raw;
         errdefer a.free(hyp);
@@ -283,7 +400,21 @@ pub const StreamSession = struct {
             common = longestCommonWordPrefix(self.prev_hypothesis, hyp);
             for (self.extra_hyps[0..extra]) |old| common = @min(common, longestCommonWordPrefix(old, hyp));
         }
+        if (self.needs_final and self.pcm_buf.items.len < 96000 and self.model.hparams.n_audio_ctx >= 1000) {
+            const closed = self.closed_text.items;
+            // A following distinct turn confirms the first boundary. Leave
+            // repeated attacks tentative until their closing phrase arrives.
+            common = if ((self.closed_turns.items.len >= 2 or (self.closed_turns.items.len == 1 and verified_boundary)) and !transcriber.repeatedOpening(closed) and !transcriber.hasPulsedOpening(self.pcm_buf.items))
+                @min(common, longestCommonWordPrefix(closed[0..self.closed_turns.items[self.closed_turns.items.len -| 2].bytes], hyp))
+            else
+                0;
+        }
+        // A trailing fragment can acquire a contraction in the next update.
+        if (common == hyp.len and self.pcm_buf.items.len != 0 and common != 0 and std.ascii.isAlphabetic(hyp[common - 1]) and self.trailing_silence_samples < 1600) {
+            common = std.mem.lastIndexOfScalar(u8, hyp, ' ') orelse 0;
+        }
         if (common > self.confirmed_prefix_len) {
+            self.work.verified_boundary = verified_boundary and self.needs_final and self.pcm_buf.items.len < 96000 and self.model.hparams.n_audio_ctx >= 1000 and self.closed_turns.items.len == 1;
             try appendText(a, committed, hyp[self.confirmed_prefix_len..common]);
             self.confirmed_prefix_len = common;
         }
@@ -297,7 +428,6 @@ pub const StreamSession = struct {
             self.extra_count += 1;
         } else a.free(self.prev_hypothesis);
         self.prev_hypothesis = hyp;
-        self.revised = true;
     }
 
     fn commitTail(self: *StreamSession, committed: *std.ArrayList(u8)) !void {
@@ -308,11 +438,13 @@ pub const StreamSession = struct {
             defer a.free(accepted);
             try self.remember(accepted);
         } else try self.remember(self.current_ids.items);
+        if (self.opts.lock_language and self.locked_language == null and self.prev_hypothesis.len != 0) self.locked_language = self.candidate_language;
+        self.needs_final = false;
+        self.gap_scan = .{};
         self.repaired = false;
         self.last_aligned = 0;
         self.current_ids.clearRetainingCapacity();
         self.clearHypotheses();
-        self.revised = true;
         self.trailing_silence_samples = 0;
     }
 
@@ -358,20 +490,54 @@ pub const StreamSession = struct {
 
     fn update(self: *StreamSession, committed: *std.ArrayList(u8), final: bool) !StreamUpdate {
         const a = self.allocator;
-        const changed = self.revised or final;
-        const tentative = if ((!changed and self.opts.changes_only) or final or self.opts.redact.len != 0) "" else std.mem.trim(u8, self.prev_hypothesis[self.confirmed_prefix_len..], " ");
+        const visible = if (final or self.opts.redact.len != 0) "" else std.mem.trim(u8, self.prev_hypothesis[self.confirmed_prefix_len..], " ");
+        const changed = !std.mem.eql(u8, self.visible.items, visible);
+        if (changed) {
+            try self.visible.resize(a, visible.len);
+            @memcpy(self.visible.items, visible);
+        }
+        const tentative = if (!changed and self.opts.changes_only) "" else visible;
         const empty: [:0]u8 = @constCast("");
         const pending = if (tentative.len == 0) empty else try a.dupeSentinel(u8, tentative, 0);
         errdefer if (pending.len != 0) a.free(pending);
-        const output = if (self.opts.redact.len == 0) (if (committed.items.len == 0) empty else try committed.toOwnedSliceSentinel(a, 0)) else blk: {
+        var output = if (self.opts.redact.len == 0) (if (committed.items.len == 0) empty else try committed.toOwnedSliceSentinel(a, 0)) else blk: {
             if (self.redactor == null) self.redactor = try redact_mod.Redactor.init(a, self.opts.redact);
+            self.redactor.?.spoken_digits = self.opts.spoken_digits;
+            self.redactor.?.verification_codes = self.opts.verification_codes;
+            self.redactor.?.partial_card = self.opts.partial_card;
+            self.redactor.?.partial_ssn = self.opts.partial_ssn;
+            self.redactor.?.birth_cues_only = self.opts.birth_cues_only;
+            self.redactor.?.preserve_quantities = self.opts.preserve_quantities;
+            self.redactor.?.internal_mailboxes = self.opts.internal_mailboxes;
             try appendText(a, &self.private_tail, committed.items);
             const masked = try self.redactor.?.publish(a, &self.private_tail, final);
             defer a.free(masked);
             break :blk if (masked.len == 0) empty else try a.dupeSentinel(u8, masked, 0);
         };
-        self.revised = false;
-        return .{ .tentative_changed = changed, .confirmed_text = output, .tentative_text = pending, .audio_cursor_ms = @intCast(self.total_samples_seen / 16) };
+        if (output.len != 0) {
+            errdefer a.free(output);
+            if (unicode.joinAfter(self.previous_scalar, output)) {
+                const spaced = try a.allocSentinel(u8, output.len + 1, 0);
+                spaced[0] = ' ';
+                @memcpy(spaced[1..], output);
+                a.free(output);
+                output = spaced;
+            }
+            self.previous_scalar = unicode.lastScalar(output);
+        }
+        const cursor = self.total_samples_seen / 16;
+        const start = self.published_cursor;
+        // Never advance across retained audio or unpublished redaction context.
+        if (final or self.private_tail.items.len == 0) self.replay_from_ms = if (final) cursor else (self.total_samples_seen - self.pcm_buf.items.len) / 16;
+        if (output.len != 0) {
+            self.published_cursor = cursor;
+            if (self.first_confirmation_ms == null) self.first_confirmation_ms = cursor;
+        }
+        self.work.private_context = !final and self.private_tail.items.len != 0;
+        const buffering = self.reason == .agreement and self.work.decoded_samples == 0 and output.len == 0 and !changed;
+        defer self.reason = .agreement;
+        defer self.work = .{};
+        return .{ .work = self.work, .replay_from_ms = self.replay_from_ms, .span_start_ms = start, .reason = if (final) .flush else if (buffering) .buffering else self.reason, .first_confirmation_ms = self.first_confirmation_ms, .tentative_changed = changed, .confirmed_text = output, .tentative_text = pending, .audio_cursor_ms = @intCast(self.total_samples_seen / 16) };
     }
 
     pub fn flush(self: *StreamSession) !StreamUpdate {
@@ -386,7 +552,7 @@ pub const StreamSession = struct {
         defer committed.deinit(self.allocator);
         try self.consume(tail, &committed);
         const active = self.pcm_buf.items[self.context_samples..];
-        if (active.len >= 400 and self.pendingVoice())
+        if (active.len >= 400 and (self.pendingVoice() or self.needs_final))
             try self.decodeCurrentBuffer(false, false, &committed);
         try appendText(self.allocator, &committed, self.prev_hypothesis[self.confirmed_prefix_len..]);
         const result = try self.update(&committed, true);
@@ -399,12 +565,18 @@ pub const StreamSession = struct {
         return tokens.len != 0 and probabilities.len == tokens.len;
     }
 
-    fn decodeSpan(self: *StreamSession, pcm: []const f32, context: usize, offset: u64, cache: ?*mel_mod.FrameCache) !decoder.DecodedChunk {
+    fn decodeSpan(self: *StreamSession, pcm: []const f32, context: usize, offset: u64, cache: ?*mel_mod.FrameCache, mode: enum { usual, expanded, alternate, series, loop_retry }) !decoder.DecodedChunk {
+        const expanded = mode == .expanded or mode == .loop_retry;
+        const alternate = mode == .alternate or mode == .series or mode == .loop_retry;
         const h = self.model.hparams;
         // Dynamic audio_ctx: compute Mel + encode ONLY active speech length + 1.5s margin!
-        const active_enc_frames = @min(@as(usize, h.n_audio_ctx), @max(@as(usize, 100), (pcm.len / 320) + 75));
+        const isolated = context == 0 and pcm.len <= 18400 and h.n_audio_ctx >= 1000;
+        const active_enc_frames = if (expanded) @as(usize, h.n_audio_ctx) else if (isolated or mode == .series) @max(@as(usize, 150), (pcm.len / 320) + 100) else @min(@as(usize, h.n_audio_ctx), @max(@as(usize, 100), (pcm.len / 320) + 75));
+        self.work.decoded_samples += pcm.len;
         const mel = if (self.model.mel_ranges.len != 0) try mel_mod.computeCached(self.allocator, pcm, self.model.mel_filters, self.model.mel_ranges, active_enc_frames * 2, self.opts.decode.n_threads, cache) else try self.model.logMel(self.allocator, pcm, active_enc_frames * 2, self.opts.decode.n_threads);
         defer mel.deinit(self.allocator);
+        if (mode == .series and !transcriber.similarBeats(pcm, mel)) return error.DistinctBeats;
+        self.work.encoder_frames += active_enc_frames;
 
         self.enc_ws.reuse_output = true;
         self.enc_ws.cancelled = self.opts.decode.cancelled;
@@ -426,9 +598,30 @@ pub const StreamSession = struct {
         engine.precomputeCrossKVWithScratch(self.model, &active, cross_kv, self.enc_ws.q8_scratch, self.opts.decode.n_threads);
 
         var dec_opts = self.opts.decode;
+        if (dec_opts.beam_size == 1 and dec_opts.temperature == 0 and dec_opts.best_of == 1 and
+            (alternate or (expanded and transcriber.rhythmicPhrase(pcm[context..])))) dec_opts.beam_size = @min(self.opts.recovery_beam, 3);
+        if (dec_opts.temperature == 0 and dec_opts.beam_size == 1 and dec_opts.best_of == 1 and transcriber.repeatedList(pcm[context..]) != 0) {
+            dec_opts.beam_size = @min(2, self.opts.recovery_beam);
+            dec_opts.temperature_fallback = false;
+        }
         if (self.locked_language) |lang| dec_opts.language = lang;
-        dec_opts.prompt_tokens = try self.prompt();
+        dec_opts.prompt_tokens = if (expanded) &.{} else try self.prompt();
+        // Timestamped decoding provides an independent termination signal
+        // for short loops during final recovery.
+        if (mode == .series or (expanded or isolated) and pcm.len < 64000 and self.model.hparams.n_audio_ctx >= 1000) dec_opts.without_timestamps = false;
         dec_opts.on_page = nextPage;
+        if (mode == .loop_retry) {
+            dec_opts.without_timestamps = false;
+            dec_opts.temperature_fallback = false;
+            dec_opts.on_page = null;
+            dec_opts.max_tokens = @min(dec_opts.max_tokens, 40);
+        }
+        if (mode == .series) {
+            // One short word per beat, with room for punctuation and times.
+            dec_opts.max_tokens = @min(dec_opts.max_tokens, 32);
+            dec_opts.on_page = null;
+            dec_opts.temperature_fallback = false;
+        }
         dec_opts.window_offset = offset;
 
         const dur_ms: u32 = @intCast((pcm.len - context) / 16);
@@ -441,11 +634,31 @@ pub const StreamSession = struct {
             res.deinit(self.allocator);
             res = fresh;
         }
+        if (mode == .expanded and dec_opts.beam_size > 1 and transcriber.rhythmMismatch(pcm[context..], res.text)) {
+            // Compare alternate constraints on the same encoded speech.
+            // A narrower beam can recover a pulse missing at the wider width.
+            const width = dec_opts.beam_size;
+            const omit = dec_opts.without_timestamps;
+            for (0..3) |k| {
+                dec_opts.beam_size = if (k == 1) width else width - 1;
+                dec_opts.without_timestamps = if (k == 0) omit else !omit;
+                const candidate = try decoder.decodeWithScratch(self.allocator, self.model, cross_kv, dur_ms, dec_opts, &self.dec_scratch);
+                if (!candidate.incomplete() and transcriber.repeatedOpening(candidate.text) and !transcriber.rhythmMismatch(pcm[context..], candidate.text)) {
+                    res.deinit(self.allocator);
+                    res = candidate;
+                    break;
+                }
+                candidate.deinit(self.allocator);
+            }
+        }
         return res;
     }
 
-    fn retrySplit(self: *StreamSession, pcm: []const f32, offset: u64, failed: *const decoder.DecodedChunk, joined: *std.ArrayList(u8)) anyerror!void {
-        if (pcm.len < 8000) return self.keepFirstCopy(failed, joined);
+    // A strict split reports a remaining loop so that the caller can verify
+    // the whole turn instead. Otherwise every span yields what it can.
+    fn retrySplit(self: *StreamSession, pcm: []const f32, offset: u64, failed: *const decoder.DecodedChunk, joined: *std.ArrayList(u8), strict: bool) anyerror!void {
+        if (!strict and failed.stopped_on_loop and repeatedTranscript(failed.tokens, @intCast(pcm.len / 16)) != null) return self.keepFirstCopy(failed, joined);
+        if (pcm.len < 8000) return if (strict and failed.stopped_on_loop) error.RepetitionLoop else self.keepFirstCopy(failed, joined);
         // Prefer a quiet 20 ms boundary in the middle third. Both halves
         // shrink even if no pause is present.
         var cut = pcm.len / 2;
@@ -461,9 +674,9 @@ pub const StreamSession = struct {
         for ([_]usize{ 0, cut }, [_]usize{ cut, pcm.len }) |start, end| {
             const part = pcm[start..end];
             if (std.mem.allEqual(f32, part, 0)) continue;
-            const result = try self.decodeSpan(part, 0, offset + start, null);
+            const result = try self.decodeSpan(part, 0, offset + start, null, if (part.len < 32000 and self.model.hparams.n_audio_ctx >= 1000) .expanded else .usual);
             defer result.deinit(self.allocator);
-            if (result.incomplete()) try self.retrySplit(part, offset + start, &result, joined) else try appendText(self.allocator, joined, result.text);
+            if (result.incomplete()) try self.retrySplit(part, offset + start, &result, joined, strict) else try appendText(self.allocator, joined, result.text);
         }
     }
 
@@ -479,13 +692,250 @@ pub const StreamSession = struct {
         try appendText(self.allocator, joined, std.mem.trim(u8, text, " \t\r\n"));
     }
 
+    const GapScan = struct {
+        pos: usize = 0,
+        gap: usize = 0,
+        peak: f32 = 0,
+        cut: ?usize = null,
+        fn advance(self: *GapScan, audio: []const f32) ?usize {
+            if (self.cut != null) return self.cut;
+            while (self.pos + 12800 <= audio.len) : (self.pos += 160) {
+                const level = bufferRms(audio[self.pos..][0..160]);
+                if (level < @max(0.00017, @min(0.0018, self.peak * 0.012))) {
+                    self.gap += 160;
+                    continue;
+                }
+                self.peak = @max(self.peak, level);
+                if (self.gap >= 2240 and self.pos >= 44000 and self.pos - self.gap >= 16000) {
+                    self.cut = self.pos - @min(self.gap / 2, 1600);
+                    return self.cut;
+                }
+                self.gap = 0;
+            }
+            return null;
+        }
+    };
+    fn checkedSpan(self: *StreamSession, pcm: []const f32, context: usize, offset: u64, cache: ?*mel_mod.FrameCache, final: bool) !decoder.DecodedChunk {
+        // At an endpoint the amount of leading quiet depends on the push
+        // cadence. Anchor a short turn to its first sustained attack so
+        // changes to buffering do not move the final consonant across frames.
+        var scratch: [18400]f32 = undefined;
+        var samples = pcm;
+        var history = context;
+        var spectra = cache;
+        var turn = pcm[context..];
+        if (final and turn.len > 16800 and turn.len <= 48000) {
+            // A long pause may straddle the last adaptive endpoint. Omit
+            // digital padding around a single remaining short utterance.
+            var start: usize = 0;
+            while (start + 160 <= turn.len and std.mem.allEqual(f32, turn[start..][0..160], 0)) start += 160;
+            const end = transcriber.speechEnd(turn, false);
+            if (end > start and end - start <= 16800) turn = turn[start..end];
+        }
+        if (final and turn.len <= 16800 and self.model.hparams.n_audio_ctx >= 1000) {
+            samples = transcriber.anchorCommand(turn, &scratch);
+            history = 0;
+            spectra = null;
+        }
+        var result = try self.decodeSpan(samples, history, offset, spectra, .usual);
+        errdefer result.deinit(self.allocator);
+        if (final and self.opts.recovery_beam > 1 and turn.len <= 16800 and self.model.hparams.n_audio_ctx >= 1000 and transcriber.uncertainCommand(result.text)) {
+            const other = try self.decodeSpan(turn, 0, offset, null, .alternate);
+            if (!other.incomplete() and other.text.len > 0) {
+                result.deinit(self.allocator);
+                result = other;
+            } else other.deinit(self.allocator);
+        }
+        if (final and self.model.hparams.n_audio_ctx >= 1000 and (transcriber.rhythmicPhrase(pcm[context..]) or result.incomplete() or (result.failed_quality and (pcm.len > 16800 or self.opts.decode.beam_size > 1)) or result.text.len == 0 or decoder.suspicious(result.text, @intCast((pcm.len - context) / 16)))) {
+            if (!result.incomplete() and transcriber.repeatedOpening(result.text) and transcriber.rhythmicPhrase(pcm[context..]) and !transcriber.rhythmMismatch(pcm[context..], result.text)) return result;
+            // Match the file decoder's DC rejection on repeated phrases.
+            // Use the exact endpoint, including the available release, and
+            // bypass cached frames computed from the unfiltered waveform.
+            const filtered = if (history == 0 and transcriber.rhythmicPhrase(samples))
+                try self.allocator.dupe(f32, samples)
+            else
+                null;
+            defer if (filtered) |buf| self.allocator.free(buf);
+            if (filtered) |buf| {
+                @import("../audio/ingest.zig").applyPreprocess(buf, .{});
+                // A high-pass filter leaves an exponentially decaying tail
+                // in digital silence. Keep the retry at the PCM16 noise floor
+                // when every input sample was representable in that format.
+                for (samples) |x| {
+                    if (x * 32768 != @round(x * 32768)) break;
+                } else {
+                    for (buf) |*x| x.* = @round(x.* * 32768) / 32768;
+                }
+            }
+            const next = try self.decodeSpan(filtered orelse samples, history, offset, if (filtered == null) spectra else null, .expanded);
+            result.deinit(self.allocator);
+            result = next;
+            if (!result.incomplete() and result.failed_quality and (self.opts.decode.beam_size > 1 or result.compression_ratio > self.opts.decode.compression_ratio_threshold)) return error.LowQualityTranscript;
+        }
+        return result;
+    }
+
+    fn automaticRecovery(self: *const StreamSession) bool {
+        const options = self.opts.decode;
+        return self.confirmed_prefix_len == 0 and self.opts.recovery_beam >= 2 and
+            options.beam_size == 1 and options.temperature == 0 and options.best_of == 1 and
+            options.prompt_tokens.len == 0 and options.hotwords == null and options.opening_tokens == null and
+            options.task == .transcribe and options.draft_model == null and !self.model.tokenizer.special.is_multilingual;
+    }
+
+    fn canRecoverLoop(self: *const StreamSession, active: []const f32, loop: []const u8) bool {
+        return self.automaticRecovery() and self.model.hparams.n_audio_ctx >= 1000 and
+            active.len >= 16000 and active.len <= 128000 and transcriber.repeatedOpening(loop);
+    }
+
+    // `opts.lock_language` keeps the first confirmed language. A candidate
+    // list settles on the first window with speech.
+    fn lockLanguage(self: *StreamSession, language: []const u8, text: []const u8) void {
+        if (self.locked_language != null) return;
+        const confirmed = self.opts.lock_language and self.confirmed_prefix_len > 0;
+        if (confirmed or (text.len != 0 and isCandidateList(self.opts.decode.language))) self.locked_language = language;
+    }
+
+    // A recursive split can end inside a repeated word. Only after it
+    // fails, re-encode the whole short turn and compare two bounded
+    // searches on the same features. Discard any partial split output.
+    fn recoverLoop(self: *StreamSession, active: []const f32, offset: u64, loop: []const u8, joined: *std.ArrayList(u8)) !void {
+        const timed = try self.decodeSpan(active, 0, offset, null, .loop_retry);
+        defer timed.deinit(self.allocator);
+        const ms: u32 = @intCast(active.len / 16);
+        if (timed.incomplete() or timed.failed_quality or decoder.suspicious(timed.text, ms)) return error.RepetitionLoop;
+        var opts = self.opts.decode;
+        opts.window_offset = offset;
+        opts.beam_size = @min(self.opts.recovery_beam, 3);
+        opts.temperature_fallback = false;
+        opts.without_timestamps = true;
+        opts.on_page = null;
+        opts.max_tokens = @min(opts.max_tokens, 40);
+        const other = try decoder.decodeWithScratch(self.allocator, self.model, &self.cross_kv.?, ms, opts, &self.dec_scratch);
+        defer other.deinit(self.allocator);
+        if (other.incomplete() or other.failed_quality or decoder.suspicious(other.text, ms) or
+            !transcriber.confirmsLoopRecovery(loop, timed.text, other.text)) return error.RepetitionLoop;
+        joined.clearRetainingCapacity();
+        try appendText(self.allocator, joined, timed.text);
+    }
+
+    // The separate readings can disagree when a small shift in the
+    // onset changes a short word. Only accept a complete joint decode
+    // that independently confirms both the word and the acoustic count.
+    fn checkSeries(self: *StreamSession, active: []const f32, offset: u64, joined: *std.ArrayList(u8), ends: []const usize) !void {
+        const parts = ends.len;
+        if (parts < 4 or parts > 8 or !self.automaticRecovery()) return;
+        const word = transcriber.disputedBeat(joined.items, ends) orelse return;
+        if (transcriber.isolatedBeats(active) != parts) return;
+        const candidate = self.decodeSpan(active, 0, offset, null, .series) catch |err| switch (err) {
+            error.DistinctBeats => return,
+            else => return err,
+        };
+        defer candidate.deinit(self.allocator);
+        if (candidate.incomplete() or candidate.failed_quality or !transcriber.confirmsBeats(candidate.text, parts, word)) return;
+        try self.capture(candidate.tokens, candidate.discardHistory(), self.model.tokenizer.special.eot);
+        self.candidate_language = candidate.language;
+        joined.clearRetainingCapacity();
+        try appendText(self.allocator, joined, std.mem.trim(u8, candidate.text, " \r\n\t"));
+    }
+
+    fn decoderPcm(self: *StreamSession) ![]const f32 {
+        if (self.model.hparams.n_audio_ctx < 1000 or self.model.tokenizer.special.is_multilingual)
+            return self.pcm_buf.items;
+        const previous = self.level.gain;
+        const pcm = try self.level.prepare(self.allocator, self.pcm_buf.items);
+        if (previous != self.level.gain) {
+            // All three caches describe samples at the previous gain.
+            self.spectra.rows.clearRetainingCapacity();
+            self.gap_scan = .{};
+            self.clearClosed();
+        }
+        return pcm;
+    }
+
     fn decodeCurrentBuffer(self: *StreamSession, slide: bool, forced: bool, committed: *std.ArrayList(u8)) !void {
-        const pcm = self.pcm_buf.items;
+        const pcm = try self.decoderPcm();
         const active = pcm[self.context_samples..];
         const offset = self.total_samples_seen - active.len;
-        const res = try self.decodeSpan(pcm, self.context_samples, offset, &self.spectra);
+        if (self.model.hparams.n_audio_ctx >= 1000) {
+            const vad = @import("../audio/vad.zig");
+            if (vad.digitalLoop(active) or vad.singleCarrier(active)) return;
+            // Fixed endpoints can contain several acoustic turns. Re-decode
+            // them independently before committing even when the first
+            // hypothesis terminated cleanly with a plausible short sentence.
+            const turn = transcriber.isolatedTurn(active);
+            const first_cut = if (transcriber.rhythmicPhrase(active) or transcriber.repeatedList(active) != 0) null else if (!slide or forced) turn orelse self.gap_scan.advance(active) else if (turn != null and turn.? < 16000) turn else null;
+            if (first_cut != null) {
+                var joined: std.ArrayList(u8) = .empty;
+                defer joined.deinit(self.allocator);
+                if (self.closed_offset != offset or !std.mem.eql(u8, self.closed_language orelse "", self.locked_language orelse "")) self.clearClosed();
+                self.closed_offset = offset;
+                self.closed_language = self.locked_language;
+                var pos: usize = 0;
+                var index: usize = 0;
+                var reused = false;
+                var ends: [8]usize = undefined;
+                while (pos < active.len) {
+                    var scan: GapScan = .{};
+                    const cut = if (pos == 0) first_cut else transcriber.isolatedTurn(active[pos..]) orelse scan.advance(active[pos..]);
+                    const part = active[pos..][0 .. cut orelse active.len - pos];
+                    if (pos != 0) self.prompt_tokens.clearRetainingCapacity();
+                    if (index < self.closed_turns.items.len) {
+                        const prev = self.closed_turns.items[index];
+                        if (cut != null and prev.end == pos + part.len) {
+                            try joined.appendSlice(self.allocator, self.closed_text.items[joined.items.len..prev.bytes]);
+                            self.work.cache_hits +|= 1;
+                            reused = true;
+                            if (index < ends.len) ends[index] = joined.items.len;
+                            pos = prev.end;
+                            index += 1;
+                            continue;
+                        }
+                        self.closed_turns.shrinkRetainingCapacity(index);
+                        self.closed_text.shrinkRetainingCapacity(joined.items.len);
+                    }
+                    // A partial step can end inside the next attack. Keep the
+                    // completed turns cached and defer that fragment to the
+                    // next step, endpoint or flush.
+                    if (slide and !forced and cut == null and pos != 0 and deferFragment(part.len, self.opts.decode.temperature)) {
+                        self.work.deferred_samples += part.len;
+                        self.needs_final = true;
+                        try self.observeTurn(try joined.toOwnedSlice(self.allocator), committed, confirmsBoundary(reused, part.len));
+                        return;
+                    }
+                    if (slide and !forced and cut == null and pos != 0) self.work.eligible_fragments +|= 1;
+                    const result = try self.checkedSpan(part, 0, offset + pos, null, true);
+                    defer result.deinit(self.allocator);
+                    if (slide and !forced and cut == null and result.incomplete()) {
+                        self.needs_final = true;
+                        return error.NeedMoreAudio;
+                    }
+                    if (result.incomplete()) try self.retrySplit(part, offset + pos, &result, &joined, false) else try appendText(self.allocator, &joined, std.mem.trim(u8, result.text, " \r\n\t"));
+                    if (pos + part.len == active.len) try self.capture(result.tokens, result.discardHistory() or result.incomplete(), self.model.tokenizer.special.eot);
+                    self.candidate_language = result.language;
+                    self.lockLanguage(result.language, std.mem.trim(u8, result.text, " \r\n\t"));
+                    pos += part.len;
+                    if (cut != null and slide and !forced and self.opts.decode.temperature == 0 and !result.incomplete() and index == self.closed_turns.items.len) {
+                        try self.closed_text.appendSlice(self.allocator, joined.items[self.closed_text.items.len..]);
+                        try self.closed_turns.append(self.allocator, .{ .end = pos, .bytes = joined.items.len });
+                    }
+                    if (index < ends.len) ends[index] = joined.items.len;
+                    index += 1;
+                }
+                if (!slide and index <= ends.len) try self.checkSeries(active, offset, &joined, ends[0..index]);
+                self.needs_final = slide and !forced;
+                try self.observe(try joined.toOwnedSlice(self.allocator), committed);
+                return;
+            }
+        }
+        const res = try self.checkedSpan(pcm, self.context_samples, offset, &self.spectra, !slide or forced);
         defer res.deinit(self.allocator);
         const dur_ms: u32 = @intCast(active.len / 16);
+        self.candidate_language = res.language;
+        // A step can land inside the last quiet frame. Remember the
+        // uncovered turn even when no fresh voice arrives before flush.
+        self.needs_final = slide and !forced and ((self.opts.recovery_beam > 1 and transcriber.repeatedOpening(res.text)) or transcriber.rhythmicPhrase(active) or res.failed_quality or res.incomplete() or decoder.suspicious(res.text, dur_ms) or
+            (self.model.hparams.n_audio_ctx >= 1000 and self.gap_scan.advance(active) != null));
         const dec_opts = self.opts.decode;
         const cross_kv = &self.cross_kv.?;
         if (res.incomplete()) {
@@ -497,24 +947,41 @@ pub const StreamSession = struct {
             // the cursor. Reconcile once so already confirmed words stay put.
             var joined: std.ArrayList(u8) = .empty;
             defer joined.deinit(self.allocator);
-            if (res.stopped_on_loop and repeatedTranscript(res.tokens, dur_ms) != null) {
-                try self.keepFirstCopy(&res, &joined);
-            } else try self.retrySplit(active, offset, &res, &joined);
-            self.current_ids.clearRetainingCapacity();
-            self.prompt_tokens.clearRetainingCapacity();
+            const strict = !slide and res.stopped_on_loop and self.canRecoverLoop(active, res.text);
+            self.retrySplit(active, offset, &res, &joined, strict) catch |err| {
+                if (!strict or err != error.RepetitionLoop) return err;
+                self.recoverLoop(active, offset, res.text, &joined) catch |failure| {
+                    if (failure != error.RepetitionLoop) return failure;
+                    joined.clearRetainingCapacity();
+                    try self.retrySplit(active, offset, &res, &joined, false);
+                };
+            };
+            const recovered = try self.model.tokenizer.encode(self.allocator, joined.items);
+            defer self.allocator.free(recovered);
+            try self.capture(recovered, false, self.model.tokenizer.special.eot);
             try self.observe(try joined.toOwnedSlice(self.allocator), committed);
+            self.lockLanguage(res.language, self.prev_hypothesis);
             return;
         }
-        try self.capture(res.tokens, res.discardHistory(), self.model.tokenizer.special.eot);
-        const trimmed = std.mem.trim(u8, res.text, " \t\r\n");
-        if (self.locked_language == null and trimmed.len != 0 and isCandidateList(self.opts.decode.language)) self.locked_language = res.language;
+        const bounded = if (!slide or forced) transcriber.boundedOpening(active, res.text) else res.text;
+        if (bounded.len != res.text.len) {
+            const corrected = try self.model.tokenizer.encode(self.allocator, bounded);
+            defer self.allocator.free(corrected);
+            try self.capture(corrected, false, self.model.tokenizer.special.eot);
+        } else try self.capture(res.tokens, res.discardHistory(), self.model.tokenizer.special.eot);
+        const trimmed = std.mem.trim(u8, bounded, " \t\r\n");
         if (slide and !forced and trimmed.len == 0 and self.prev_hypothesis.len != 0) {
             self.voiced_since_decode = true;
             return;
         }
+        if (slide and !forced and decoder.suspicious(trimmed, dur_ms)) {
+            self.voiced_since_decode = true;
+            return error.NeedMoreAudio;
+        }
         try self.observe(try self.allocator.dupe(u8, trimmed), committed);
+        self.lockLanguage(res.language, self.prev_hypothesis);
         const agreed = self.prev_hypothesis[0..self.confirmed_prefix_len];
-        if (slide and (forced or (dur_ms >= 6000 and agreed.len > self.last_aligned)) and !res.discardHistory() and std.ascii.startsWithIgnoreCase(trimmed, agreed)) {
+        if (slide and (forced or (dur_ms >= @max(6000, self.opts.max_window_ms / 2) and agreed.len > self.last_aligned)) and !res.discardHistory() and std.ascii.startsWithIgnoreCase(trimmed, agreed)) {
             self.last_aligned = agreed.len;
             const words = try self.alignment.compute(self.allocator, self.model, cross_kv, res.tokens, res.token_probs, &.{.{ .tok_start = 0, .tok_end = res.tokens.len, .start_ms = 0, .end_ms = dur_ms }}, 0, dur_ms, res.language, dec_opts.task, dec_opts.n_threads);
             defer {
@@ -584,6 +1051,7 @@ pub const StreamSession = struct {
         std.mem.copyForwards(f32, self.pcm_buf.items[0..remaining.len], remaining);
         self.pcm_buf.items.len = remaining.len;
         self.context_samples = history;
+        self.gap_scan = .{};
         return suffix;
     }
 };
@@ -640,11 +1108,17 @@ fn alignedSuffix(prefix: []const u8, text: []const u8) []const u8 {
         var k = n;
         while (k > 0) : (k -= 1) scores[k] = if (std.ascii.eqlIgnoreCase(words[k - 1], word)) scores[k - 1] + 1 else 0;
         const d = @max(i + 1, count) - @min(i + 1, count);
+        if (i + 1 > count + @max(2, count / 3) and length >= 2) break;
         if (scores[n] > length or (length != 0 and scores[n] == length and d < distance)) {
             length = scores[n];
             distance = d;
             best = rest;
         }
+    }
+    if (length == 0 and count >= 2 and unitCount(text) > count and n >= 2 and std.ascii.eqlIgnoreCase(words[n - 1], words[n - 2])) {
+        const first = nextUnit(text);
+        const second = nextUnit(text[first..]);
+        if (second > 0 and std.ascii.eqlIgnoreCase(std.mem.trim(u8, text[0..first], " .,!?"), std.mem.trim(u8, text[first .. first + second], " .,!?"))) return afterUnits(text, count);
     }
     if (length == 0) return fuzzySuffix(words[0..n], text, begin -| 32, count) orelse text;
     return best;
@@ -998,6 +1472,38 @@ test "stream advances aligned committed audio and retains encoder-only context" 
     try std.testing.expectEqual(48000, session.pcm_buf.items.len);
 }
 
+test "live gain invalidates cached audio only on a level change" {
+    const a = std.testing.allocator;
+    var model: wm_mod.WhisperModel = undefined;
+    model.hparams.n_audio_ctx = 1500;
+    model.tokenizer.special.is_multilingual = false;
+    var s = StreamSession.init(a, &model, .{});
+    defer s.deinit();
+    const samples = try s.pcm_buf.addManyAsSlice(a, 16000);
+    for (samples, 0..) |*x, i| {
+        const level: f32 = if (i < 8000) 0.002 else 0.00015;
+        x.* = if (i % 64 < 32) level else -level;
+    }
+    const first = try s.decoderPcm();
+    try std.testing.expectEqual(@as(f32, 0.002) * 128, first[0]);
+    try std.testing.expectEqual(@as(f32, 0.002), samples[0]);
+    try s.spectra.rows.append(a, 1);
+    try s.closed_turns.append(a, .{ .end = 1600, .bytes = 1 });
+    try s.closed_text.append(a, 'A');
+    s.gap_scan.cut = 1600;
+    _ = try s.decoderPcm();
+    try std.testing.expectEqual(1, s.spectra.rows.items.len);
+    try std.testing.expectEqual(1, s.closed_turns.items.len);
+    try std.testing.expectEqual(@as(?usize, 1600), s.gap_scan.cut);
+    try s.pcm_buf.append(a, 0.2);
+    const louder = try s.decoderPcm();
+    try std.testing.expectEqual(@as(f32, 0.002), louder[0]);
+    try std.testing.expectEqual(0, s.spectra.rows.items.len);
+    try std.testing.expectEqual(0, s.closed_turns.items.len);
+    try std.testing.expectEqual(0, s.closed_text.items.len);
+    try std.testing.expect(s.gap_scan.cut == null);
+}
+
 test "quiet bursts survive flush gating and the live clock crosses 32-bit milliseconds" {
     const a = std.testing.allocator;
     var m: wm_mod.WhisperModel = undefined;
@@ -1030,20 +1536,22 @@ test "forced retry decodes both sides of a quiet cut and bounds recursive failur
     var pcm: [16000]f32 = undefined;
     for (&pcm, 0..) |*v, i| v.* = 0.2 * @sin(@as(f32, @floatFromInt(i)) * 0.12);
     const empty: decoder.DecodedChunk = .{ .tokens = &.{}, .token_probs = &.{}, .text = &.{}, .language = "en", .language_prob = 1, .avg_logprob = 0, .no_speech_prob = 0, .compression_ratio = 1, .temperature_used = 0, .fallback_triggered = false, .reached_limit = true };
-    try session.retrySplit(&pcm, 0, &empty, &joined);
+    try session.retrySplit(&pcm, 0, &empty, &joined, false);
     try std.testing.expect(joined.items.len >= 2);
 
     // Under half a second a loop keeps its first copy and a capped span
     // adds nothing. Neither fails the stream.
     joined.clearRetainingCapacity();
-    try session.retrySplit(pcm[0..4000], 0, &empty, &joined);
+    try session.retrySplit(pcm[0..4000], 0, &empty, &joined, false);
     try std.testing.expectEqual(@as(usize, 0), joined.items.len);
     var looping_ids = [_]u32{ 33, 34, 35, 33, 34, 35, 33, 34, 35 };
     var looping = empty;
     looping.tokens = &looping_ids;
     looping.reached_limit = false;
     looping.stopped_on_loop = true;
-    try session.retrySplit(pcm[0..4000], 0, &looping, &joined);
+    try std.testing.expectError(error.RepetitionLoop, session.retrySplit(pcm[0..4000], 0, &looping, &joined, true));
+    try std.testing.expectEqual(@as(usize, 0), joined.items.len);
+    try session.retrySplit(pcm[0..4000], 0, &looping, &joined, false);
     const first = try model.tokenizer.decode(a, looping_ids[0..3]);
     defer a.free(first);
     try std.testing.expectEqualStrings(std.mem.trim(u8, first, " "), joined.items);
@@ -1123,5 +1631,123 @@ test "a candidate language list is detected once and kept for the stream" {
         try std.testing.expectEqualStrings(locked, session.locked_language.?);
         session.reset();
         try std.testing.expect(session.locked_language == null);
+    }
+}
+
+test "visible changes and separators follow delivered text" {
+    const a = std.testing.allocator;
+    const model: wm_mod.WhisperModel = undefined;
+    var stream = StreamSession.init(a, &model, .{ .changes_only = true });
+    defer stream.deinit();
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(a);
+    try text.appendSlice(a, "Hello");
+    const first = try stream.update(&text, false);
+    defer first.deinit(a);
+    try std.testing.expect(!first.tentative_changed);
+    try text.appendSlice(a, "world");
+    const second = try stream.update(&text, false);
+    defer second.deinit(a);
+    try std.testing.expectEqualStrings(" world", second.confirmed_text);
+    stream.prev_hypothesis = try a.dupe(u8, "again");
+    const changed = try stream.update(&text, false);
+    defer changed.deinit(a);
+    const same = try stream.update(&text, false);
+    defer same.deinit(a);
+    try std.testing.expect(changed.tentative_changed and !same.tentative_changed and same.tentative_text.len == 0);
+}
+
+test "a failed event receiver cannot replay an already delivered step" {
+    var m: wm_mod.WhisperModel = undefined;
+    m.hparams.n_audio_ctx = 1500;
+    var session = StreamSession.init(std.testing.allocator, &m, .{ .step_ms = 200 });
+    defer session.deinit();
+    const Receiver = struct {
+        count: usize = 0,
+        fn update(self: *@This(), event: StreamUpdate) !void {
+            self.count += 1;
+            try std.testing.expectEqual(200 * self.count, event.audio_cursor_ms);
+            if (self.count == 2) return error.Stopped;
+        }
+    };
+    var receiver = Receiver{};
+    const silence: [3 * 3200]f32 = @splat(0);
+    try std.testing.expectError(error.Stopped, session.pushPcmEvents(&silence, &receiver));
+    try std.testing.expectError(error.StreamNeedsReset, session.pushPcmEvents(&silence, &receiver));
+    try std.testing.expectEqual(2, receiver.count);
+}
+
+test "one push delivers each silence endpoint and a conservative replay cursor" {
+    var m: wm_mod.WhisperModel = undefined;
+    m.hparams.n_audio_ctx = 1500;
+    const a = std.testing.allocator;
+    var session = StreamSession.init(a, &m, .{ .step_ms = 500, .silence_commit_ms = 125, .adaptive_endpoint = false });
+    defer session.deinit();
+    session.prev_hypothesis = try a.dupe(u8, "one");
+    const Receiver = struct {
+        session: *StreamSession,
+        count: usize = 0,
+        fn update(self: *@This(), event: StreamUpdate) !void {
+            self.count += 1;
+            try std.testing.expectEqual(125 * self.count, event.audio_cursor_ms);
+            try std.testing.expectEqual(event.audio_cursor_ms, event.replay_from_ms);
+            try std.testing.expect(event.reason == .silence);
+            try std.testing.expectEqualStrings(if (self.count == 1) "one" else " two", event.confirmed_text);
+            // Supply the second hypothesis without a model forward pass.
+            if (self.count == 1) self.session.prev_hypothesis = try self.session.allocator.dupe(u8, "two");
+        }
+    };
+    var receiver = Receiver{ .session = &session };
+    const silence: [4000]f32 = @splat(0);
+    try session.pushPcmEvents(&silence, &receiver);
+    try std.testing.expectEqual(2, receiver.count);
+}
+
+test "fixed endpoints have a 125 ms floor unless disabled" {
+    for ([_]u32{ 0, 1, 124, 125, 126 }, [_]usize{ 0, 2000, 2000, 2000, 2016 }) |ms, n| try std.testing.expectEqual(n, StreamSession.silenceSamples(ms));
+}
+
+test "continuous speech gap scan advances once per frame at 200 ms steps" {
+    const a = std.testing.allocator;
+    const audio = try a.alloc(f32, 24 * 16000);
+    defer a.free(audio);
+    for (audio, 0..) |*v, i| v.* = if (i % 32 < 16) 0.2 else -0.2;
+    var scan: StreamSession.GapScan = .{};
+    for (1..121) |step| {
+        const before = scan.pos;
+        try std.testing.expectEqual(null, scan.advance(audio[0 .. step * 3200]));
+        try std.testing.expect(scan.pos - before <= 3200);
+    }
+    try std.testing.expectEqual(audio.len - 12800 + 160, scan.pos);
+    @memset(audio[64000..68800], 0);
+    scan = .{};
+    try std.testing.expectEqual(@as(?usize, 67200), scan.advance(audio));
+    try std.testing.expectEqual(@as(?usize, 67200), scan.advance(audio));
+}
+
+test "sub-frame stream cadence preserves unfinished activity frames" {
+    const a = std.testing.allocator;
+    var m: wm_mod.WhisperModel = undefined;
+    m.hparams.n_audio_ctx = 1500;
+    const samples: [1601]f32 = @splat(0);
+    for ([_]u32{ 1, 9, 10, 199 }) |ms| {
+        var session = StreamSession.init(a, &m, .{ .step_ms = ms, .silence_commit_ms = 0 });
+        defer session.deinit();
+        for (0..samples.len) |i| {
+            const update = try session.pushPcm(samples[i..][0..1]);
+            defer update.deinit(a);
+            try std.testing.expectEqual((i + 1) % (ms * 16), session.samples_since_decode);
+            try std.testing.expectEqual((i + 1) % 160, session.activity_samples);
+        }
+    }
+}
+
+fn deferFragment(len: usize, temperature: f32) bool {
+    return len < 14400 and temperature == 0;
+}
+test "partial turn boundary is sample exact" {
+    for ([_]usize{ 14399, 14400, 14401 }) |n| {
+        try std.testing.expectEqual(n == 14399, deferFragment(n, 0));
+        try std.testing.expect(!deferFragment(n, 0.1));
     }
 }
