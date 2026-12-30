@@ -6004,7 +6004,7 @@ fn groupedBeats(pcm: []const f32, require_pair: bool, paired_start: ?*PairedBeat
 /// Standalone replies were measured only on English-only checkpoints.
 /// FLEURS Cebuano and Filipino read a short phrase between pauses inside
 /// a sentence, and splitting it there drops the context on both sides.
-fn replyTurns(use_vad: bool, n_audio_ctx: usize, multilingual: bool) bool {
+pub fn replyTurns(use_vad: bool, n_audio_ctx: usize, multilingual: bool) bool {
     return use_vad and n_audio_ctx >= 1000 and !multilingual;
 }
 

@@ -243,9 +243,11 @@ sets the normalized RMS cutoff. A `buffering` update precedes a comparison.
 In Bun, a flush closes the current generation. The next cursor starts at
 zero with a new generation, as it does after a reset. Read `stream.diagnostics`
 for pending stage, buffered counts, mask flags and requested and applied
-silence durations. The native equivalent is `zsr_stream_diagnostics_v1`. The default endpoint
-also checks for natural pauses after sustained speech. A custom silence
-interval selects fixed endpointing even when set to 1200. Select
+silence durations. The native equivalent is `zsr_stream_diagnostics_v1`. On English-only
+models the default endpoint also checks for natural pauses after sustained
+speech. Multilingual models default to fixed endpointing in `asr stream`,
+because readers of Filipino and Cebuano pause inside sentences. A custom
+silence interval selects fixed endpointing even when set to 1200. Select
 `--endpoint adaptive` or `--endpoint fixed` to override the policy.
 Bun accepts the same `endpoint` values. The simple C constructor defaults
 to adaptive and the extended constructor defaults to fixed. Set the policy

@@ -863,8 +863,10 @@ pub const StreamSession = struct {
             // Fixed endpoints can contain several acoustic turns. Re-decode
             // them independently before committing even when the first
             // hypothesis terminated cleanly with a plausible short sentence.
-            const turn = transcriber.isolatedTurn(active);
-            const first_cut = if (transcriber.rhythmicPhrase(active) or transcriber.repeatedList(active) != 0) null else if (!slide or forced) turn orelse self.gap_scan.advance(active) else if (turn != null and turn.? < 16000) turn else null;
+            // Like offline regions, only English-only checkpoints split here.
+            const turns = transcriber.replyTurns(true, self.model.hparams.n_audio_ctx, self.model.tokenizer.special.is_multilingual);
+            const turn = if (turns) transcriber.isolatedTurn(active) else null;
+            const first_cut = if (!turns or transcriber.rhythmicPhrase(active) or transcriber.repeatedList(active) != 0) null else if (!slide or forced) turn orelse self.gap_scan.advance(active) else if (turn != null and turn.? < 16000) turn else null;
             if (first_cut != null) {
                 var joined: std.ArrayList(u8) = .empty;
                 defer joined.deinit(self.allocator);

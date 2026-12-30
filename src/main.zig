@@ -1135,7 +1135,10 @@ fn actionStream(ctx: *cli.BaseCommand.ParseContext) !void {
         .agreement_n = agreement_n,
         .silence_commit_ms = silence_commit_ms,
         .silence_rms_threshold = try boundedFloat(ctx, "silence-rms-threshold", 0.0001, 0, 1),
-        .adaptive_endpoint = if (ctx.getOption("endpoint")) |v| if (std.mem.eql(u8, v, "adaptive")) true else if (std.mem.eql(u8, v, "fixed")) false else return error.InvalidArgument else !ctx.hasOption("silence-commit-ms"),
+        // Read Filipino and Cebuano pause inside sentences, and an adaptive
+        // endpoint there commits half a sentence. Only English-only
+        // checkpoints default to adaptive.
+        .adaptive_endpoint = if (ctx.getOption("endpoint")) |v| if (std.mem.eql(u8, v, "adaptive")) true else if (std.mem.eql(u8, v, "fixed")) false else return error.InvalidArgument else !ctx.hasOption("silence-commit-ms") and !model.tokenizer.special.is_multilingual,
         .changes_only = true,
         .lock_language = ctx.hasOption("lock-language"),
         .redact = redact_cats,
@@ -2710,7 +2713,7 @@ fn buildRootCommand(allocator: std.mem.Allocator) !*cli.BaseCommand {
     _ = try stream.addOption(cli.Option.init("rate", "rate", "Input PCM sample rate (default 16000)", .int).withRepeatable(true));
     _ = try stream.addOption(cli.Option.init("step-ms", "step-ms", "Decode step interval in ms (1..24000, default 1000)", .int).withRepeatable(true));
     _ = try stream.addOption(cli.Option.init("agreement-n", "agreement-n", "LocalAgreement-N passes required to confirm words (2..8, default 2)", .int).withRepeatable(true));
-    _ = try stream.addOption(cli.Option.init("endpoint", "endpoint", "adaptive or fixed. Use --silence-commit-ms 0 to disable", .string).withRepeatable(true));
+    _ = try stream.addOption(cli.Option.init("endpoint", "endpoint", "adaptive or fixed (default adaptive on English-only models). Use --silence-commit-ms 0 to disable", .string).withRepeatable(true));
     _ = try stream.addOption(cli.Option.init("silence-rms-threshold", "silence-rms-threshold", "Silence RMS in 0..1 (default 0.0001)", .string).withRepeatable(true));
     _ = try stream.addOption(cli.Option.init("silence-commit-ms", "silence-commit-ms", " Trailing silence ms that auto-commits tentative words (default 1200, 0 disables)", .int).withRepeatable(true));
     _ = try stream.addOption(cli.Option.init("lock-language", "lock-language", "Keep the first confirmed stream language", .bool));

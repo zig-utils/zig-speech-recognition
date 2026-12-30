@@ -130,6 +130,19 @@ punctuation. Code switching does not change this rule:
   keeps its first reading, and a loop in a span under half a second keeps
   its first copy, so the stream finishes instead of failing with
   `RepetitionLoop`.
+- Multilingual models use fixed endpoints by default in `asr stream`, and
+  never split a buffered span at a short reply. Readers pause 140 to 700 ms
+  inside a sentence, and the adaptive endpoint committed each half as its
+  own sentence. Pass `--endpoint adaptive` to choose it anyway; the C and
+  Bun constructors keep their documented adaptive default.
+
+| `small`, 25 clips, streamed | Adaptive endpoint | Fixed endpoint |
+| --- | ---: | ---: |
+| `ceb_ph`, Cebuano adapter | 45.33% | 38.90% |
+| `fil_ph`, no adapter | 39.05% | 33.74% |
+
+With fixed endpoints, also splitting at short replies scored 42.42% on the
+Cebuano set. Offline decoding of the same clips scores 37.98% and 28.98%.
 
 ## Benchmarking on Apple Silicon
 
