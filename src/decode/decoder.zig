@@ -109,6 +109,9 @@ pub const DecodeOptions = struct {
     on_page: ?*const fn ([]const u32, []const f32) bool = null,
     prompt_tokens: []const u32 = &.{},
     hotwords: ?*const hotwords_mod.HotwordTrie = null,
+    /// Isolated beats may corroborate a competing first word. Only the
+    /// initial lexical token receives this evidence, never later copies.
+    opening_tokens: ?[2]u32 = null,
     /// Optional fast draft model (e.g. `tiny.en`) for lossless speculative decoding!
     draft_model: ?*const WhisperModel = null,
     draft_cross_kv: ?*const CrossKVCache = null,
@@ -193,6 +196,82 @@ pub fn compressionRatio(allocator: std.mem.Allocator, text: []const u8) f32 {
     const comp_len = out.fullCount();
     if (comp_len == 0) return 1.0;
     return @as(f32, @floatFromInt(text.len)) / @as(f32, @floatFromInt(comp_len));
+}
+
+/// Look for unusually dense case transitions in short utterances.
+pub fn collapsedWord(text: []const u8, ms: u32) bool {
+    if (ms >= 6000) return false;
+    var it = std.mem.tokenizeAny(u8, text, " \t\r\n,.!?;:");
+    while (it.next()) |w| {
+        // Multiple internal case transitions in a long token can signal
+        // collapsed word boundaries. Ordinary capitals and acronyms are fine.
+        if (w.len >= 11) {
+            var rises: usize = 0;
+            for (w[1..], w[0 .. w.len - 1]) |c, prev| if (std.ascii.isUpper(c) and std.ascii.isLower(prev)) {
+                rises += 1;
+            };
+            if (rises >= 3) return true;
+        }
+    }
+    return false;
+}
+
+/// Request a second acoustic pass, never delete matching words. A repeated
+/// sentence is credible when its two copies fit the recording clock.
+pub fn suspicious(text: []const u8, ms: u32) bool {
+    if (collapsedWord(text, ms)) return true;
+    var words: [512][]const u8 = undefined;
+    var it = std.mem.tokenizeAny(u8, text, " \t\r\n,.!?;:");
+    var n: usize = 0;
+    while (it.next()) |w| {
+        if (n == words.len) return true;
+        words[n] = w;
+        n += 1;
+    }
+    // Four identical words in under 800 ms or a repeated markup
+    // delimiter on a single short command merits a second acoustic pass.
+    if (ms < 1050 and n >= 4) {
+        if (std.mem.eql(u8, words[0], "==") and std.mem.eql(u8, words[2], "==")) return true;
+        if (ms < 800) {
+            for (words[1..n]) |w| {
+                if (!std.ascii.eqlIgnoreCase(w, words[0])) break;
+            } else return true;
+        }
+    }
+    if (n < 6) return false;
+    if (n >= 8 and n * 1000 > 6 * @as(u64, ms)) return true;
+    if (n >= 10 and n * 1000 > 3 * @as(u64, ms)) {
+        var echoes: usize = 0;
+        for (2..n) |i| if (std.ascii.eqlIgnoreCase(words[i], words[i - 1]) or std.ascii.eqlIgnoreCase(words[i], words[i - 2])) {
+            echoes += 1;
+        };
+        if (echoes * 3 >= n) return true;
+    }
+    if (n * 1000 <= 4 * @as(u64, ms)) return false;
+    var width: usize = 3;
+    while (width <= @min(n / 2, 64)) : (width += 1) {
+        var differences: usize = 0;
+        for (0..n - width) |i| {
+            differences += @intFromBool(!std.ascii.eqlIgnoreCase(words[i], words[i + width]));
+            if (i >= width) differences -= @intFromBool(!std.ascii.eqlIgnoreCase(words[i - width], words[i]));
+            if (i + 1 >= width and differences <= @max(1, width / 5)) return true;
+        }
+    }
+    return false;
+}
+test "rescore approximate loops only with insufficient acoustic time" {
+    const text = "Can you send the invoice on Monday? Can you send that invoice on Monday.";
+    try std.testing.expect(suspicious(text, 2100));
+    try std.testing.expect(!suspicious(text, 6000));
+    try std.testing.expect(!suspicious("no no no", 500));
+    try std.testing.expect(suspicious("Right, right, right, right,", 576));
+    try std.testing.expect(!suspicious("Right, right, right, right.", 2200));
+    try std.testing.expect(suspicious("== Resume == Resume", 716));
+    try std.testing.expect(!suspicious("one two three four", 760));
+    try std.testing.expect(!suspicious("Recheck HTTPServer and iPhone", 2000));
+    try std.testing.expect(suspicious("WasitLawDwAtLw App ocean ah", 2777));
+    try std.testing.expect(suspicious("Ready set go go stop go stop go stop go stop go", 3000));
+    try std.testing.expect(suspicious("Please send the updated schedule to my office before lunch. off is before lunch. office before lunch.", 3500));
 }
 
 /// Detect real-time looping token n-grams:
@@ -288,6 +367,13 @@ fn hotwordStep(opts: DecodeOptions, at: usize, id: u32) usize {
     return if (opts.hotwords) |hw| hw.step(at, id) else 0;
 }
 
+fn applyOpeningEvidence(logits: []f32, eot: u32, ids: [2]u32) void {
+    for (ids, 0..) |id, i| {
+        if (id >= eot or id >= logits.len or (i == 1 and id == ids[0])) continue;
+        logits[id] += 3.5;
+    }
+}
+
 fn applyRules(
     model: *const WhisperModel,
     logits: []f32,
@@ -318,6 +404,14 @@ fn applyRules(
     // 3. Hotword prefix-trie boost
     if (opts.hotwords) |hw| {
         if (state) |at| hw.applyState(at, logits) else hw.applyBias(generated, logits);
+    }
+
+    if (opts.opening_tokens) |ids| {
+        if ((opts.without_timestamps and generated.len == 0) or
+            (!opts.without_timestamps and generated.len == 1 and sp.isTimestamp(generated[0])))
+        {
+            applyOpeningEvidence(logits, sp.eot, ids);
+        }
     }
 
     // 3b. Repetition penalty on recently emitted text tokens (HuggingFace / faster-whisper compatible)
@@ -698,7 +792,7 @@ pub fn decodeWithScratch(allocator: std.mem.Allocator, model: *const WhisperMode
                 .fallback_triggered = false,
             };
         }
-        if (!high_comp and !low_lp and !hasRepetitionLoop(cur.tokens)) {
+        if (!high_comp and !low_lp and !hasRepetitionLoop(cur.tokens) and (!cur.incomplete() or best_attempt == null or best_attempt.?.incomplete())) {
             if (best_attempt) |ba| ba.deinit(allocator);
             return cur;
         }
@@ -718,11 +812,23 @@ pub fn decodeWithScratch(allocator: std.mem.Allocator, model: *const WhisperMode
 }
 
 fn prefer(c: DecodedChunk, prev: DecodedChunk, opts: DecodeOptions) bool {
+    if (c.incomplete() != prev.incomplete()) return !c.incomplete();
     const loop = hasRepetitionLoop(c.tokens);
     if (loop != hasRepetitionLoop(prev.tokens)) return !loop;
     const compressed = c.compression_ratio > opts.compression_ratio_threshold;
     if (compressed != (prev.compression_ratio > opts.compression_ratio_threshold)) return !compressed;
     return c.avg_logprob > prev.avg_logprob;
+}
+
+test "a fluent but capped fallback cannot displace a complete candidate" {
+    var complete = DecodedChunk{ .text = &.{}, .tokens = &.{}, .token_probs = &.{}, .language = "en", .language_prob = 1, .avg_logprob = -1, .no_speech_prob = 0, .compression_ratio = 1, .temperature_used = 0, .fallback_triggered = false };
+    var capped = complete;
+    capped.reached_limit = true;
+    capped.avg_logprob = -0.01;
+    try std.testing.expect(prefer(complete, capped, .{}));
+    try std.testing.expect(!prefer(capped, complete, .{}));
+    complete.stopped_on_loop = true;
+    try std.testing.expect(prefer(capped, complete, .{}));
 }
 
 fn averageScore(total: f64, count: usize, eot: bool) f32 {
@@ -1122,6 +1228,30 @@ fn ensureSuffix(a: std.mem.Allocator, slot: *?SelfKVCache, prompt: *const SelfKV
     slot.* = next;
 }
 
+// Active beams are from one generation, sorted by decreasing score.
+// A loop can appear on the very last step, before the next expansion
+// would have pruned it. Retain a loop only if every path needs recovery.
+fn bestPartialBeam(beams: []const BeamStorage.Beam) ?*const BeamStorage.Beam {
+    for (beams) |*beam| {
+        if (!hasRepetitionLoop(beam.tokens.items)) return beam;
+    }
+    return if (beams.len == 0) null else &beams[0];
+}
+
+test "last beam step prefers a usable prefix and preserves all-loop recovery" {
+    const a = std.testing.allocator;
+    var beams: [3]BeamStorage.Beam = @splat(.{});
+    defer for (&beams) |*beam| beam.tokens.deinit(a);
+    try beams[0].tokens.appendSlice(a, &.{ 7, 7, 7, 7, 7, 7 });
+    try beams[1].tokens.appendSlice(a, &.{ 7, 7, 7, 7, 7, 8 });
+    try beams[2].tokens.appendSlice(a, &.{ 7, 7, 7, 7, 7, 9 });
+    try std.testing.expect(bestPartialBeam(&.{}) == null);
+    try std.testing.expect(bestPartialBeam(&beams) == &beams[1]);
+    try std.testing.expect(bestPartialBeam(beams[1..]) == &beams[1]);
+    for (beams[1..]) |beam| beam.tokens.items[5] = 7;
+    try std.testing.expect(bestPartialBeam(&beams) == &beams[0]);
+}
+
 /// Batch live beams across projections while preserving independent attention histories.
 fn decodeBeamSearch(
     scratch: *Scratch,
@@ -1334,18 +1464,11 @@ fn decodeBeamSearch(
             }
         }
     }
-    if (!completed or (finished.items.len < max_finished and active_beams > 0 and beams[0].tokens.items.len == max_steps)) {
-        for (0..active_beams) |i| {
-            if (completed and hasRepetitionLoop(beams[i].tokens.items)) continue;
-            const len_f: f64 = @floatFromInt(@max(beams[i].tokens.items.len, 1));
-            const norm = beams[i].score / math.pow(f64, len_f, @as(f64, opts.length_penalty));
-            if (norm > best_norm) {
-                best_norm = norm;
-                best_toks = beams[i].tokens.items;
-                best_probs = beams[i].probs.items;
-                best_score = beams[i].score;
-                completed = false;
-            }
+    if (!completed) {
+        if (bestPartialBeam(beams[0..active_beams])) |partial| {
+            best_toks = partial.tokens.items;
+            best_probs = partial.probs.items;
+            best_score = partial.score;
         }
     }
 
@@ -1604,6 +1727,36 @@ test "compressionRatio detects repetitive hallucinations and hasRepetitionLoop c
         try std.testing.expectEqual(ids_ref[i], ids_fast[i]);
         try std.testing.expectApproxEqAbs(lps_ref[i], lps_fast[i], 1e-5);
     }
+}
+
+test "repeat evidence applies once at the first lexical slot only" {
+    const a = std.testing.allocator;
+    var model = try wm_mod.initSynthetic(a, .{ .n_vocab = 64, .n_audio_ctx = 8, .n_audio_state = 16, .n_audio_head = 2, .n_audio_layer = 1, .n_text_ctx = 16, .n_text_state = 16, .n_text_head = 2, .n_text_layer = 1, .n_mels = 80 });
+    defer model.deinit(a);
+    const sp = model.tokenizer.special;
+    const opts = DecodeOptions{ .opening_tokens = .{ 2, 2 }, .suppress_non_speech = false, .suppress_blank = false };
+    var logits: [64]f32 = @splat(0);
+    applyLogitRules(&model, &logits, &.{sp.timestamp_begin}, opts, 1000);
+    try std.testing.expectEqual(@as(f32, 3.5), logits[2]);
+    try std.testing.expectEqual(@as(f32, 0), logits[3]);
+    @memset(&logits, 0);
+    applyLogitRules(&model, &logits, &.{ sp.timestamp_begin, 2, sp.timestamp_begin + 1, sp.timestamp_begin + 2 }, opts, 1000);
+    try std.testing.expectEqual(@as(f32, 0), logits[2]);
+    var untimed = opts;
+    untimed.without_timestamps = true;
+    untimed.opening_tokens = .{ 2, 3 };
+    @memset(&logits, 0);
+    applyLogitRules(&model, &logits, &.{}, untimed, 1000);
+    try std.testing.expectEqual(@as(f32, 3.5), logits[2]);
+    try std.testing.expectEqual(logits[2], logits[3]);
+    @memset(&logits, 0);
+    applyLogitRules(&model, &logits, &.{2}, untimed, 1000);
+    try std.testing.expectEqual(@as(f32, 0), logits[3]);
+    var scores = [_]f32{ -math.inf(f32), 0, 0, 0 };
+    applyOpeningEvidence(&scores, 3, .{ 0, 3 });
+    applyOpeningEvidence(&scores, 20, .{ 4, 100 });
+    try std.testing.expectEqual(@as(f32, -math.inf(f32)), scores[0]);
+    try std.testing.expectEqual(@as(f32, 0), scores[3]);
 }
 
 test "draft and greedy agree on budgets, log probabilities and loop rollback" {
