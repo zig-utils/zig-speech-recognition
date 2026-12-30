@@ -11,7 +11,7 @@ pub const MaxWorkers: usize = 8;
 /// descriptor (`std.os.linux.tls.area_desc`, which is `undefined` in Debug / `0` in Release when
 /// a C/Bun/Python host loads a static or shared library). Only spawn raw Linux threads in `.Exe`
 /// outputs or libc-linked binaries.
-inline fn canSpawnThreads() bool {
+pub inline fn canSpawnThreads() bool {
     if (comptime builtin.os.tag == .linux and !builtin.link_libc and builtin.output_mode != .Exe) {
         return false;
     }
@@ -60,13 +60,21 @@ const Pool = struct {
         defer self.mutex.unlock(io());
 
         while (self.n_workers < want_bg) {
+            if (builtin.is_test and self.n_workers + 1 >= test_capacity) {
+                _ = shortfalls.fetchAdd(1, .monotonic);
+                break;
+            }
             const idx = self.n_workers;
             const cur_gen = self.dispatch_state.load(.seq_cst) >> 8;
             if (std.Thread.spawn(.{}, workerLoop, .{ self, idx, cur_gen })) |th| {
                 self.threads[idx] = th;
                 self.n_workers += 1;
+                capacity.store(self.n_workers + 1, .monotonic);
                 self.started = true;
-            } else |_| break;
+            } else |_| {
+                _ = shortfalls.fetchAdd(1, .monotonic);
+                break;
+            }
         }
     }
 
@@ -127,11 +135,19 @@ const Pool = struct {
     /// Single-instruction hardware atomic (`ldadd`/`lock xadd`) work stealer: zero CAS retry storms
     /// under 8+ threads while keeping tail chunks small enough to prevent E-core stragglers!
     inline fn drainItems(self: *Pool, func: WorkFn, ctx: *anyopaque, total: usize, chunk: usize) void {
+        var counted = false;
+        defer if (counted) {
+            _ = working.fetchSub(1, .monotonic);
+        };
         in_kernel = true;
         defer in_kernel = false;
         while (true) {
             const start = self.next_item.fetchAdd(chunk, .monotonic);
             if (start >= total) break;
+            if (!counted and !measuring) {
+                enterWorker();
+                counted = true;
+            }
             const end = @min(total, start + chunk);
             for (start..end) |idx| func(ctx, idx);
         }
@@ -139,10 +155,49 @@ const Pool = struct {
 };
 
 var global_pool: Pool = .{};
+var working = std.atomic.Value(usize).init(0);
+var high_water = std.atomic.Value(usize).init(0);
+const Counter = std.atomic.Value(u64);
+var test_capacity: usize = MaxWorkers;
+var capacity = std.atomic.Value(usize).init(1);
+var fallbacks = Counter.init(0);
+var shortfalls = Counter.init(0);
+var wait_ns = Counter.init(0);
+var wakeups = Counter.init(0);
+var broadcasts = Counter.init(0);
+var direct_handoffs = Counter.init(0);
+var queue_peak = Counter.init(0);
+var interval_peak = std.atomic.Value(usize).init(0);
+pub const Statistics = struct { capacity: usize, reduced_dispatches: u64, spawn_failures: u64, ticket_wait_ns: u64, ticket_wakeups: u64, handoff_broadcasts: u64, directed_handoffs: u64, peak_waiters: u64, peak_workers: usize };
+pub fn snapshot() Statistics {
+    return .{ .capacity = capacity.load(.monotonic), .reduced_dispatches = fallbacks.load(.monotonic), .spawn_failures = shortfalls.load(.monotonic), .ticket_wait_ns = wait_ns.load(.monotonic), .ticket_wakeups = wakeups.load(.monotonic), .directed_handoffs = direct_handoffs.load(.monotonic), .peak_waiters = queue_peak.load(.monotonic), .handoff_broadcasts = broadcasts.load(.monotonic), .peak_workers = interval_peak.load(.monotonic) };
+}
+/// Process-wide reporting interval. Lifetime peakWorkers is unaffected.
+pub fn takeInterval() Statistics {
+    return .{ .capacity = capacity.load(.monotonic), .reduced_dispatches = fallbacks.swap(0, .monotonic), .spawn_failures = shortfalls.swap(0, .monotonic), .ticket_wait_ns = wait_ns.swap(0, .monotonic), .ticket_wakeups = wakeups.swap(0, .monotonic), .directed_handoffs = direct_handoffs.swap(0, .monotonic), .peak_waiters = queue_peak.swap(0, .monotonic), .handoff_broadcasts = broadcasts.swap(0, .monotonic), .peak_workers = interval_peak.swap(working.load(.monotonic), .monotonic) };
+}
+fn enterWorker() void {
+    const active = working.fetchAdd(1, .monotonic) + 1;
+    _ = high_water.fetchMax(active, .monotonic);
+    _ = interval_peak.fetchMax(active, .monotonic);
+}
+pub fn peakWorkers() usize {
+    return high_water.load(.monotonic);
+}
 threadlocal var in_kernel = false;
+threadlocal var measuring = false;
 // Hand the shared pool to independent callers in arrival order. The ticket
 // covers one kernel, never a full decode, source read or user callback.
 var dispatch_mutex: std.Io.Mutex = .init;
+const Waiter = struct {
+    ready: std.Io.Condition = .init,
+    next: ?*Waiter = null,
+};
+// Nodes live on blocked callers' stacks. The dispatcher removes each node
+// before signalling, under the same mutex its owner reacquires before return.
+var first_waiter: ?*Waiter = null;
+var last_waiter: ?*Waiter = null;
+var test_broadcast = false;
 var dispatch_ready: std.Io.Condition = .init;
 var issued: u64 = 0;
 var serving: u64 = 0;
@@ -152,13 +207,38 @@ fn acquire(io: std.Io) void {
     defer dispatch_mutex.unlock(io);
     const mine = issued;
     issued +%= 1;
-    while (mine != serving) dispatch_ready.waitUncancelable(io, &dispatch_mutex);
+    if (mine != serving) {
+        const start = std.Io.Clock.awake.now(io).nanoseconds;
+        _ = queue_peak.fetchMax(mine -% serving, .monotonic);
+        var node = Waiter{};
+        const legacy = builtin.is_test and test_broadcast;
+        if (!legacy) {
+            if (last_waiter) |tail| tail.next = &node else first_waiter = &node;
+            last_waiter = &node;
+        }
+        while (mine != serving) {
+            if (legacy) dispatch_ready.waitUncancelable(io, &dispatch_mutex) else node.ready.waitUncancelable(io, &dispatch_mutex);
+            _ = wakeups.fetchAdd(1, .monotonic);
+        }
+        _ = wait_ns.fetchAdd(@intCast(@max(0, std.Io.Clock.awake.now(io).nanoseconds - start)), .monotonic);
+    }
 }
 fn release(io: std.Io) void {
     dispatch_mutex.lockUncancelable(io);
     defer dispatch_mutex.unlock(io);
     serving +%= 1;
-    if (serving != issued) dispatch_ready.broadcast(io);
+    if (serving != issued) {
+        if (builtin.is_test and test_broadcast) {
+            _ = broadcasts.fetchAdd(1, .monotonic);
+            dispatch_ready.broadcast(io);
+        } else {
+            const next = first_waiter.?;
+            first_waiter = next.next;
+            if (first_waiter == null) last_waiter = null;
+            _ = direct_handoffs.fetchAdd(1, .monotonic);
+            next.ready.signal(io);
+        }
+    }
 }
 
 /// Execute `func(ctx, idx)` for every `idx` in `0..total_items` across up to `n_threads`
@@ -172,8 +252,18 @@ pub fn parallelFor(
     func: WorkFn,
 ) void {
     if (total_items == 0) return;
-    const clamped_threads = @min(@max(n_threads, 1), MaxWorkers);
+    const chunks = 1 + (total_items - 1) / @max(chunk_size, 1);
+    const clamped_threads = @min(@max(n_threads, 1), MaxWorkers, chunks);
     if (in_kernel or clamped_threads <= 1 or total_items <= 1 or !canSpawnThreads()) {
+        const outer = !in_kernel and !measuring;
+        if (outer) {
+            enterWorker();
+            measuring = true;
+        }
+        defer if (outer) {
+            measuring = false;
+            _ = working.fetchSub(1, .monotonic);
+        };
         for (0..total_items) |i| func(ctx, i);
         return;
     }
@@ -184,8 +274,9 @@ pub fn parallelFor(
 
     global_pool.ensureStarted(clamped_threads);
     const chunk = @max(chunk_size, 1);
-    const active_bg = @min(global_pool.n_workers, clamped_threads - 1);
+    const active_bg = @min(global_pool.n_workers, clamped_threads - 1, if (builtin.is_test) test_capacity - 1 else MaxWorkers - 1);
 
+    if (active_bg + 1 < clamped_threads) _ = fallbacks.fetchAdd(1, .monotonic);
     global_pool.work_fn = func;
     global_pool.work_ctx = ctx;
     global_pool.total_items = total_items;
@@ -228,6 +319,30 @@ pub fn parallelFor(
         global_pool.work_fn = null;
         global_pool.work_ctx = null;
     }
+}
+
+test "reduced pool completes every item and reports interval capacity" {
+    if (!canSpawnThreads()) return error.SkipZigTest;
+    // The persistent pool may have grown during an earlier test. Simulate
+    // reduced capacity at dispatch as well as at initial creation.
+    _ = takeInterval();
+    test_capacity = 2;
+    defer test_capacity = MaxWorkers;
+    var sum = std.atomic.Value(usize).init(0);
+    parallelFor(128, 1, 4, &sum, struct {
+        fn item(ctx: *anyopaque, _: usize) void {
+            const count: *std.atomic.Value(usize) = @ptrCast(@alignCast(ctx));
+            _ = count.fetchAdd(1, .monotonic);
+        }
+    }.item);
+    try std.testing.expectEqual(128, sum.load(.monotonic));
+    const stats = takeInterval();
+    try std.testing.expectEqual(1, stats.reduced_dispatches);
+    try std.testing.expect(stats.peak_workers > 0 and stats.peak_workers <= 2);
+    try std.testing.expect(stats.capacity >= stats.peak_workers);
+    if (stats.capacity <= 2) try std.testing.expect(stats.spawn_failures != 0);
+    try std.testing.expectEqual(0, snapshot().reduced_dispatches);
+    try std.testing.expectEqual(0, snapshot().peak_workers);
 }
 
 test "parallelFor executes every item exactly once across varying thread counts (stress)" {
@@ -275,4 +390,50 @@ test "independent callers share the pool while nested kernels run inline" {
     thread.join();
     try std.testing.expectEqual(960, one.sum.load(.monotonic));
     try std.testing.expectEqual(960, two.sum.load(.monotonic));
+}
+
+test "ticket handoff comparison preserves FIFO under sustained contention" {
+    if (!canSpawnThreads()) return error.SkipZigTest;
+    const Caller = struct {
+        durations: [100]u64 = undefined,
+        fn run(self: *@This()) void {
+            const io = Pool.io();
+            for (&self.durations) |*ns| {
+                const t = std.Io.Clock.awake.now(io).nanoseconds;
+                acquire(io);
+                for (0..256) |_| std.atomic.spinLoopHint();
+                release(io);
+                ns.* = @intCast(@max(0, std.Io.Clock.awake.now(io).nanoseconds - t));
+            }
+        }
+    };
+    defer test_broadcast = false;
+    for ([_]bool{ true, false }) |legacy| {
+        test_broadcast = legacy;
+        for ([_]usize{ 1, 2, 4, 8 }) |n| {
+            var callers: [8]Caller = @splat(.{});
+            var threads: [7]std.Thread = undefined;
+            _ = takeInterval();
+            var spawned: usize = 0;
+            {
+                defer for (threads[0..spawned]) |t| t.join();
+                for (callers[1..n]) |*caller| {
+                    threads[spawned] = try std.Thread.spawn(.{}, Caller.run, .{caller});
+                    spawned += 1;
+                }
+                callers[0].run();
+            }
+            const stats = takeInterval();
+            try std.testing.expectEqual(issued, serving);
+            try std.testing.expect(first_waiter == null and last_waiter == null);
+            if (!legacy) try std.testing.expectEqual(0, stats.handoff_broadcasts);
+            if (n == 1) try std.testing.expectEqual(0, stats.ticket_wait_ns);
+            var samples: [800]u64 = undefined;
+            for (callers[0..n], 0..) |c, j| @memcpy(samples[j * 100 ..][0..100], &c.durations);
+            std.mem.sort(u64, samples[0 .. 100 * n], {}, std.sort.asc(u64));
+            if (try std.testing.environ.containsUnempty(std.testing.allocator, "ASR_POOL_REPORT")) {
+                std.debug.print("\n{s} callers={d} p95_ns={d} wait_ns={d} peak_queue={d} wakes={d} handoffs={d}\n", .{ if (legacy) @as([]const u8, "broadcast") else "directed", n, samples[95 * n - 1], stats.ticket_wait_ns, stats.peak_waiters, stats.ticket_wakeups, stats.directed_handoffs + stats.handoff_broadcasts });
+            }
+        }
+    }
 }
