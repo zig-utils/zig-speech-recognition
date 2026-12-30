@@ -30,7 +30,10 @@ pub fn isPunctuation(cp: u21) bool {
 }
 
 pub fn isWhitespace(cp: u21) bool {
-    return cp == ' ' or cp == '\t' or cp == '\n' or cp == '\r' or cp == 0x00A0 or cp == 0x3000;
+    return switch (cp) {
+        9...13, 32, 0x85, 0xa0, 0x1680, 0x2000...0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000 => true,
+        else => false,
+    };
 }
 
 /// Lowercase ASCII, Latin-1, and Cyrillic codepoints for case-insensitive WER/text normalization.
