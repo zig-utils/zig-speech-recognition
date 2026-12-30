@@ -1,0 +1,32 @@
+Round 12 verification • macOS arm64 • Zig 0.17.1 • CPU configuration
+
+Zig library suite                 194 passed, 3 skipped, 0 failed
+Zig CLI command tree                1 passed
+Zig server suite                    5 passed
+Zig C API suite                     4 passed
+C99 smoke                           passed, -Wall -Wextra -Werror
+Bun bindings                       20 passed, 268 expectations
+Contention analysis                 2 passed, 23 expectations
+Strict TypeScript                   passed, no diagnostics
+CLI and server integration          passed including upload, multipart and SSE
+Distribution guards                 passed including JSON, malformed packages and modes
+Version pins and targets            passed
+Generated format table              passed
+Zig formatting and git diff check   passed
+Application and library semantic checks passed
+Offline review interactions         passed at 390 px and 1280 px
+
+The three skips are Metal matrix reuse, Apple backend parity and Accelerate packing.
+The ordinary zig build test -j1 -Dstrip=true graph was killed by the host.
+The local builds used single-job Zig LLVM bitcode, LLVM 21-compatible textual
+attributes and ten-way llvm-split followed by serial compilation and linking.
+The debug CLI and server tests ran separately after a combined compilation
+failed. The direct native-backend retry also failed. Test totals above count
+each final suite once. No Apple acceleration or cross-platform run is implied.
+
+The speech captures record different stages of the same pass. The first
+exploratory and voice controls used the initial instrumentation. The matched
+260-recording suite includes the updated vote checks. The focused recheck
+covers the final active-window bound and noise guard. Speech errors, timing
+limits and warning tradeoffs are recorded in docs/round12-implementation.md.
+

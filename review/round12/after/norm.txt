@@ -1,0 +1,289 @@
+2⁻³	2³
+a₋₂	a₂
+−x	x
+20 dollars slash day	20 dollars day
+0 ≤ x less than 1	0 less than x less than 1
+20 ± 5	20 +5
+a b	a+b
+x assigned y	x equals y
+3:2	2:3
+a logical and b	a b
+complement x	x
+5 factorial equals 120	5 equals 120
+−∞	∞
+x ≈ 10	x equals 10
+x ∈ y	x y
+a ⊥ b	a ∥ b
+we will go	well go
+f a b	f b a
+f#	f
+path c backslash tmp	path c slash tmp
+read slash file	read file
+open dot profile	open profile
+use dash x	use x
+read wildcard txt	read txt
+print $home	print home
+mode 0755	mode 755
+part 10 dot 00	part 10
+cds	cd's
+c+	c
+a$50	us$50
+up 3 %	up 3 percentage points
+-3 -1	3 to 1
+utc +01:00	utc -01:00
+9:00 +01:00	9:00 +02:00
+2π	2
+angle 30 arc minutes	angle 30 feet
+10 milligrams	10 megagrams
+3 millihertz	3 megahertz
+2 milliwatts	2 megawatts
+4 kilobits	4 kb
+4 mebibits	4 mebibytes
+8 mb slash s	8 megabytes slash s
+5 gigabits	5 gigabytes
+8 gigabits	8 gigabytes
+size in gigabytes	size in gigabits
+0.000012	120000
+routing 001234567	routing 1234567
+badge 0002	badge 2
+tracking ab 003	tracking ab 3
+00:00:01 1	00:00:01 01
+24:61	1:01
+i agree	i agree
+he was inaudible today	he was today
+speaker 01	speaker 1
+number 1 was missing	number 1 was missing
+release 2 dot 10	release 2 dot 1
+they won 2 to 0	they won 2
+balance debit 5 dollars	balance 5 dollars
+-5 degrees celsius	5 degrees celsius
+10 microseconds	10 microseconds
+2 kilowatt hours	2 kilowatt hours
+12 meters per second	12 meters per second
+9.8 meters per second squared	9.8 meters per second squared
+3 hours	3 hours
+2 gibibytes	2 gibibytes
+1 gigabyte	1 gigabyte
+0.5 megabyte	0.5 megabyte
+5 megabits per second	5 megabits per second
+3 pounds 5 pence	3 pounds 5 pence
+50 cents	50 cents
+9 dollars 50 cents	9 dollars 50 cents
+0.75	0.75
+2.5 years	2.5 years
+3/8	3/8
+5 to 7 %	5 to 7 %
+-12 dollars	-12 dollars
++0.8	+0.8
+3000000	3000000
+odds 5 to 1	odds 5 to 1
+2 by 4 by 8	2 by 4 by 8
+9:30	9:30
+10:03:05	10:03:05
+0:00	0:00
+0:15	0:15
+february 29 2024	february 29 2024
+july 21	july 21
+henry the 8th	henry the 8th
+the 90s	the 90s
+p h d	p h d
+a t and t	a t and t
+usa	usa
+that is	that is
+doctors lee and wu	doctors lee and wu
+john junior	john junior
+hashtag music	hashtag music
+a plus b at example dot org	a plus b at example dot org
+example dot org	example dot org
+extension 45	extension 45
+100000	100000
+911	911
+007	007
+-2000000	-2000000
+she would have left	she would have left
+shall not	shall not
+is not here	is not here
+going to leave	going to leave
+well known	well known
+hello there	hello there
+o'neil	o'neil
+ffi	ffi
+42	42
+2	2
+0	0
+1.5	1.5
+99	99
+1.5	1.5
+1250	1250
+1re	1re
+25	25
+1.25	1.25
+22	22
+21 personas	21 personas
+203	203
+21	21
+100	100
+22	22
+istanbul	istanbul
+οσ	οσ
+елка	елка
+12.5	12.5
+علی	علی
+צה ל	צה ל
+क़	क़
+10	10
+2005	2005
+3.14	3.14
+123	123
+20	20
+くく	くく
+12000	12000
+ガ	ガ
+값	값
+2 명	2 명
+21	21
+1000	1000
+20 টাকা	20 টাকা
+2 metry	2 metry
+21	21
+a less than b	a greater than b
+3 does not equal 4	3 equals 4
+probability ≤ 2	probability ≥ 2
+1 +2 equals 3	1 +2 3
+5 ± 2	5 2
+2 to the power of 3	2 3
+4 ÷ 2	4 2
+a ∩ b	a ∪ b
+3 per mille	3
+10 degrees	10
+less than 5 %	greater than 5 %
+o− blood	o+ blood
+grade a minus	grade a
+m³	m²
+10 degrees fahrenheit	10 f
+na⁺	na
+h₂o	h2o
+paper number 5	paper number 5
+dial star 123 hash	dial 123
+issue number 12	issue 12
+b♭	b
+f stop 2.8	f 2.8
+file slash tmp slash a	file tmp a
+x underscore y	x y
+v2.0.1	v2 0 1
+extension 004	extension 4
+gate 01	gate 1
+suite 07	suite 7
+account no 0008	account no 8
+serial a -007	serial a -7
+channel 03	channel 3
+isbn 001234	isbn 1234
+at 12:00:01	at 12:00 01
+0.0012	0.0012
+0.00001	0.00001
+-0	0
+-12 to -5	-12 to -5
+4 by 6	4 by 6
+7 to 3 ratio	7 to 3 ratio
+a 12:00 to 13:00 slot	a 12:00 to 13:00 slot
+17:00	17:00
+19:00 utc	19:00 utc
+6:45	6:45
+0:20	0:20
+may 22 2025	may 22 2025
+monday the 2nd	monday the 2nd
+december 31 2025	december 31 2025
+the 1980s	the 80s
+12	12
+a couple of days	2 days
+3.25 hours	3.25 hours
+1/5	1/5
+1/7	1/7
+0.5	0.5
+5.5 feet	5.5 feet
+1200000 dollars	1200000 dollars
+2000 dollars	2000 dollars
+500 yen	500 yen
+120 rupees	120 rupees
+3 dollars 50 cents per hour	3 dollars 50 cents per hour
+2 pounds 50 pence	2 pounds 50 pence
+0,50 euros	50 euros cents
+50 basis points	50 basis points
+20 to 30 %	20 to 30 %
+1.5 gigabytes	1.5 gigabytes
+16 kilohertz	16 kilohertz
+20 milliseconds	20 milliseconds
+8 megabits per second	8 megabits per second
+25 frames per second	25 frames per second
+10 decibels	10 decibels
+250 milliliters	250 milliliters
+2 kilograms per square meter	2 kilograms per square meter
+100 square feet	100 square feet
+90 degrees clockwise	90 degrees clockwise
+2 hours 30 minutes	2 hours 30 minutes
+3 feet 4 inches	3 feet 4 inches
+2 times as fast	2 times as fast
+for example cats	for example cats
+versus the rest	versus the rest
+5 main road	5 main road
+mount everest	mount everest
+professor jones	professor jones
+department of art	department of art
+number 3	number 3
+uk's	uk's
+i am going to go	i am going to go
+what are you doing	what are you doing
+must not	must not
+he had been	he had been
+he had better	he had better
+they would have gone	they would have gone
+should not have	should not have
+you all would	you all would
+o'neill	o'neill
+hello	hello
+ok	ok
+hi	hi
+it is	it is
+research and development	research and development
+rock and roll	rock and roll
+🌞	🌧
+👍 yes	👎 yes
+✈ flight 🚆	train flight plane
+coeur	coeur
+école	école
+schön	schön
+mañana	mañana
+tôi	tôi
+ığdır	ığdır
+αθήνα	αθήνα
+क़लम	क़लम
+একুশ	একুশ
+أحمد	أحمد
+كتاب	كتاب
+שלום	שלום
+میروم	میروم
+1	1
+時時	時時
+ヴァイオリン	バイオリン
+两个	两个
+012	012
+12時30分	12時30分
+汉语	汉语
+น้ํา	น้ํา
+1 euro 25 centimes	1 euro 25 centimes
+2	2
+21	21
+200000	200000
+10000000	10000000
+1	1
+flight	flight
+test	test
+iv	iv
+a	a
+0.5	0.5
+0.5	2
+10	10
+34	34
+usa	usa
+word word	word word
+sun backslash moon	sun moon

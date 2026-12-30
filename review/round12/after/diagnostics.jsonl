@@ -1,0 +1,4 @@
+{"args": ["--stats", "--prompt", "  ", "--speakers", "0", "--language", "en-001", "--jobs", "4", "a.wav"], "exit": 0, "messages": ["[asr] ignored blank prompt", "[asr] diarization enabled with automatic speaker count", "[asr] requested_language=en-001 effective_language=en region_ignored=true", "[asr] jobs=1 requested=4 threads_per_job=4"]}
+{"args": ["--track-id", "18446744073709551616", "a.wav"], "exit": 2, "messages": ["Error: Option '--track-id' expects an integer value"]}
+{"args": ["--track-id", "1", "a.m4a"], "exit": 0, "messages": []}
+{"args": ["--combined", "-o", "combined.txt", "a.wav", "missing.wav"], "exit": 1, "messages": ["Error: Input 2 of 2 (missing.wav) failed with FileNotFound"]}

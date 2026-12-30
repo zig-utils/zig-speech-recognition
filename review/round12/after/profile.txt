@@ -1,0 +1,79 @@
+hints	10	10	6
+step	500	300	300		1.
+step	500	300	800		
+step	500	300	1300		
+step	500	300	1800	1.	2.
+step	500	300	2300	 2.	3.
+step	500	300	2800	 3.	1.
+step	500	300	3300	 1. 2.	
+step	500	300	3706		
+flush	500	300	3706	 3.	
+step	500	500	500		
+step	500	500	1000		1.
+step	500	500	1500	1.	2.
+step	500	500	2000		
+step	500	500	2500	 2.	3.
+step	500	500	3000	 3.	1.
+step	500	500	3500	 1. 2.	
+step	500	500	3706		
+flush	500	500	3706	 3.	
+step	1000	300	300		1.
+step	1000	300	1300		
+step	1000	300	2300	1.	2. 3.
+step	1000	300	3300	 2. 3. 1. 2.	
+step	1000	300	3706		
+flush	1000	300	3706	 3.	
+step	1000	1000	1000		1.
+step	1000	1000	2000	1.	2.
+step	1000	1000	3000	 2.	3. 1.
+step	1000	1000	3706	 3. 1. 2.	
+flush	1000	1000	3706	 3.	
+step	1700	300	300		1.
+step	1700	300	2000	1.	2.
+step	1700	300	3700	 2. 3. 1. 2.	
+step	1700	300	3706		
+flush	1700	300	3706	 3.	
+step	1700	1700	1700		1. 2.
+step	1700	1700	3400	1. 2. 3. 1. 2.	
+step	1700	1700	3706		
+flush	1700	1700	3706	 3.	
+command	1	0	true	6050.89	1	May.
+command	1	0	false	2679.24	0	Me
+command	1	1	false	2805.20	0	Me
+command	1	1	true	3922.97	1	May.
+command	1	2	true	5977.11	1	May.
+command	1	2	false	5131.57	0	Me
+command	1	3	false	4127.23	0	Me
+command	1	3	true	7241.17	1	May.
+command	1	4	true	5145.02	1	May.
+command	1	4	false	1738.09	0	Me
+command	2	0	true	1461.75	1	May.
+command	2	0	false	1638.11	0	ok
+command	2	1	false	1861.67	0	ok
+command	2	1	true	3208.02	1	May.
+command	2	2	true	3129.14	1	May.
+command	2	2	false	2091.12	0	ok
+command	2	3	false	4060.25	0	ok
+command	2	3	true	3974.34	1	May.
+command	2	4	true	4737.06	1	May.
+command	2	4	false	2990.03	0	ok
+command	3	0	true	12712.81	1	Light.
+command	3	0	false	11379.19	0	
+command	3	1	false	10395.63	0	
+command	3	1	true	17041.54	1	Light.
+command	3	2	true	13498.95	1	Light.
+command	3	2	false	6879.05	0	
+command	3	3	false	6275.52	0	
+command	3	3	true	5784.70	1	Light.
+command	3	4	true	5814.39	1	Light.
+command	3	4	false	11833.27	0	
+command	4	0	true	7707.77	1	Cool.
+command	4	0	false	9285.37	0	
+command	4	1	false	7552.50	0	
+command	4	1	true	5499.73	1	Cool.
+command	4	2	true	4592.50	1	Cool.
+command	4	2	false	5594.75	0	
+command	4	3	false	6259.30	0	
+command	4	3	true	5351.39	1	Cool.
+command	4	4	true	4563.36	1	Cool.
+command	4	4	false	5805.50	0	

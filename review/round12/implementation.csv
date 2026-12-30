@@ -1,0 +1,233 @@
+Rank,Priority,Area,Finding,Status,Verification,Scope
+1,P1,Bindings,Reject unrecognized mask options before processing audio,Implemented,after/client.jsonl#L3,Binding probe — RangeError UnsupportedOption Unsupported option mask. Use redact
+2,P1,Bindings,Resolve contradictory buffer ownership flags before transfer,Implemented,after/client.jsonl#L48,Binding probe — RangeError ConflictingTransfer transfer is false but requireTransfer is true
+3,P1,Redaction,Preserve phone context across sentence breaks,Implemented,after/probe.txt#L152,Category output with the probe policies enabled — Call [REDACTED:PHONE].. Checked against incremental publication in both modes.
+4,P1,Redaction,Recognize spoken country prefixes,Implemented,after/probe.txt#L155,Category output with the probe policies enabled — Call [REDACTED:PHONE]. Checked against incremental publication in both modes.
+5,P1,Redaction,Protect a local number with an area code label,Implemented,after/probe.txt#L160,Category output with the probe policies enabled — Area code [REDACTED:PHONE]. Checked against incremental publication in both modes.
+6,P1,Redaction,Mask linked extension alternatives,Implemented,after/probe.txt#L167,Category output with the probe policies enabled — Phone [REDACTED:PHONE]. Checked against incremental publication in both modes.
+7,P1,Redaction,Keep DTMF access sequences private,Implemented,after/probe.txt#L168,Category output with the probe policies enabled — Phone [REDACTED:PHONE]. Checked against incremental publication in both modes.
+8,P1,Redaction,Recognize middle dots in SSNs,Implemented,after/probe.txt#L175,Category output with the probe policies enabled — SSN [REDACTED:SSN]. Checked against incremental publication in both modes.
+9,P1,Redaction,Recognize slash-separated SSNs,Implemented,after/probe.txt#L176,Category output with the probe policies enabled — Social Security [REDACTED:SSN]. Checked against incremental publication in both modes.
+10,P1,Redaction,Recognize spoken SSN initials,Implemented,after/probe.txt#L177,Category output with the probe policies enabled — S S N [REDACTED:SSN]. Checked against incremental publication in both modes.
+11,P1,Redaction,Protect partial digits with an explicit cue,Implemented,after/probe.txt#L179,Category output with the probe policies enabled — Last four of SSN [REDACTED:SSN]. Checked against incremental publication in both modes.
+12,P1,Redaction,Protect a partially visible middle group,Implemented,after/probe.txt#L180,Category output with the probe policies enabled — SSN [REDACTED:SSN]. Checked against incremental publication in both modes.
+13,P1,Redaction,Recognize partially masked digit runs,Implemented,after/probe.txt#L181,Category output with the probe policies enabled — SSN [REDACTED:SSN]. Checked against incremental publication in both modes.
+14,P1,Redaction,Cover spoken separators between credit-card blocks,Implemented,after/probe.txt#L184,Category output with the probe policies enabled — Card [REDACTED:CARD]. Checked against incremental publication in both modes.
+15,P1,Redaction,Handle middle-dot grouped payment numbers,Implemented,after/probe.txt#L187,Category output with the probe policies enabled — Card [REDACTED:CARD]. Checked against incremental publication in both modes.
+16,P1,Redaction,Protect digits after masked card separators,Implemented,after/probe.txt#L190,Category output with the probe policies enabled — Card [REDACTED:CARD]. Checked against incremental publication in both modes.
+17,P1,Redaction,Protect a masked card prefix and suffix together,Implemented,after/probe.txt#L191,Category output with the probe policies enabled — Card [REDACTED:CARD]. Checked against incremental publication in both modes.
+18,P1,Redaction,Mask CVV with no preceding account number,Implemented,after/probe.txt#L192,Category output with the probe policies enabled — The CVV is [REDACTED:CARD]. Checked against incremental publication in both modes.
+19,P1,Redaction,Recognize CID for four-digit codes,Implemented,after/probe.txt#L193,Category output with the probe policies enabled — Card [REDACTED:CARD] CID [REDACTED:CARD]. Checked against incremental publication in both modes.
+20,P1,Redaction,Cover a reversed security-code clause,Implemented,after/probe.txt#L196,Category output with the probe policies enabled — CVV [REDACTED:CARD] for card [REDACTED:CARD]. Checked against incremental publication in both modes.
+21,P1,Redaction,Mask mail addressed to an IP literal,Implemented,after/probe.txt#L207,Category output with the probe policies enabled — Email [REDACTED:EMAIL]. Checked against incremental publication in both modes.
+22,P1,Redaction,Recognize bracketed spoken separators,Implemented,after/probe.txt#L212,Category output with the probe policies enabled — Reach [REDACTED:EMAIL]. Checked against incremental publication in both modes.
+23,P1,Redaction,Recognize spaced mail plus combinations,Implemented,after/probe.txt#L214,Category output with the probe policies enabled — Email [REDACTED:EMAIL]. Checked against incremental publication in both modes.
+24,P1,Redaction,Mask protocol-relative hosts,Implemented,after/probe.txt#L220,Category output with the probe policies enabled — Browse [REDACTED:URL]. Checked against incremental publication in both modes.
+25,P1,Redaction,Protect a query on an unprefixed subdomain,Implemented,after/probe.txt#L226,Category output with the probe policies enabled — Go [REDACTED:URL]. Checked against incremental publication in both modes.
+26,P1,Redaction,Handle fullwidth CJK birth dates,Implemented,after/probe.txt#L254,Category output with the probe policies enabled — 生年月日[REDACTED:DOB]. Checked against incremental publication in both modes.
+27,P1,Redaction,Cover abbreviated birth labels,Implemented,after/probe.txt#L255,Category output with the probe policies enabled — D.O.B. [REDACTED:DOB]. Checked against incremental publication in both modes.
+28,P2,Bindings,Make stream redaction grouping explicit,Implemented,after/client.jsonl#L41,Binding probe — RangeError UnsupportedOption Unsupported option groupRedactions
+29,P2,Bindings,Detect misspelled decoder options at preflight,Implemented,after/client.jsonl#L18,Binding probe — RangeError UnsupportedOption Unsupported option beam_size. Use beamSize
+30,P2,Bindings,Check batch settings passed to a live stream,Implemented,after/client.jsonl#L37,Binding probe — RangeError UnsupportedOption Unsupported option useVad
+31,P2,Bindings,Connect strict region checking to recognition preflight,Implemented,after/client.jsonl#L33,Binding probe — RangeError UnsupportedLanguage UnsupportedLanguage
+32,P2,Bindings,Surface impractically long silence endpoints,Implemented,after/client.jsonl#L45,"Binding probe — [true, ""16000/2"", ""buffering"", {""endpoint"": ""fixed"", ""effectiveSilenceMs"": 4294967295, ""longInterval"": true}]"
+33,P2,Redaction,Expand double and triple in spoken phone numbers,Implemented,after/probe.txt#L154,Category output with the probe policies enabled — Dial [REDACTED:PHONE]. Checked against incremental publication in both modes.
+34,P2,Redaction,Recognize phone pauses written as semicolons,Implemented,after/probe.txt#L161,Category output with the probe policies enabled — Call [REDACTED:PHONE]. Checked against incremental publication in both modes.
+35,P2,Redaction,Hide voicemail credentials after a phone,Implemented,after/probe.txt#L162,Category output with the probe policies enabled — Phone [REDACTED:PHONE]. Checked against incremental publication in both modes.
+36,P2,Redaction,Protect internal four-digit extensions without a main line,Implemented,after/probe.txt#L164,Category output with the probe policies enabled — Dial extension [REDACTED:PHONE]. Checked against incremental publication in both modes.
+37,P2,Redaction,Handle French extension cues,Implemented,after/probe.txt#L165,Category output with the probe policies enabled — Bureau [REDACTED:PHONE]. Checked against incremental publication in both modes.
+38,P2,Redaction,Avoid card masking on explicit ISBNs,Implemented,after/probe.txt#L171,Category output with the probe policies enabled — ISBN 978-0-306-40615-7. Checked against incremental publication in both modes.
+39,P2,Redaction,Protect last four after the network name,Implemented,after/probe.txt#L189,Category output with the probe policies enabled — Visa ending in [REDACTED:CARD]. Checked against incremental publication in both modes.
+40,P2,Redaction,Read expiration month names,Implemented,after/probe.txt#L194,Category output with the probe policies enabled — Card [REDACTED:CARD] expires [REDACTED:CARD]. Checked against incremental publication in both modes.
+41,P2,Redaction,Recognize Unicode domain identity,Implemented,after/probe.txt#L223,Category output with the probe policies enabled — Open [REDACTED:URL]. Checked against incremental publication in both modes.
+42,P2,Redaction,Recognize a spoken fragment separator,Implemented,after/probe.txt#L227,Category output with the probe policies enabled — Go [REDACTED:URL]. Checked against incremental publication in both modes.
+43,P2,Redaction,Read a spoken port,Implemented,after/probe.txt#L228,Category output with the probe policies enabled — Visit [REDACTED:URL]. Checked against incremental publication in both modes.
+44,P2,Redaction,Keep dictated underscores in URL paths,Implemented,after/probe.txt#L231,Category output with the probe policies enabled — Open [REDACTED:URL]. Checked against incremental publication in both modes.
+45,P2,Redaction,Recognize a telephone link,Implemented,after/probe.txt#L234,Category output with the probe policies enabled — Open [REDACTED:URL]. Checked against incremental publication in both modes.
+46,P2,Redaction,Protect a spoken IPv6 contraction,Implemented,after/probe.txt#L239,Category output with the probe policies enabled — IP [REDACTED:IP]. Checked against incremental publication in both modes.
+47,P2,Redaction,Exclude dotted build versions from date masking,Implemented,after/probe.txt#L241,Category output with the probe policies enabled — Build 2025.12.1.2. Checked against incremental publication in both modes.
+48,P2,Redaction,Recognize IPv6 prefix lengths,Implemented,after/probe.txt#L245,Category output with the probe policies enabled — Prefix [REDACTED:IP]. Checked against incremental publication in both modes.
+49,P2,Redaction,Cover birth dates without a year under a clear cue,Implemented,after/probe.txt#L247,Category output with the probe policies enabled — My birthday is [REDACTED:DOB]. Checked against incremental publication in both modes.
+50,P2,Redaction,Protect month and birth year,Implemented,after/probe.txt#L248,Category output with the probe policies enabled — Born [REDACTED:DOB]. Checked against incremental publication in both modes.
+51,P2,Redaction,Recognize French birth cues,Implemented,after/probe.txt#L251,Category output with the probe policies enabled — Né le [REDACTED:DOB]. Checked against incremental publication in both modes.
+52,P2,Redaction,Protect a spoken two-digit birth year,Implemented,after/probe.txt#L252,Category output with the probe policies enabled — Born [REDACTED:DOB]. Checked against incremental publication in both modes.
+53,P2,Redaction,Recognize dotted birth month names,Implemented,after/probe.txt#L256,Category output with the probe policies enabled — Born on [REDACTED:DOB]. Checked against incremental publication in both modes.
+54,P2,Redaction,Clarify time handling on ISO birth dates,Implemented,after/probe.txt#L263,The birth-cue policy includes ISO time. The broad date policy still masks the calendar portion only. Both have explicit regression cases.
+55,P2,Confidence,Report suspected speech loss on empty results,Measured,after/experiments.jsonl,"Count usable frames once. The short fallback requires sustained, varying energy at EOF. Empty text can carry an activity flag. Review the gain, VAD and background controls."
+56,P2,Confidence,Reduce unnecessary review of correctly repeated Wait,Measured,after/repeats.jsonl,"Separate acoustic evidence, disagreements, rhythm, search limits and retries. Merge warning windows separated by at most 250 ms and expose segment bounds. Corroborated repeats get a separate onset threshold."
+57,P2,Confidence,Separate warning counts from user-visible events,Measured,after/repeats.jsonl,"Separate acoustic evidence, disagreements, rhythm, search limits and retries. Merge warning windows separated by at most 250 ms and expose segment bounds. Corroborated repeats get a separate onset threshold."
+58,P2,Recognition,Catch Call becoming Cool across voices,Measured,after/experiments.jsonl,Compare Call and Cool on the same voices. Retain ambiguous outputs and expose the competing search margin.
+59,P2,Recognition,Test initial consonant recovery beyond fricatives,Measured,after/experiments.jsonl,"Contrast default, no VAD and full context on the four initial consonants."
+60,P2,Recognition,Measure added plural endings in isolated speech,Measured,after/experiments.jsonl,Compare singular and plural word endings at three trailing silence lengths.
+61,P2,Recognition,Protect final consonants in short imperative pairs,Measured,after/experiments.jsonl,Check matched endings with genuine And and Sand controls and record window activity.
+62,P2,Recognition,Review short-to-long expansion on Save,Measured,after/experiments.jsonl,"Keep genuine two-word requests eligible and compare Save, Safe and See you."
+63,P2,Recognition,Detect confident conflict with directional context,Measured,after/experiments.jsonl,Report a short prompt conflict as bit 64. The cue never replaces a recognized word.
+64,P2,Recognition,Measure repeated minimal-pair reversal in both directions,Measured,after/repeats.jsonl,Compare individual attacks with four-word runs and their closing instruction.
+65,P2,Audio,Separate missing speech from recognition errors on Lift,Measured,after/experiments.jsonl,"Count usable frames once. The short fallback requires sustained, varying energy at EOF. Empty text can carry an activity flag. Review the gain, VAD and background controls."
+66,P2,Audio,Measure voice-specific rejection on short commands,Measured,after/experiments.jsonl,"Count usable frames once. The short fallback requires sustained, varying energy at EOF. Empty text can carry an activity flag. Review the gain, VAD and background controls."
+67,P2,Audio,Test onset recovery at the exact short-input cutoff,Measured,after/signals.txt,"Sweep active duration and one-frame dips at several lengths. Compare three sample rates and levels with hiss. Count retained PCM copies and simulate compacting a 96,000-sample buffer."
+68,P2,Audio,Check interrupted vowels during onset recovery,Measured,after/signals.txt,"Sweep active duration and one-frame dips at several lengths. Compare three sample rates and levels with hiss. Count retained PCM copies and simulate compacting a 96,000-sample buffer."
+69,P2,Moonshine,Keep the closing request stable under digital padding,Measured,after/experiments.jsonl,Canonicalize surplus zero lead on pulsed openings and compare the padded closing phrase.
+70,P2,Moonshine,Detect an extra affirmative repetition across speeds,Measured,after/experiments.jsonl,Compare four and five beats independently from the closing phrase across three rates.
+71,P2,Moonshine,Check prefix identity after successful clause recovery,Measured,after/experiments.jsonl,Measure recovered prefix identity and closing words separately.
+72,P2,Moonshine,Distinguish successful recovery from unresolved loops,Measured,after/experiments.jsonl,"Separate successful recovery counts from unresolved retries, rhythm and score warnings."
+73,P2,Moonshine,Trace discarded short windows after the first turn,Measured,after/experiments.jsonl,Record discarded sample totals by cause on the original recording clock.
+74,P2,Streaming,Distinguish buffered fragments from agreement,Implemented,after/client.jsonl#L34,"Binding probe — [true, ""16000/2"", ""buffering"", {""endpoint"": ""disabled"", ""effectiveSilenceMs"": 0, ""longInterval"": false}]"
+75,P2,Streaming,Compare first useful text with the step deadline,Measured,after/profile.txt,Compare first tentative and confirmed text across cadences and a shorter initial step.
+76,P2,Streaming,Profile extra work on overlapping list windows,Measured,after/experiments.jsonl,"Measure input samples, encoder frames and closed-turn cache hits on each update."
+77,P2,Streaming,Reduce waiting around the partial-turn cutoff,Measured,after/experiments.jsonl,Permit the prior agreed turn when a cached boundary precedes a substantial deferred fragment. Retain the partial tail.
+78,P2,Timing,Check mixed digit and word spellings before timing refinement,Implemented,src/decode/Transcriber.zig,Compare exact names or single digits and check the final representable end before writing any alignment.
+79,P2,Timing,Preserve usable alignment around the timestamp limit,Implemented,src/decode/Transcriber.zig,Compare exact names or single digits and check the final representable end before writing any alignment.
+80,P2,Inference cost,Budget extra search relative to the length of a command,Measured,after/profile.txt,Measure paired warm runs with full-window expansion enabled and disabled.
+81,P2,C API,Publish the full stream redaction flag set,Implemented,tests/c/smoke.c,"Named mask constants cover the full replacement set. The header documents the 64-bit cursor, legacy field and null fallback. A checked wrapper reports invalid handles."
+82,P2,C API,Derive the stream mask from named constants,Implemented,tests/c/smoke.c,"Named mask constants cover the full replacement set. The header documents the 64-bit cursor, legacy field and null fallback. A checked wrapper reports invalid handles."
+83,P2,C API,Explain replacement semantics for streaming masks,Implemented,tests/c/smoke.c,"Named mask constants cover the full replacement set. The header documents the 64-bit cursor, legacy field and null fallback. A checked wrapper reports invalid handles."
+84,P2,CLI,End a failed JSONL batch with an indexed failure,Implemented,after/cli.jsonl#L42,"Serial and jobs-mode envelope failures include input index, error kind and completion totals."
+85,P2,CLI,Identify the input that failed in combined file mode,Implemented,after/diagnostics.jsonl,Combined output names the failing file and its position. Atomic publication protects existing output.
+86,P2,CLI,Keep stream JSON errors machine readable,Implemented,after/cli.jsonl#L53,"Warnings and errors are separate JSON objects, including when the endpoint is disabled."
+87,P2,Language,Validate numeric region width consistently,Implemented,after/cli.jsonl#L2,Numeric regions require three digits.
+88,P2,Language,Reject repeated region and variant positions,Implemented,after/client.jsonl#L22,Binding probe — RangeError UnsupportedLanguage UnsupportedLanguage
+89,P2,Language,Make the evaluation language for auto observable,Implemented,after/cli.jsonl#L65,Text scoring requires a concrete language. Audio detection stays separate.
+90,P2,Scoring,Preserve the assignment operator,Implemented,after/probe.txt#L8,Contextual scoring distinguishes “x := y” and “x = y”.
+91,P2,Scoring,Preserve logical conjunction,Implemented,after/probe.txt#L10,Contextual scoring distinguishes “a && b” and “a b”.
+92,P2,Scoring,Retain bitwise complement,Implemented,after/probe.txt#L11,Contextual scoring distinguishes “~x” and “x”.
+93,P2,Scoring,Protect factorials after digits,Implemented,after/probe.txt#L12,Contextual scoring distinguishes “5! = 120” and “5 = 120”.
+94,P2,Scoring,Distinguish backslashes from forward slashes in literal paths,Implemented,after/probe.txt#L20,Contextual scoring distinguishes “path C:\tmp” and “path C:/tmp”.
+95,P2,Scoring,Preserve dotfile markers,Implemented,after/probe.txt#L22,Contextual scoring distinguishes “open .profile” and “open profile”.
+96,P2,Scoring,Keep command option signs,Implemented,after/probe.txt#L23,Contextual scoring distinguishes “use -x” and “use x”.
+97,P2,Scoring,Distinguish wildcard from literal file names,Implemented,after/probe.txt#L24,Contextual scoring distinguishes “read *.txt” and “read txt”.
+98,P2,Scoring,Keep decimal precision inside part codes,Implemented,after/probe.txt#L27,Contextual scoring distinguishes “part 10.00” and “part 10”.
+99,P2,Scoring,Preserve release version components,Implemented,after/probe.txt#L56,Contextual scoring distinguishes “release 2.10” and “release 2.1”.
+100,P2,Scoring,Preserve monetary debit parentheses,Implemented,after/probe.txt#L58,Contextual scoring distinguishes “balance ($5)” and “balance $5”.
+101,P2,Unit scoring,Separate arc minutes from feet,Implemented,after/probe.txt#L36,Contextual scoring distinguishes “angle 30′” and “angle 30 feet”.
+102,P2,Unit scoring,Distinguish milligrams from megagrams,Implemented,after/probe.txt#L37,Contextual scoring distinguishes “10 mg” and “10 Mg”.
+103,P2,Unit scoring,Distinguish SI frequency prefixes,Implemented,after/probe.txt#L38,Contextual scoring distinguishes “3 mHz” and “3 MHz”.
+104,P2,Unit scoring,Separate milliwatts from megawatts,Implemented,after/probe.txt#L39,Contextual scoring distinguishes “2 mW” and “2 MW”.
+105,P2,Unit scoring,Respect case in binary units,Implemented,after/probe.txt#L41,Contextual scoring distinguishes “4 Mib” and “4 MiB”.
+106,P2,Unit scoring,Keep the spoken data unit case,Implemented,after/probe.txt#L43,Contextual scoring distinguishes “five Gb” and “five GB”.
+107,P2,Unit scoring,Recognize nonbreaking unit separators,Implemented,after/probe.txt#L44,Contextual scoring distinguishes “8 Gb” and “8 GB”.
+108,P2,Unit scoring,Distinguish bytes from bits without a quantity,Implemented,after/probe.txt#L45,Contextual scoring distinguishes “size in GB” and “size in Gb”.
+109,P2,Model loading,Resolve declared and actual vocabulary counts independently of key order,Implemented,src/model/gguf.zig,Track declared and parsed vocabulary sizes independently and reject duplicate recognized metadata before model construction.
+110,P2,Export,Keep caption whitespace independent of UTF-8 byte length,Implemented,src/export/formats.zig,"Reuse measured caption widths, account for whitespace and avoid splitting supported virama clusters."
+111,P2,Export,Respect conjunct boundaries when splitting a long caption word,Implemented,src/export/formats.zig,"Reuse measured caption widths, account for whitespace and avoid splitting supported virama clusters."
+112,P2,Training,Make epoch shuffle seeds portable across byte orders,Implemented,src/train/Trainer.zig,Use little-endian bytes for shuffle inputs and PCM identities. Exercise exact restart under deterministic training.
+113,P2,Training,Define portable recording identity for resume,Implemented,src/train/Trainer.zig,Use little-endian bytes for shuffle inputs and PCM identities. Exercise exact restart under deterministic training.
+114,P2,Training,Identify which optimizer setting blocked resume,Implemented,src/train/Trainer.zig,"Validate checksums, configuration and optimizer arrays before mutation. Version 5 names individual mismatches and supports loading versions 3 and 4."
+115,P2,Training,Make checkpoint validation a single entry point,Implemented,src/train/Trainer.zig,"Validate checksums, configuration and optimizer arrays before mutation. Version 5 names individual mismatches and supports loading versions 3 and 4."
+116,P2,Training,Specify when cached recordings become immutable,Implemented,src/train/Trainer.zig,"Rank cache entries by reuse and recheck audio identity on subsequent epochs, including cached entries."
+117,P2,Server,Measure cancelled compute waits separately,Implemented,tests/integration.ts,Expose separate cancelled compute wait counts and durations and extend both histogram formats through five seconds.
+118,P2,Server,Base upload admission on actual transfer activity,Implemented,src/server.zig,"Account for upload activity separately. Notify on transitions, shorten deadline polling and drain cancelled pending jobs once during shutdown."
+119,P2,Benchmarks,Separate correctness expectations from the first warmup result,Implemented,scripts/contention.ts,"Separate supplied reference text, duration tolerance and exact repetition. Report warmup errors independently and mark percentiles below 20 samples."
+120,P3,Bindings,Flag contradictory normalization spellings,Implemented,after/client.jsonl#L32,Binding probe — RangeError UnsupportedOption Unsupported option peakNormalize. Use normalize
+121,P3,Bindings,Set a consistent policy for explicit null options,Implemented,after/client.jsonl#L17,Binding probe — RangeError InvalidOption beamSize cannot be null
+122,P3,Bindings,Describe disabled adaptive endpoint behavior at creation,Implemented,after/client.jsonl#L44,"Binding probe — [true, ""16000/2"", ""buffering"", {""endpoint"": ""disabled"", ""effectiveSilenceMs"": 0, ""longInterval"": false}]"
+123,P3,Bindings,Document whitespace prompt transfer eligibility,Implemented,after/client.jsonl#L50,Empty trimmed prompts and empty hints retain the direct transfer route. A detached test buffer reports zero bytes.
+124,P3,Bindings,Give option failures stable error codes,Implemented,after/client.jsonl#L26,Binding probe — RangeError VadRequired VAD settings require useVad
+125,P3,Bindings,Identify the option behind hotword tokenization errors,Implemented,after/client.jsonl#L30,Binding probe — RangeError InvalidHotword Cannot encode hotword at index 0 (tokenized even at zero boost)
+126,P3,Bindings,Classify worker lifecycle rejections,Implemented,after/client.jsonl#L66,Binding probe — Error StreamBusy Flush or reset buffered speech before replacing the stream
+127,P3,Redaction,Balance quotes around redacted addresses,Implemented,after/probe.txt#L200,Category output with the probe policies enabled — Contact '[REDACTED:EMAIL]' now. Checked against incremental publication in both modes.
+128,P3,Redaction,Keep emoji outside redacted addresses,Implemented,after/probe.txt#L217,Category output with the probe policies enabled — Email 🎙[REDACTED:EMAIL]✅. Checked against incremental publication in both modes.
+129,P3,Redaction,Keep independent prose after a link and semicolon,Implemented,after/probe.txt#L232,Category output with the probe policies enabled — Open [REDACTED:URL];then listen. Checked against incremental publication in both modes.
+130,P3,Redaction,Explain the conservative birth-date default,Implemented,after/probe.txt#L262,The broad date policy protects full dates. The birth-cue policy leaves unrelated calendar entries visible. Both have explicit regression cases.
+131,P3,Recognition,Test month names with and without calendar prompts,Measured,after/experiments.jsonl,Compare June and Jane unprompted and with both name and calendar contexts.
+132,P3,Recognition,Expose actionable feedback when the beam cap blocks recovery,Implemented,src/decode/Transcriber.zig,Count blocked comparison searches without widening explicit greedy decoding.
+133,P3,Recognition,Use consistent token boundaries when extracting a repeat suffix,Implemented,src/decode/Transcriber.zig,Repeat counting and suffix extraction use the same punctuation boundaries.
+134,P3,Recognition,Avoid repeated encoding of duplicate phrase hints,Implemented,after/profile.txt,Deduplicate trimmed case-sensitive phrases before tokenization. Check tokenizer call counts and exact sequence equality.
+135,P3,Audio,Scale fricative evidence by frame and level,Measured,after/signals.txt,"Sweep active duration and one-frame dips at several lengths. Compare three sample rates and levels with hiss. Count retained PCM copies and simulate compacting a 96,000-sample buffer."
+136,P3,Audio,Measure retained sample copies in incremental windowing,Measured,after/signals.txt,"Sweep active duration and one-frame dips at several lengths. Compare three sample rates and levels with hiss. Count retained PCM copies and simulate compacting a 96,000-sample buffer."
+137,P3,Moonshine,Test opening recovery across input partitions,Measured,after/experiments.jsonl,Run recovery on the first bounded window with a following turn. Test three gaps around the boundary.
+138,P3,Moonshine,Report retry cost within a recording,Measured,after/experiments.jsonl,Count every decoder attempt in sample totals and each extra decode in the retry counter.
+139,P3,Streaming,Expose the format of the pending partial frame,Implemented,after/client.jsonl#L65,"Binding probe — {""confirmedText"": """", ""tentativeText"": """", ""tentativeChanged"": false, ""audioCursorMs"": 0, ""reason"": ""buffering"", ""inputFormat"": ""44100/2"", ""pendingStage"": ""frame"", ""endpoint"": ""adaptive"", ""effectiveSilenceMs"": 1200, ""longInterval"": false, ""spanStartMs"": 0, ""pendingTail"": true, ""remainingFrameSamples"": 1}"
+140,P3,Streaming,Explain pending audio with no missing channels,Implemented,after/client.jsonl#L70,"Binding probe — {""confirmedText"": """", ""tentativeText"": """", ""tentativeChanged"": false, ""audioCursorMs"": 0, ""spanStartMs"": 0, ""reason"": ""buffering"", ""inputFormat"": ""48000/2"", ""pendingStage"": ""resampler"", ""endpoint"": ""adaptive"", ""effectiveSilenceMs"": 1200, ""longInterval"": false, ""pendingTail"": true, ""remainingFrameSamples"": 0}"
+141,P3,Streaming,Track revisions per speaker turn,Measured,after/experiments.jsonl,Record tentative substitutions and cumulative committed output separately at each cadence.
+142,P3,Timing,Separate speaker evidence from splice detection,Measured,after/experiments.jsonl,Compare word labels at two gains and three splice offsets. Nominal overlap does not guarantee simultaneous speech.
+143,P3,Timing,Validate repaired word boundaries independently,Measured,after/boundaries.jsonl,Compare six manually marked intervals for each of two connected lists. One output joined all digits and offers no internal boundaries. Keep the island refinement scoped to separated lists.
+144,P3,C API,Place the cursor precision note on the time accessor,Implemented,tests/c/smoke.c,"Named mask constants cover the full replacement set. The header documents the 64-bit cursor, legacy field and null fallback. A checked wrapper reports invalid handles."
+145,P3,C API,Document the null update reason fallback,Implemented,tests/c/smoke.c,"Named mask constants cover the full replacement set. The header documents the 64-bit cursor, legacy field and null fallback. A checked wrapper reports invalid handles."
+146,P3,CLI,Report empty prompt normalization,Implemented,after/diagnostics.jsonl,Blank prompts are trimmed and reported with --stats.
+147,P3,CLI,Separate spoken-digit errors from card-code errors,Implemented,after/cli.jsonl#L16,Spoken digit validation names supported categories separately from card code validation.
+148,P3,CLI,Give invalid track IDs a range diagnostic,Implemented,after/diagnostics.jsonl,Track ID diagnostics include the supported range.
+149,P3,CLI,Explain zero as an automatic speaker count,Implemented,after/diagnostics.jsonl,Help and --stats explain zero as automatic speaker selection.
+150,P3,CLI,Define dash output behavior for combined transcripts,Implemented,after/cli.jsonl#L35,Combined output rejects ambiguous dash paths and explains how to write ./-.
+151,P3,CLI,Indicate single-input job reduction,Implemented,after/diagnostics.jsonl,Stats include requested and active job counts.
+152,P3,Language,Report ignored language qualifiers to CLI callers,Implemented,after/diagnostics.jsonl,Stats show the requested tag and effective recognition language.
+153,P3,Scoring,Read superscript scientific notation,Implemented,after/probe.txt#L78,Contextual scoring equates “3×10⁶” and “three million”.
+154,P3,Scoring,Normalize written odds,Implemented,after/probe.txt#L79,Contextual scoring equates “odds 5:1” and “odds five to one”.
+155,P3,Scoring,Read dimension chains,Implemented,after/probe.txt#L80,Contextual scoring equates “2 × 4 × 8” and “two by four by eight”.
+156,P3,Scoring,Normalize three-digit clock time,Implemented,after/probe.txt#L81,Contextual scoring equates “930 am” and “9:30 AM”.
+157,P3,Scoring,Read civil time with seconds,Implemented,after/probe.txt#L82,Contextual scoring equates “10:03:05” and “ten oh three and five seconds”.
+158,P3,Scoring,Recognize 24-hour end of day,Implemented,after/probe.txt#L83,Contextual scoring equates “24:00” and “midnight”.
+159,P3,Scoring,Read quarter past midnight with an article,Implemented,after/probe.txt#L84,Contextual scoring equates “a quarter past midnight” and “00:15”.
+160,P3,Scoring,Read leap day ordinals,Implemented,after/probe.txt#L85,Contextual scoring equates “29 Feb 2024” and “February twenty ninth twenty twenty four”.
+161,P3,Scoring,Read Roman numerals after royal names,Implemented,after/probe.txt#L87,Contextual scoring equates “Henry VIII” and “Henry the eighth”.
+162,P3,Scoring,Normalize a dotted academic degree,Implemented,after/probe.txt#L89,Contextual scoring equates “Ph.D.” and “P H D”.
+163,P3,Scoring,Normalize initialisms with ampersands,Implemented,after/probe.txt#L90,Contextual scoring equates “AT&T” and “A T and T”.
+164,P3,Scoring,Expand the abbreviation for “that is”,Implemented,after/probe.txt#L92,Contextual scoring equates “i.e.” and “that is”.
+165,P3,Scoring,Recognize plural title abbreviations,Implemented,after/probe.txt#L93,Contextual scoring equates “Drs. Lee and Wu” and “doctors Lee and Wu”.
+166,P3,Scoring,Preserve spoken hashtag syntax,Implemented,after/probe.txt#L95,Contextual scoring equates “#music” and “hashtag music”.
+167,P3,Scoring,Read mixed email separators,Implemented,after/probe.txt#L96,Contextual scoring equates “a+b@example.org” and “a plus b at example dot org”.
+168,P3,Scoring,Read a web domain aloud,Implemented,after/probe.txt#L97,Contextual scoring equates “example.org” and “example dot org”.
+169,P3,Scoring,Read a telephone extension abbreviation,Implemented,after/probe.txt#L98,Contextual scoring equates “ext. 45” and “extension forty five”.
+170,P3,Scoring,Recognize regional count units,Implemented,after/probe.txt#L99,Contextual scoring equates “one lakh” and “100000”.
+171,P3,Scoring,Normalize spoken emergency numbers,Implemented,after/probe.txt#L100,Contextual scoring equates “nine one one” and “911”.
+172,P3,Scoring,Group identical spoken digits,Implemented,after/probe.txt#L101,Contextual scoring equates “double zero seven” and “007”.
+173,P3,Scoring,Handle irregular negative auxiliaries,Implemented,after/probe.txt#L104,Contextual scoring equates “shan't” and “shall not”.
+174,P3,Scoring,Expand informal denial,Implemented,after/probe.txt#L105,Contextual scoring equates “ain't here” and “is not here”.
+175,P3,Scoring,Read black circled numerals,Implemented,after/probe.txt#L112,Contextual scoring equates “❷” and “2”.
+176,P3,Scoring,Recognize the enclosed zero,Implemented,after/probe.txt#L113,Contextual scoring equates “⓪” and “0”.
+177,P3,Unit scoring,Normalize the micro sign in units,Implemented,after/probe.txt#L60,Contextual scoring equates “10 µs” and “ten microseconds”.
+178,P3,Unit scoring,Expand compact kilowatt hours,Implemented,after/probe.txt#L61,Contextual scoring equates “2 kWh” and “two kilowatt hours”.
+179,P3,Unit scoring,Expand superscript powers in rates,Implemented,after/probe.txt#L63,Contextual scoring equates “9.8 m/s²” and “nine point eight meters per second squared”.
+180,P3,Unit scoring,Expand dotted time units,Implemented,after/probe.txt#L64,Contextual scoring equates “3 hrs.” and “three hours”.
+181,P3,Unit scoring,Expand a binary size prefix,Implemented,after/probe.txt#L65,Contextual scoring equates “2 GiB” and “two gibibytes”.
+182,P3,Unit scoring,Use singular byte units after one,Implemented,after/probe.txt#L66,Contextual scoring equates “1 GB” and “one gigabyte”.
+183,P3,Unit scoring,Score fractional byte units with spoken quantities,Implemented,after/probe.txt#L67,Contextual scoring equates “0.5 MB” and “half a megabyte”.
+184,P3,Unit scoring,Read spelled-out data transfer rates,Implemented,after/probe.txt#L68,Contextual scoring equates “five Mbps” and “5 megabits per second”.
+185,P3,Locale scoring,Read irregular French tens,Implemented,after/probe.txt#L115,Contextual scoring equates “quatre-vingt-dix-neuf” and “99”.
+186,P3,Locale scoring,Read French decimal comma,Implemented,after/probe.txt#L116,"Contextual scoring equates “un virgule cinq” and “1,5”."
+187,P3,Locale scoring,Read gendered first ordinals,Implemented,after/probe.txt#L118,Contextual scoring equates “première” and “1re”.
+188,P3,Locale scoring,Read inverted German compound tens,Implemented,after/probe.txt#L119,Contextual scoring equates “fünfundzwanzig” and “25”.
+189,P3,Locale scoring,Preserve the German decimal separator,Implemented,after/probe.txt#L120,"Contextual scoring equates “1,25” and “eins Komma zwei fünf”."
+190,P3,Locale scoring,Read accented Spanish twenties,Implemented,after/probe.txt#L121,Contextual scoring equates “veintidós” and “22”.
+191,P3,Locale scoring,Normalize gendered Spanish cardinals,Implemented,after/probe.txt#L122,Contextual scoring equates “veintiuna personas” and “21 personas”.
+192,P3,Locale scoring,Read joined Spanish hundreds,Implemented,after/probe.txt#L123,Contextual scoring equates “doscientos tres” and “203”.
+193,P3,Locale scoring,Expand Italian elided tens,Implemented,after/probe.txt#L124,Contextual scoring equates “ventuno” and “21”.
+194,P3,Locale scoring,Normalize a Portuguese hundred,Implemented,after/probe.txt#L125,Contextual scoring equates “cem” and “100”.
+195,P3,Locale scoring,Read Dutch compound tens with a diaeresis,Implemented,after/probe.txt#L126,Contextual scoring equates “tweeëntwintig” and “22”.
+196,P3,Locale scoring,Handle optional Russian yo spelling,Implemented,after/probe.txt#L129,Contextual scoring equates “ёлка” and “елка”.
+197,P3,Locale scoring,Fold Arabic and Persian yeh consistently,Implemented,after/probe.txt#L131,Contextual scoring equates “علي” and “علی”.
+198,P3,Locale scoring,Fold alternate Hebrew double quotes,Implemented,after/probe.txt#L132,"Contextual scoring equates “צה״ל” and “צה""ל”."
+199,P3,Locale scoring,Read Tamil number signs,Implemented,after/probe.txt#L134,Contextual scoring equates “௰” and “10”.
+200,P3,Locale scoring,Compose four-digit Han quantities,Implemented,after/probe.txt#L135,Contextual scoring equates “二千零五” and “2005”.
+201,P3,Locale scoring,Read decimal point ideographs,Implemented,after/probe.txt#L136,Contextual scoring equates “三点一四” and “3.14”.
+202,P3,Locale scoring,Recognize financial numerals,Implemented,after/probe.txt#L137,Contextual scoring equates “壹佰贰拾叁” and “123”.
+203,P3,Locale scoring,Read traditional financial tens,Implemented,after/probe.txt#L138,Contextual scoring equates “貳拾” and “20”.
+204,P3,Locale scoring,Normalize kana iteration marks,Implemented,after/probe.txt#L139,Contextual scoring equates “くゝ” and “くく”.
+205,P3,Locale scoring,Read Japanese ten-thousand units,Implemented,after/probe.txt#L140,Contextual scoring equates “一万二千” and “12000”.
+206,P3,Locale scoring,Compose standalone Korean final clusters,Implemented,after/probe.txt#L142,Contextual scoring equates “ㄱㅏㅂㅅ” and “값”.
+207,P3,Locale scoring,Read native Korean counters,Implemented,after/probe.txt#L143,Contextual scoring equates “두 명” and “2명”.
+208,P3,Locale scoring,Read Thai tens and ones,Implemented,after/probe.txt#L144,Contextual scoring equates “ยี่สิบเอ็ด” and “21”.
+209,P3,Locale scoring,Recognize Vietnamese thousands separators,Implemented,after/probe.txt#L145,Contextual scoring equates “1.000” and “1000”.
+210,P3,Locale scoring,Read Bengali currency numerals,Implemented,after/probe.txt#L146,Contextual scoring equates “৳২০” and “বিশ টাকা”.
+211,P3,Locale scoring,Read inflected Polish units,Implemented,after/probe.txt#L147,Contextual scoring equates “dwa metry” and “2 metry”.
+212,P3,Locale scoring,Read compound Swahili tens,Implemented,after/probe.txt#L148,Contextual scoring equates “ishirini na moja” and “21”.
+213,P3,Model loading,Set a consistent duplicate metadata policy,Implemented,src/model/gguf.zig,Track declared and parsed vocabulary sizes independently and reject duplicate recognized metadata before model construction.
+214,P3,Model loading,Profile vocabulary copying in borrowed model loads,Implemented,src/model/gguf.zig,Borrow token bytes from the model storage and retain a separately owned slice table. Verify token lifetime and deallocation in the synthetic GGUF test.
+215,P3,Export,Avoid measuring every caption unit twice,Implemented,src/export/formats.zig,"Reuse measured caption widths, account for whitespace and avoid splitting supported virama clusters."
+216,P3,Export,Handle whitespace variants in transcript search,Implemented,src/export/formats.zig,"Fold whitespace for search, wrap long tokens and invalidate old asynchronous copy feedback on view changes."
+217,P3,Export,Clear stale copy feedback when the visible transcript changes,Implemented,src/export/formats.zig,"Fold whitespace for search, wrap long tokens and invalidate old asynchronous copy feedback on view changes."
+218,P3,Export,Wrap long unbroken tokens in the HTML transcript,Implemented,src/export/formats.zig,"Fold whitespace for search, wrap long tokens and invalidate old asynchronous copy feedback on view changes."
+219,P3,Training,Separate evaluation settings from optimizer validation,Implemented,src/train/Trainer.zig,Restrict optimizer validation to training and include the rollback buffer in memory accounting.
+220,P3,Training,Use expected reuse to allocate a limited encoder cache,Implemented,src/train/Trainer.zig,"Rank cache entries by reuse and recheck audio identity on subsequent epochs, including cached entries."
+221,P3,Training,Include adapter rollback copies in peak memory reports,Implemented,src/train/Trainer.zig,Restrict optimizer validation to training and include the rollback buffer in memory accounting.
+222,P3,Server,Add resolution above 100 ms to compute wait metrics,Implemented,tests/integration.ts,Expose separate cancelled compute wait counts and durations and extend both histogram formats through five seconds.
+223,P3,Server,Coalesce duplicate wakeups during slot acquisition,Implemented,src/server.zig,"Account for upload activity separately. Notify on transitions, shorten deadline polling and drain cancelled pending jobs once during shutdown."
+224,P3,Server,Broadcast cancellation only on a state transition,Implemented,src/server.zig,"Account for upload activity separately. Notify on transitions, shorten deadline polling and drain cancelled pending jobs once during shutdown."
+225,P3,Server,Measure deadline overshoot from the fixed monitor interval,Implemented,src/server.zig,"Account for upload activity separately. Notify on transitions, shorten deadline polling and drain cancelled pending jobs once during shutdown."
+226,P3,Server,Specify the shutdown policy for pending jobs,Implemented,src/server.zig,"Account for upload activity separately. Notify on transitions, shorten deadline polling and drain cancelled pending jobs once during shutdown."
+227,P3,Benchmarks,Distinguish duration tolerance from exact repeatability,Implemented,scripts/contention.ts,"Separate supplied reference text, duration tolerance and exact repetition. Report warmup errors independently and mark percentiles below 20 samples."
+228,P3,Benchmarks,Count warmup failures outside measured requests,Implemented,scripts/contention.ts,"Separate supplied reference text, duration tolerance and exact repetition. Report warmup errors independently and mark percentiles below 20 samples."
+229,P3,Benchmarks,Qualify the headline latency percentile with sample size,Implemented,scripts/contention.ts,"Separate supplied reference text, duration tolerance and exact repetition. Report warmup errors independently and mark percentiles below 20 samples."
+230,P3,Distribution,Report file size changes alongside digest differences,Implemented,tests/distribution.py,"Include byte and mode deltas in structured reports. Exercise malformed inputs, missing manifests and equal-size changes with exit status checks."
+231,P3,Distribution,Offer a structured package comparison result,Implemented,tests/distribution.py,"Include byte and mode deltas in structured reports. Exercise malformed inputs, missing manifests and equal-size changes with exit status checks."
+232,P3,Distribution,Give malformed package checks actionable failure context,Implemented,tests/distribution.py,"Include byte and mode deltas in structured reports. Exercise malformed inputs, missing manifests and equal-size changes with exit status checks."

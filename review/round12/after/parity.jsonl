@@ -1,0 +1,36 @@
+{"key":"Kresume","input":"cli","pcm":"18268092222722811321","text":"Museum.","words":1,"sameCount":true,"comparable":false,"timed":true,"dynamic":true,"expanded":1,"low":1}
+{"key":"Kresume","input":"file","pcm":"18268092222722811321","text":"Museum.","words":1,"sameCount":true,"comparable":true,"timed":true,"dynamic":true,"expanded":1,"low":1}
+{"key":"Kresume","input":"bytes","pcm":"18268092222722811321","text":"Museum.","words":1,"sameCount":true,"comparable":true,"timed":true,"dynamic":true,"expanded":1,"low":1}
+{"key":"Kresume","input":"pcm","pcm":"18268092222722811321","text":"Museum.","words":1,"sameCount":true,"comparable":true,"timed":true,"dynamic":true,"expanded":1,"low":1}
+{"key":"Kresume","input":"untimed","pcm":"18268092222722811321","text":"Museum.","words":1,"sameCount":true,"comparable":false,"timed":false,"dynamic":true,"expanded":1,"low":1}
+{"key":"Kresume","input":"full","pcm":"18268092222722811321","text":"Museum.","words":1,"sameCount":true,"comparable":false,"timed":true,"dynamic":false,"expanded":0,"low":1}
+{"key":"Kmuseum","input":"cli","pcm":"8602666290083940211","text":"Museum.","words":1,"sameCount":true,"comparable":false,"timed":true,"dynamic":true,"expanded":0,"low":1}
+{"key":"Kmuseum","input":"file","pcm":"8602666290083940211","text":"Museum.","words":1,"sameCount":true,"comparable":true,"timed":true,"dynamic":true,"expanded":0,"low":1}
+{"key":"Kmuseum","input":"bytes","pcm":"8602666290083940211","text":"Museum.","words":1,"sameCount":true,"comparable":true,"timed":true,"dynamic":true,"expanded":0,"low":1}
+{"key":"Kmuseum","input":"pcm","pcm":"8602666290083940211","text":"Museum.","words":1,"sameCount":true,"comparable":true,"timed":true,"dynamic":true,"expanded":0,"low":1}
+{"key":"Kmuseum","input":"untimed","pcm":"8602666290083940211","text":"Museum.","words":1,"sameCount":true,"comparable":false,"timed":false,"dynamic":true,"expanded":0,"low":1}
+{"key":"Kmuseum","input":"full","pcm":"8602666290083940211","text":"Museum","words":1,"sameCount":true,"comparable":false,"timed":true,"dynamic":false,"expanded":0,"low":0}
+{"key":"Ddo","input":"cli","pcm":"7429058379369331928","text":"Do, do, do, do, please listen.","words":6,"sameCount":true,"comparable":false,"timed":true,"dynamic":true,"expanded":0,"low":1}
+{"key":"Ddo","input":"file","pcm":"7429058379369331928","text":"Do, do, do, do, please listen.","words":6,"sameCount":true,"comparable":true,"timed":true,"dynamic":true,"expanded":0,"low":1}
+{"key":"Ddo","input":"bytes","pcm":"7429058379369331928","text":"Do, do, do, do, please listen.","words":6,"sameCount":true,"comparable":true,"timed":true,"dynamic":true,"expanded":0,"low":1}
+{"key":"Ddo","input":"pcm","pcm":"7429058379369331928","text":"Do, do, do, do, please listen.","words":6,"sameCount":true,"comparable":true,"timed":true,"dynamic":true,"expanded":0,"low":1}
+{"key":"Ddo","input":"untimed","pcm":"7429058379369331928","text":"Do, do, do, do, please listen.","words":6,"sameCount":true,"comparable":false,"timed":false,"dynamic":true,"expanded":0,"low":1}
+{"key":"Ddo","input":"full","pcm":"7429058379369331928","text":"Do, do, do, do, please listen.","words":6,"sameCount":true,"comparable":false,"timed":true,"dynamic":false,"expanded":0,"low":1}
+{"key":"Ddont","input":"cli","pcm":"9294005953403124228","text":"Don't, don't, don't, Don't. Please listen.","words":6,"sameCount":true,"comparable":false,"timed":true,"dynamic":true,"expanded":1,"low":0}
+{"key":"Ddont","input":"file","pcm":"9294005953403124228","text":"Don't, don't, don't, Don't. Please listen.","words":6,"sameCount":true,"comparable":true,"timed":true,"dynamic":true,"expanded":1,"low":0}
+{"key":"Ddont","input":"bytes","pcm":"9294005953403124228","text":"Don't, don't, don't, Don't. Please listen.","words":6,"sameCount":true,"comparable":true,"timed":true,"dynamic":true,"expanded":1,"low":0}
+{"key":"Ddont","input":"pcm","pcm":"9294005953403124228","text":"Don't, don't, don't, Don't. Please listen.","words":6,"sameCount":true,"comparable":true,"timed":true,"dynamic":true,"expanded":1,"low":0}
+{"key":"Ddont","input":"untimed","pcm":"9294005953403124228","text":"Don't, don't, don't, Don't. Please listen.","words":6,"sameCount":true,"comparable":false,"timed":false,"dynamic":true,"expanded":1,"low":0}
+{"key":"Ddont","input":"full","pcm":"9294005953403124228","text":"Don't, don't, don't, Don't. Please listen.","words":6,"sameCount":true,"comparable":false,"timed":true,"dynamic":false,"expanded":1,"low":0}
+{"key":"Krequest","input":"cli","pcm":"12017360682666302385","text":"Turn right, turn right.","words":4,"sameCount":true,"comparable":false,"timed":true,"dynamic":true,"expanded":1,"low":0}
+{"key":"Krequest","input":"file","pcm":"12017360682666302385","text":"Turn right, turn right.","words":4,"sameCount":true,"comparable":true,"timed":true,"dynamic":true,"expanded":1,"low":0}
+{"key":"Krequest","input":"bytes","pcm":"12017360682666302385","text":"Turn right, turn right.","words":4,"sameCount":true,"comparable":true,"timed":true,"dynamic":true,"expanded":1,"low":0}
+{"key":"Krequest","input":"pcm","pcm":"12017360682666302385","text":"Turn right, turn right.","words":4,"sameCount":true,"comparable":true,"timed":true,"dynamic":true,"expanded":1,"low":0}
+{"key":"Krequest","input":"untimed","pcm":"12017360682666302385","text":"Turn right, turn right.","words":4,"sameCount":true,"comparable":false,"timed":false,"dynamic":true,"expanded":1,"low":0}
+{"key":"Krequest","input":"full","pcm":"12017360682666302385","text":"Turn right, turn right.","words":4,"sameCount":true,"comparable":false,"timed":true,"dynamic":false,"expanded":0,"low":0}
+{"key":"Drequest","input":"cli","pcm":"7999085510292475349","text":"Turn right. Turn right.","words":4,"sameCount":true,"comparable":false,"timed":true,"dynamic":true,"expanded":2,"low":0}
+{"key":"Drequest","input":"file","pcm":"7999085510292475349","text":"Turn right. Turn right.","words":4,"sameCount":true,"comparable":true,"timed":true,"dynamic":true,"expanded":2,"low":0}
+{"key":"Drequest","input":"bytes","pcm":"7999085510292475349","text":"Turn right. Turn right.","words":4,"sameCount":true,"comparable":true,"timed":true,"dynamic":true,"expanded":2,"low":0}
+{"key":"Drequest","input":"pcm","pcm":"7999085510292475349","text":"Turn right. Turn right.","words":4,"sameCount":true,"comparable":true,"timed":true,"dynamic":true,"expanded":2,"low":0}
+{"key":"Drequest","input":"untimed","pcm":"7999085510292475349","text":"Turn right. Turn right.","words":4,"sameCount":true,"comparable":false,"timed":false,"dynamic":true,"expanded":2,"low":0}
+{"key":"Drequest","input":"full","pcm":"7999085510292475349","text":"Turn right. Turn right.","words":4,"sameCount":true,"comparable":false,"timed":true,"dynamic":false,"expanded":0,"low":0}
