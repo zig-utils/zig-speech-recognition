@@ -10,7 +10,9 @@ pub const version = std.SemanticVersion.parse(build_options.version) catch unrea
 pub const use_accelerate: bool = build_options.use_accelerate;
 pub const use_metal: bool = build_options.use_metal;
 
+pub const files = @import("file_identity.zig");
 pub const cpu = @import("cpu.zig");
+pub const casefold = @import("casefold.zig");
 pub const unicode = @import("unicode.zig");
 pub const eval = @import("eval.zig");
 
@@ -76,4 +78,21 @@ test {
     std.testing.refAllDecls(model);
     std.testing.refAllDecls(decode);
     std.testing.refAllDecls(train);
+    _ = @import("eval_philippine.zig");
+}
+
+/// Decimal input only. Detect a nonzero mantissa lost in the f64 parse.
+pub fn decimal(raw: []const u8) !f64 {
+    if (raw.len == 0 or std.mem.indexOfNone(u8, raw, "0123456789.eE+-") != null) return error.InvalidNumber;
+    const wide = std.fmt.parseFloat(f64, raw) catch return error.InvalidNumber;
+    if (!std.math.isFinite(wide)) return error.InvalidNumber;
+    const end = std.mem.indexOfAny(u8, raw, "eE") orelse raw.len;
+    if (wide == 0 and std.mem.indexOfAny(u8, raw[0..end], "123456789") != null) return error.OutOfRange;
+    return wide;
+}
+
+test "decimal options preserve nonzero intent" {
+    try std.testing.expectError(error.OutOfRange, decimal("-1e-500"));
+    try std.testing.expectError(error.InvalidNumber, decimal("1_0"));
+    try std.testing.expectEqual(@as(f64, 0), try decimal("0e-500"));
 }
