@@ -69,7 +69,7 @@ pub fn detectSpeechSpans(
 
     var state = Noise{};
     score(&state, pcm_16k, frame_rms, speech_flags, opts);
-    return regions(allocator, pcm_16k.len, frame_rms, speech_flags, opts);
+    return regionsForAudio(allocator, pcm_16k, frame_rms, speech_flags, opts);
 }
 
 // A causal rolling histogram gives each frame a single, packet-independent
@@ -160,6 +160,49 @@ pub fn score(noise: *Noise, pcm_16k: []const f32, frame_rms: []f32, speech_flags
     }
 }
 
+// Leading fricatives often exceed the zero-crossing limit. Include them
+// only if followed promptly by a sustained vowel. Do not count isolated
+// hiss or shorten the requested speech minimum. Work on a local copy so
+// a later packet can never inherit a provisional frame decision.
+pub fn regionsForAudio(a: std.mem.Allocator, pcm: []const f32, rms: []const f32, flags: []const bool, opts: VadOptions) ![]SpeechSpan {
+    if (flags.len >= 12 and
+        rms.len == flags.len and (flags.len - 1) * 160 + 480 <= pcm.len)
+    {
+        const first = std.mem.indexOfScalar(bool, flags, true) orelse return a.alloc(SpeechSpan, 0);
+        const end = std.mem.lastIndexOfScalar(bool, flags, true).?;
+        if (first >= 6 and end - first >= 11 and (end - first) * 160 + 480 < @as(usize, opts.min_speech_ms) * 16 and
+            std.mem.countScalar(bool, flags[first..][0..12], true) >= 11)
+        {
+            var count: usize = 0;
+            var onset = first;
+            var i = first;
+            while (i > first -| 20) {
+                i -= 1;
+                const frame = pcm[i * 160 ..][0..480];
+                if (rms[i] >= @max(opts.min_rms, 0.001)) {
+                    var crossings: usize = 0;
+                    for (frame[1..], frame[0..479]) |x, y| crossings += @intFromBool((x < 0) != (y < 0));
+                    // Input is resampled to 16 kHz. Measure the fraction of
+                    // sign transitions over a 30 ms frame.
+                    if (crossings * 100 > frame.len * 55 and crossings * 100 < frame.len * 95) {
+                        count += 1;
+                        onset = i;
+                        continue;
+                    }
+                }
+                if (count != 0 or first - i > 4) break;
+            }
+            if (count >= 6) {
+                const joined = try a.dupe(bool, flags);
+                defer a.free(joined);
+                @memset(joined[onset..first], true);
+                return regions(a, pcm.len, rms, joined[0..flags.len], opts);
+            }
+        }
+    }
+    return regions(a, pcm.len, rms, flags, opts);
+}
+
 pub fn regions(allocator: std.mem.Allocator, length: usize, frame_rms: []const f32, speech_flags: []const bool, opts: VadOptions) ![]SpeechSpan {
     const hop: usize = 160;
     const frame_len: usize = 480;
@@ -240,10 +283,13 @@ pub fn mergeAndSplit(allocator: std.mem.Allocator, raw: []const SpeechSpan, fram
                 cur_start = prev.end_sample;
             }
         }
-        // Split oversized span at lowest-energy pause in [60%..95%] of max_chunk_samples
+        // Split oversized spans at a pause in the latter part of the window.
         while (span.end_sample - cur_start > max_chunk_samples) {
             const search_lo = cur_start + (max_chunk_samples * 60) / 100;
-            const search_hi = cur_start + (max_chunk_samples * 95) / 100;
+            // Leave a usable next window even at EOF. A split very near
+            // the cap can strand a short phrase and force redundant retries.
+            const reserve = @min(4 * 16000, max_chunk_samples / 6);
+            const search_hi = cur_start + max_chunk_samples - reserve;
             const f_lo = @min(n_frames - 1, search_lo / hop);
             const f_hi = @min(n_frames - 1, search_hi / hop);
             var best_f = f_hi;
@@ -252,6 +298,18 @@ pub fn mergeAndSplit(allocator: std.mem.Allocator, raw: []const SpeechSpan, fram
                 if (frame_rms[fi] <= best_e) {
                     best_e = frame_rms[fi];
                     best_f = fi;
+                }
+            }
+            // Prefer a sustained pause over one unusually quiet frame
+            // inside a word. Keep the old minimum for continuous audio.
+            const ceiling = @max(best_e * 2, 0.0002);
+            var run: usize = 0;
+            for (f_lo..f_hi + 1) |fi| {
+                run = if (frame_rms[fi] <= ceiling) run + 1 else 0;
+                // Once there is enough silence to split safely, favor the
+                // later pause to reduce the number of partial windows.
+                if (run * hop >= 1920) {
+                    best_f = fi - run / 2;
                 }
             }
             const split_at = std.math.clamp(best_f * hop, search_lo, cur_start + max_chunk_samples);
@@ -320,5 +378,131 @@ test "minimum speech is measured across the full support of each frame" {
         const spans = try detectSpeechSpans(a, pcm[0..len], .{});
         defer a.free(spans);
         try std.testing.expectEqual(@as(usize, @intFromBool(len >= 4000)), spans.len);
+    }
+}
+
+test "choose a sustained turn boundary before an isolated zero" {
+    var energy: [1200]f32 = @splat(0.1);
+    @memset(energy[700..730], 0.0001);
+    energy[800] = 0;
+    const a = std.testing.allocator;
+    const parts = try mergeAndSplit(a, &.{.{ .start_sample = 0, .end_sample = 1200 * 160 }}, &energy, 160, .{ .max_chunk_ms = 10000 });
+    defer a.free(parts);
+    try std.testing.expectEqual(2, parts.len);
+    try std.testing.expect(parts[0].end_sample >= 700 * 160 and parts[0].end_sample < 730 * 160);
+    try std.testing.expectEqual(parts[0].end_sample, parts[1].start_sample);
+}
+
+/// Look for digital loops with a period of at most 100 ms over a
+/// second or more of mono 16 kHz audio. A filtered loop may start
+/// with a transient, so require exact repetition at the settled end.
+pub fn digitalLoop(pcm: []const f32) bool {
+    const limit = 1600;
+    if (pcm.len < 16_000) return false;
+    const tail = pcm[pcm.len - 2 * limit ..];
+    const pos = std.mem.indexOf(f32, tail[1..], tail[0..limit]) orelse return false;
+    const period = pos + 1;
+    if (std.mem.eql(f32, pcm[period..], pcm[0 .. pcm.len - period])) return true;
+
+    // Subtracting successive periods cancels the input to the RC
+    // filter. The difference must decay by the same factor at every
+    // sample, including the opening. Allow float rounding well below
+    // one s16 step. A speech onset or other modulation breaks the law.
+    for ([_]bool{ false, true }) |highpass| {
+        const decay = @import("ingest.zig").highpassDecay(highpass);
+        var delta = pcm[period] - pcm[0];
+        for (pcm[period + 1 ..], 1..) |v, i| {
+            const next = v - pcm[i];
+            if (!(@abs(next - decay * delta) <= 0.000001)) break;
+            delta = next;
+        } else return true;
+    }
+    return false;
+}
+
+test "reject only complete digital loops with short periods" {
+    var pcm: [32_003]f32 = @splat(0);
+    const expect = std.testing.expect;
+    for ([_]usize{ 73, 1600, 1601 }) |period| {
+        for (&pcm, 0..) |*x, i| x.* = if (i % period == period - 1) 0.5 else 0;
+        try expect(digitalLoop(&pcm) == (period <= 1600));
+        try expect(!digitalLoop(pcm[0..15_999]));
+    }
+    for (&pcm, 0..) |*x, i| {
+        const t: f32 = @floatFromInt(i % 1600);
+        x.* = @sin(t * 0.0864) + 0.2 * @sin(t * 0.1728);
+    }
+    try expect(digitalLoop(pcm[0..16_000]));
+    try expect(digitalLoop(pcm[27..]));
+    for ([_]usize{ 0, 15_999, pcm.len - 1 }) |i| {
+        const original = pcm[i];
+        pcm[i] += 1.0 / 32768.0;
+        try expect(!digitalLoop(&pcm));
+        pcm[i] = original;
+    }
+}
+
+test "a filtered loop preserves any change in the opening, middle or final cycle" {
+    var pcm: [19_200]f32 = undefined;
+    for ([_]bool{ false, true }) |highpass| {
+        for (&pcm, 0..) |*x, i| {
+            const t: f32 = @floatFromInt(i % 1600);
+            x.* = 0.1 * (@sin(t * 0.0864) + @sin(t * 0.1296) + @sin(t * 0.1728));
+        }
+        @import("ingest.zig").applyPreprocess(&pcm, .{ .highpass_80hz = highpass });
+        try std.testing.expect(digitalLoop(&pcm));
+        for ([_]usize{ 0, 40, pcm.len / 2, pcm.len - 1 }) |i| {
+            const original = pcm[i];
+            pcm[i] += 1.0 / 32768.0;
+            try std.testing.expect(!digitalLoop(&pcm));
+            pcm[i] = original;
+        }
+    }
+}
+
+/// A single carrier obeys x[n-k]+x[n+k] = 2cos(k*w)x[n] even
+/// through slow amplitude modulation. Check several lags so a voiced
+/// harmonic stack or a tracker with pitch movement stays eligible.
+pub fn singleCarrier(pcm: []const f32) bool {
+    if (pcm.len < 8000) return false;
+    for ([_]usize{ 7, 19 }) |lag| {
+        var xx: f64 = 0;
+        var xy: f64 = 0;
+        var yy: f64 = 0;
+        var i: usize = 320;
+        while (i + 320 < pcm.len) : (i += 3) {
+            const x: f64 = pcm[i];
+            const y: f64 = @as(f64, pcm[i - lag]) + pcm[i + lag];
+            xx += x * x;
+            xy += x * y;
+            yy += y * y;
+        }
+        if (xx < 1e-6 or yy - xy * xy / xx > xx * 0.002) return false;
+    }
+    return true;
+}
+test "modulation is distinct from speech harmonics" {
+    var pcm: [16000]f32 = undefined;
+    for (&pcm, 0..) |*x, i| {
+        const t = @as(f32, @floatFromInt(i));
+        x.* = @sin(t * 0.0864) * (0.6 + 0.4 * @sin(t * 0.00157));
+    }
+    try std.testing.expect(singleCarrier(&pcm));
+    for (&pcm, 0..) |*x, i| x.* += 0.2 * @sin(@as(f32, @floatFromInt(i)) * 0.1728);
+    try std.testing.expect(!singleCarrier(&pcm));
+}
+
+test "fricative contributes to command duration only before sustained speech" {
+    var pcm: [5600]f32 = undefined;
+    for (&pcm, 0..) |*x, i| x.* = if (i < 2080) (if (i % 3 == 0) @as(f32, -0.2) else 0.1) else @sin(@as(f32, @floatFromInt(i)) * 0.08);
+    var flags: [33]bool = @splat(false);
+    const rms: [33]f32 = @splat(0.1);
+    const a = std.testing.allocator;
+    for ([_]usize{ 0, 4, 15, 15 }, 0..) |n, k| {
+        @memset(flags[14..][0..n], true);
+        const spans = try regionsForAudio(a, &pcm, &rms, &flags, .{ .min_speech_ms = if (k == 3) 350 else 250 });
+        defer a.free(spans);
+        try std.testing.expectEqual(@as(usize, @intFromBool(k == 2)), spans.len);
+        try std.testing.expect(!flags[1]);
     }
 }
