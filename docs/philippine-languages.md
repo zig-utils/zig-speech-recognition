@@ -216,12 +216,15 @@ is the fastest one that is still usable. Cebuano stays far behind Filipino on
 every model because Whisper has no Cebuano training label. A LoRA adapter
 trained on FLEURS (below) brings `small` to 37.83% on the same clips.
 
-Models with a shallow decoder (`tiny`, `base` and `large-v3-turbo`, under
-12 decoder layers) always encode the full 30 s window. Trimming it to the
+Multilingual models with a shallow decoder (`tiny`, `base` and
+`large-v3-turbo`, under 12 decoder layers) always encode the full 30 s window. Trimming it to the
 speech made `large-v3-turbo` invent text, Greek letters included, and scored
 36.46% and 54.82% on these sets. `small` and larger still trim, but never
 below 8 s, because Whisper needs to see silence after a short phrase to
-stop. `--no-dynamic-ctx` forces the full window for every model.
+stop. English-only models keep a 3 s minimum, because their
+[recovery checks](recognition.md#full-context-for-uncertain-sentences)
+compare the trimmed reading with a full-context one. `--no-dynamic-ctx`
+forces the full window for every model.
 
 ## Adapting Whisper to Cebuano and Taglish with LoRA
 
