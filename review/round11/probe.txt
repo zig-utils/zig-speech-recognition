@@ -1,0 +1,252 @@
+score	en	a < b	a > b	true	true	2	3
+score	en	3 ≠ 4	3 = 4	true	true	2	3
+score	en	probability ≤ 2	probability ≥ 2	false	false	3	15
+score	en	1 + 2 = 3	1 + 2 3	true	true	3	6
+score	en	5 ± 2	5 2	false	false	3	5
+score	en	2^3	2 3	true	true	2	3
+score	en	4 ÷ 2	4 2	false	false	3	5
+score	en	a ∩ b	a ∪ b	false	false	3	5
+score	en	3‰	3	true	true	1	1
+score	en	10°	10	false	false	1	3
+score	en	<5%	>5%	true	true	2	3
+score	en	O− blood	O+ blood	false	false	2	8
+score	en	grade A-	grade A	true	true	2	7
+score	en	m³	m²	false	false	1	2
+score	en	ten °F	ten F	false	false	3	21
+score	en	Na⁺	Na	false	false	1	3
+score	en	H₂O	H2O	false	false	1	3
+score	en	paper № 5	paper number five	false	false	3	9
+score	en	dial *123#	dial 123	true	true	2	8
+score	en	issue #12	issue 12	true	true	2	8
+score	en	B♭	B	false	false	1	2
+score	en	f/2.8	f 2.8	true	true	2	5
+score	en	file /tmp/a	file tmp a	true	true	3	10
+score	en	x_y	x y	true	true	2	3
+score	en	v2.0.1	v2 0 1	false	false	1	6
+score	en	extension 004	extension 4	false	false	2	13
+score	en	gate 01	gate 1	false	false	2	7
+score	en	suite 07	suite 7	false	false	2	8
+score	en	account no. 0008	account no. 8	false	false	3	15
+score	en	serial A-007	serial A-7	false	false	3	13
+score	en	channel 03.0	channel 3	false	false	2	10
+score	en	ISBN 001234	ISBN 1234	false	false	2	11
+score	en	at 12:00:01	at 12 00 01	true	false	2	11
+score	en	1.2e-3	0.0012	false	false	2	7
+score	en	0.00001	zero point zero zero zero zero one	true	true	1	7
+score	en	negative zero	zero	false	false	1	2
+score	en	minus 12 to minus 5	-12 to -5	true	true	3	9
+score	en	4 x 6	four by six	false	false	3	5
+score	en	7:3 ratio	seven to three ratio	false	false	2	9
+score	en	a 12:00–13:00 slot	a noon to one pm slot	false	false	6	21
+score	en	17 hundred hours	17:00	false	false	2	10
+score	en	7 p.m. UTC	19:00 UTC	false	true	2	9
+score	en	6:45	a quarter of seven	false	false	1	4
+score	en	twenty past midnight	00:20	false	false	3	12
+score	en	May 22nd, 2025	the twenty second of May twenty twenty five	false	false	3	11
+score	en	Monday the 2nd	Monday the second	true	true	3	14
+score	en	2025-12-31	December thirty first twenty twenty five	false	false	5	16
+score	en	the 1980s	the eighties	false	false	2	9
+score	en	a dozen	12	false	false	2	7
+score	en	a couple of days	two days	false	false	4	16
+score	en	three and a quarter hours	3.25 hours	false	true	2	10
+score	en	⅕	one fifth	false	false	1	1
+score	en	⅐	one seventh	false	false	1	1
+score	en	1⁄2	one half	false	false	2	3
+score	en	5 1/2 ft	five and a half feet	false	true	2	8
+score	en	$1.2 million	one point two million dollars	true	true	2	15
+score	en	$2k	two thousand dollars	false	false	2	10
+score	en	¥500	five hundred yen	false	false	1	4
+score	en	₹120	one hundred twenty rupees	false	false	1	4
+score	en	$3.50/hr	three dollars fifty per hour	false	false	5	21
+score	en	£2.50	two pounds and fifty pence	true	true	4	17
+score	en	€0,50	fifty euro cents	false	false	2	10
+score	en	50 bp	fifty basis points	false	false	2	5
+score	en	20–30%	twenty to thirty percent	false	true	4	10
+score	en	1.5 GB	one point five gigabytes	false	false	2	6
+score	en	16 kHz	sixteen kilohertz	false	false	2	6
+score	en	20 ms	twenty milliseconds	false	false	2	5
+score	en	8 Mbps	eight megabits per second	false	false	2	6
+score	en	25 fps	twenty five frames per second	false	false	2	6
+score	en	10 dB	ten decibels	false	false	2	5
+score	en	250 mL	two hundred fifty milliliters	false	false	2	6
+score	en	2 kg/m²	two kilograms per square meter	false	false	3	14
+score	en	100 sq ft	one hundred square feet	false	false	3	9
+score	en	90° clockwise	ninety degrees clockwise	false	false	2	13
+score	en	2 h 30 min	two hours thirty minutes	false	false	4	10
+score	en	3′ 4″	three feet four inches	false	false	2	3
+score	en	2× faster	twice as fast	false	false	2	9
+score	en	e.g. cats	for example cats	false	false	2	7
+score	en	vs. the rest	versus the rest	false	false	3	11
+score	en	5 Main Rd.	five Main Road	false	false	3	9
+score	en	Mt. Everest	Mount Everest	false	false	2	10
+score	en	Prof. Jones	Professor Jones	false	false	2	10
+score	en	Dept. of Art	Department of Art	false	false	3	11
+score	en	No. 3	number three	false	false	2	4
+score	en	U.K.'s	UK's	false	true	1	4
+score	en	I’m gonna go	I am going to go	true	true	5	16
+score	en	what're you doing	what are you doing	false	false	3	17
+score	en	mustn't	must not	false	false	1	7
+score	en	he’d been	he had been	false	true	3	11
+score	en	he'd better	he had better	false	false	2	11
+score	en	they'd have gone	they would have gone	false	false	3	16
+score	en	shouldn’t’ve	should not have	true	true	3	15
+score	en	y'all'd	you all would	false	false	1	7
+score	en	o’neill	o'neill	true	true	1	7
+score	en	[cough] hello	hello	false	false	2	11
+score	en	[music fades] ok	ok	false	false	3	14
+score	en	[music]hi[/music]	hi	false	false	2	8
+score	en	it is (noise)	it is	false	true	2	5
+score	en	R&D	research and development	false	false	3	7
+score	en	rock ’n’ roll	rock and roll	false	false	3	11
+score	en	🌞	🌧	false	false	1	1
+score	en	👍 yes	👎 yes	false	false	2	5
+score	en	✈ flight 🚆	train flight plane	false	false	3	10
+score	fr	cœur	coeur	false	false	1	4
+score	fr	école	école	true	true	1	5
+score	de	schön	schön	true	true	1	5
+score	es	mañana	mañana	true	true	1	6
+score	vi	tôi	tôi	true	true	1	3
+score	tr	IĞDIR	ığdır	true	true	1	5
+score	el	ΑΘΉΝΑ	ΑΘΉΝΑ	true	true	1	5
+score	hi	क़लम	क़लम	true	true	1	4
+score	bn	একুশ	একুশ	true	true	1	4
+score	ar	أحمد	أحمد	true	true	1	4
+score	ar	كِتاب	كتاب	false	false	1	5
+score	he	שָׁלוֹם	שלום	false	false	1	7
+score	fa	می‌روم	میروم	false	false	1	6
+score	ko	ㅎㅏㄴ	한	false	false	1	3
+score	ja	時々	時時	false	false	1	1
+score	ja	ヴァイオリン	バイオリン	false	false	1	6
+score	zh	兩個	两个	false	false	1	2
+score	zh	〇一二	012	false	false	1	2
+score	ja	１２時３０分	12時30分	true	true	1	6
+score	zh	汉语	漢語	false	false	1	2
+score	th	น้ำ	น้ํา	false	false	1	3
+score	fr	1,25 €	un euro et vingt-cinq centimes	false	false	2	6
+score	de	zwei	2	false	false	1	4
+score	es	veintiuno	21	false	false	1	9
+score	en-IN	two lakh	200000	false	false	2	6
+score	en-IN	one crore	10000000	false	false	2	7
+score	en	1️⃣	1	false	false	1	3
+score	en	ﬂight	flight	true	true	1	6
+score	en	𝚃𝚎𝚜𝚝	test	false	false	1	4
+score	en	Ⅳ	IV	false	false	1	1
+score	en	ⓐ	a	false	false	1	1
+score	en	½	1/2	false	true	1	3
+score	en	½	2	false	false	1	3
+score	en	⑩	10	false	false	1	1
+score	en	thirty‐four	34	true	true	1	2
+score	en	U․S․A․	USA	false	false	3	5
+score	en	word…word	word word	true	true	2	9
+score	en	sun\moon	sun moon	true	true	2	8
+mask	phone	Call (202) 555-0146 ext. one two	Call [REDACTED:PHONE]	Call [REDACTED:PHONE]
+mask	phone	Mobile +1 (202) 555-0147, extension #34	Mobile [REDACTED:PHONE], extension #34	Mobile [REDACTED:PHONE], extension #34
+mask	phone	Text 202‑555‑0145 now	Text [REDACTED:PHONE] now	Text [REDACTED:PHONE] now
+mask	phone	Office 202–555–0142	Office [REDACTED:PHONE]	Office [REDACTED:PHONE]
+mask	phone	Main 202 555 0141	Main [REDACTED:PHONE]	Main [REDACTED:PHONE]
+mask	phone	Phone ２０２５５５０１４０	Phone [REDACTED:PHONE]	Phone [REDACTED:PHONE]
+mask	phone	Call 202/555/0144	Call [REDACTED:PHONE]	Call [REDACTED:PHONE]
+mask	phone	Tel: (020) 7946 0123	Tel: (020) 7946 0123	Tel: (020) 7946 0123
+mask	phone	Call toll free one eight hundred five five five zero one four seven	Call toll free one eight hundred five five five zero one four seven	Call toll free one eight hundred five five five zero one four seven
+mask	phone	Call two oh two five five five oh one four oh	Call [REDACTED:PHONE]	Call [REDACTED:PHONE]
+mask	phone	Phone two zero two triple five zero one four six	Phone [REDACTED:PHONE]	Phone [REDACTED:PHONE]
+mask	phone	Call two zero two, five five five, zero fourteen	Call [REDACTED:PHONE] fourteen	Call [REDACTED:PHONE] fourteen
+mask	phone	Direct line two zero two five five five oh one four six, then press 2	Direct line two zero two five five five oh one four six, then press 2	Direct line two zero two five five five oh one four six, then press 2
+mask	phone	Phone 202-555-0140 followed by 9	Phone [REDACTED:PHONE] followed by 9	Phone [REDACTED:PHONE] followed by 9
+mask	phone	Call 202 555 0140 or 0141	Call [REDACTED:PHONE] or 0141	Call [REDACTED:PHONE] or 0141
+mask	phone	Phone 2025550140#44	Phone [REDACTED:PHONE]	Phone [REDACTED:PHONE]
+mask	phone	Phone 202 555 0140, ext: 12345	Phone [REDACTED:PHONE]	Phone [REDACTED:PHONE]
+mask	phone	Dial 202 555 0140 extension nine, then four	Dial [REDACTED:PHONE], then four	Dial [REDACTED:PHONE], then four
+mask	phone	The software version is 20250101	The software version is 20250101	The software version is 20250101
+mask	phone	Reference number 2024123456	Reference number [REDACTED:PHONE]	Reference number [REDACTED:PHONE]
+mask	phone	Ticket ID 10485760	Ticket ID 10485760	Ticket ID 10485760
+mask	phone	Counted 12,345,678 objects	Counted 12,345,678 objects	Counted 12,345,678 objects
+mask	phone	Production rose by 12345678 units	Production rose by 12345678 units	Production rose by 12345678 units
+mask	phone	Unix time 1700000000 seconds	Unix time [REDACTED:PHONE] seconds	Unix time [REDACTED:PHONE] seconds
+mask	ssn	Social is 123–45–6789	Social is [REDACTED:SSN]	Social is [REDACTED:SSN]
+mask	ssn	SSN １２３ー４５ー６７８９	SSN １２３ー４５ー６７８９	SSN １２３ー４５ー６７８９
+mask	ssn	SSN is one twenty three forty five sixty seven eighty nine	SSN is one twenty three forty five sixty seven eighty nine	SSN is one twenty three forty five sixty seven eighty nine
+mask	ssn	Social security no. 123 45 6789	Social security no. [REDACTED:SSN]	Social security no. [REDACTED:SSN]
+mask	ssn	Soc. Sec. # 123-45-6789	Soc. Sec. # [REDACTED:SSN]	Soc. Sec. # [REDACTED:SSN]
+mask	ssn	SSN XXX-XX-0123	SSN XXX-XX-0123	SSN XXX-XX-0123
+mask	ssn	My SSN is 123 45 6789 and hers is 321 54 9876	My SSN is [REDACTED:SSN] and hers is [REDACTED:SSN]	My SSN is [REDACTED:SSN] and hers is [REDACTED:SSN]
+mask	ssn	SSN 123 45 6789. Next step 3	SSN [REDACTED:SSN]. Next step 3	SSN [REDACTED:SSN]. Next step 3
+mask	ssn	Social security number is one two three dash four five dash six seven eight nine	Social security number is one two three dash four five dash six seven eight nine	Social security number is one two three dash four five dash six seven eight nine
+mask	card	Card 4111 1111 1111 1111 security code 123	Card [REDACTED:CARD] security code [REDACTED:CARD]	Card [REDACTED:CARD] security code [REDACTED:CARD]
+mask	card	Card 4111 1111 1111 1111 C V V 123	Card [REDACTED:CARD] C V V 123	Card [REDACTED:CARD] C V V 123
+mask	card	Card 4111 1111 1111 1111 CVV: one two three	Card [REDACTED:CARD] CVV: [REDACTED:CARD]	Card [REDACTED:CARD] CVV: [REDACTED:CARD]
+mask	card	Card 4111 1111 1111 1111 valid through 12/30	Card [REDACTED:CARD] valid through 12/30	Card [REDACTED:CARD] valid through 12/30
+mask	card	Card 4111 1111 1111 1111 exp 01/29, CVC 123	Card [REDACTED:CARD] exp 01/29, CVC 123	Card [REDACTED:CARD] exp 01/29, CVC 123
+mask	card	Card 4111 1111 1111 1111 expiry twelve twenty nine	Card [REDACTED:CARD] expiry twelve twenty nine	Card [REDACTED:CARD] expiry twelve twenty nine
+mask	card	Card ending in 1111	Card ending in 1111	Card ending in 1111
+mask	card	Card 4111 1111 1111 1111	Card [REDACTED:CARD]	Card [REDACTED:CARD]
+mask	card	Card 4111-1111-1111-1111. Second card 5555 5555 5555 4444	Card [REDACTED:CARD]. Second card [REDACTED:CARD]	Card [REDACTED:CARD]. Second card [REDACTED:CARD]
+mask	card	Card number 4111111111111111, code on the back is 123	Card number [REDACTED:CARD], code on the back is 123	Card number [REDACTED:CARD], code on the back is 123
+mask	card	Card 4111 1111 1111 1111, PIN 0123	Card [REDACTED:CARD], PIN 0123	Card [REDACTED:CARD], PIN 0123
+mask	ip	My IP is 2001:db8::1	My IP is [REDACTED:IP]	My IP is [REDACTED:IP]
+mask	ip	My IP is ::ffff:192.0.2.1	My IP is [REDACTED:IP]	My IP is [REDACTED:IP]
+mask	ip	IP address 192 dot o dot 2 dot 1	IP address 192 dot o dot 2 dot 1	IP address 192 dot o dot 2 dot 1
+mask	ip	IP address 192.0.2.15:8000	IP address [REDACTED:IP]:8000	IP address [REDACTED:IP]:8000
+mask	ip	IP address 192 dot zero dot two dot one slash twenty four	IP address [REDACTED:IP] slash twenty four	IP address [REDACTED:IP] slash twenty four
+mask	ip	IP 192.0.2.1/24	IP [REDACTED:IP]/24	IP [REDACTED:IP]/24
+mask	ip	version 1.2.3.4	version [REDACTED:IP]	version [REDACTED:IP]
+mask	ip	Package version one dot two dot three dot four	Package version one dot two dot three dot four	Package version one dot two dot three dot four
+mask	email	Address first dash last at example dot com	Address [REDACTED:EMAIL]	Address [REDACTED:EMAIL]
+mask	email	Address alex hyphen ray at example dot com	Address [REDACTED:EMAIL]	Address [REDACTED:EMAIL]
+mask	email	Email sam at example dash group dot com	Email [REDACTED:EMAIL]	Email [REDACTED:EMAIL]
+mask	email	Email sam at example dot co dot nz	Email [REDACTED:EMAIL]	Email [REDACTED:EMAIL]
+mask	email	Contact alex at example dot technology	Contact [REDACTED:EMAIL]	Contact [REDACTED:EMAIL]
+mask	email	Email sam at example dot com or kim at example dot net	Email [REDACTED:EMAIL] or [REDACTED:EMAIL]	Email [REDACTED:EMAIL] or [REDACTED:EMAIL]
+mask	email	Contact sam at example period org	Contact sam at example period org	Contact sam at example period org
+mask	email	Email sam at example dot org and cc Pat	Email [REDACTED:EMAIL] and cc Pat	Email [REDACTED:EMAIL] and cc Pat
+mask	email	Email sam@exämple.org	Email [REDACTED:EMAIL]	Email [REDACTED:EMAIL]
+mask	email	Email δοκιμή@example.org	Email [REDACTED:EMAIL]	Email [REDACTED:EMAIL]
+mask	email	Email 列子@example.org	Email [REDACTED:EMAIL]	Email [REDACTED:EMAIL]
+mask	email	My address is «sam@example.org».	My address is [REDACTED:EMAIL]».	My address is [REDACTED:EMAIL]».
+mask	email	Email o'brien@example.org	Email [REDACTED:EMAIL]	Email [REDACTED:EMAIL]
+mask	email	Send to sam @ example . org	Send to [REDACTED:EMAIL]	Send to [REDACTED:EMAIL]
+mask	email	Write to sam (at) example (dot) org	Write to sam (at) example (dot) org	Write to sam (at) example (dot) org
+mask	email	Email foo@example.org;bar@example.org	Email [REDACTED:EMAIL];[REDACTED:EMAIL]	Email [REDACTED:EMAIL];[REDACTED:EMAIL]
+mask	email	Reach me at first dot last at example dot org	Reach [REDACTED:EMAIL]	Reach [REDACTED:EMAIL]
+mask	email	We looked at version dot two	We looked at version dot two	We looked at version dot two
+mask	url	Open example.org:8443/help	Open [REDACTED:URL]:8443/help	Open [REDACTED:URL]:8443/help
+mask	url	Visit https://example.org/docs?a=1&b=2, then return	Visit [REDACTED:URL], then return	Visit [REDACTED:URL], then return
+mask	url	Open example.org?key=blue	Open [REDACTED:URL]?key=blue	Open [REDACTED:URL]?key=blue
+mask	url	Open example.org#guide	Open [REDACTED:URL]#guide	Open [REDACTED:URL]#guide
+mask	url	Read www.example.org,then return	Read [REDACTED:URL],then return	Read [REDACTED:URL],then return
+mask	url	Visit docs.example.org/index.html.	Visit [REDACTED:URL].	Visit [REDACTED:URL].
+mask	url	Read [this](https://example.org/a(b)).	Read [this]([REDACTED:URL]).	Read [this]([REDACTED:URL]).
+mask	url	Visit example dot net forward slash faq	Visit [REDACTED:URL] forward slash faq	Visit [REDACTED:URL] forward slash faq
+mask	url	Open https://example.org/用户手册。继续	Open [REDACTED:URL]。继续	Open [REDACTED:URL]。继续
+mask	url	Look at example dot org slash getting dash started	Look at example dot org slash getting dash started	[REDACTED:EMAIL] slash getting dash started
+mask	url	Visit https://[2001:db8::1]/help	Visit [REDACTED:URL]	Visit [REDACTED:URL]
+mask	url	Visit example dot org question mark topic equals blue	Visit [REDACTED:URL] question mark topic equals blue	Visit [REDACTED:URL] question mark topic equals blue
+mask	dob	DOB 2001-02-03T00:00:00	DOB [REDACTED:DOB]T00:00:00	DOB [REDACTED:DOB]T00:00:00
+mask	dob	Date of birth 31/12/2000	Date of birth [REDACTED:DOB]	Date of birth [REDACTED:DOB]
+mask	dob	Born 2000.12.31	Born [REDACTED:DOB]	Born [REDACTED:DOB]
+mask	dob	Birthday 3 Feb '05	Birthday 3 Feb '05	Birthday 3 Feb '05
+mask	dob	Born on Feb. 3rd, 2005	Born on [REDACTED:DOB]	Born on [REDACTED:DOB]
+mask	dob	DOB February third two thousand five	DOB February third two thousand five	DOB February third two thousand five
+mask	dob	DOB is August 21 1998	DOB is [REDACTED:DOB]	DOB is [REDACTED:DOB]
+mask	dob	Date of birth is the twenty first of August nineteen ninety eight	Date of birth is the twenty first of August nineteen ninety eight	Date of birth is the twenty first of August nineteen ninety eight
+mask	dob	DOB 02 29 2000	DOB 02 29 2000	DOB 02 29 2000
+mask	dob	DOB 31st of December, 2000	DOB [REDACTED:DOB]	DOB [REDACTED:DOB]
+mask	dob	Birthday on 20000229	Birthday on 20000229	Birthday on 20000229
+mask	dob	Born in 2000 on April 18	Born in 2000 on April 18	Born in 2000 on April 18
+mask	dob	DOB 2000年12月31日	DOB 2000年12月31日	DOB 2000年12月31日
+mask	dob	DOB 12-31-00	DOB [REDACTED:DOB]	DOB [REDACTED:DOB]
+mask	dob	Birthday 29 February 2100	Birthday 29 February 2100	Birthday 29 February 2100
+mask	dob	Booked from March 3 to March 5, 2027	Booked from March 3 to [REDACTED:DOB]	Booked from March 3 to [REDACTED:DOB]
+render	txt	"Example\n"
+render	json	"{\"text\":\"Example\"}\n"
+render	verbose_json	"{\"task\":\"transcribe\",\"language\":\"en\",\"language_probability\":1.0000,\"segment_count\":5,\"duration\":360000.100,\"processing_ms\":1,\"rtf\":0.0000,\"timings\":{\"expanded_ms\":0.00,\"expanded_passes\":0,\"joint_searches\":0,\"joint_beam_size\":0,\"low_confidence_windows\":0,\"expanded_encode_ms\":0.00,\"expanded_decode_ms\":0.00,\"early_boundary_retries\":0,\"implausible_text_retries\":0,\"quality_retries\":0,\"loop_retries\":0,\"expanded_sampling_schedules\":0,\"expanded_beam_size\":1,\"expanded_best_of\":1,\"expanded_initial_temperature\":0,\"wall_ms\":0.00,\"input_ms\":0.00,\"queue_ms\":0.00,\"dispatch_ms\":0.00,\"reacquire_ms\":0.00,\"inference_ms\":0.00,\"publish_ms\":0.00,\"vad_ms\":0.00,\"mel_ms\":0.00,\"encode_ms\":0.00,\"cross_kv_ms\":0.00,\"decode_ms\":0.00,\"align_ms\":0.00,\"diarize_ms\":0.00,\"draft_ms\":0.00,\"retry_ms\":0.00,\"other_ms\":0.00},\"text\":\"Example\",\"segments\":[{\"id\":0,\"start\":0.001,\"end\":0.008,\"text\":\"**bold** → <i>one</i> & two\",\"confidence_version\":1,\"confidence_available\":true,\"confidence_logprob\":0.0000,\"speaker\":\"SPEAKER_00\",\"avg_logprob\":0.0000,\"compression_ratio\":1.000,\"no_speech_prob\":0.0000},{\"id\":1,\"start\":0.009,\"end\":0.099,\"text\":\"a\\tb\\nc\\n\\n2\\n00:01:23.456 --> 00:01:24.789\",\"confidence_version\":1,\"confidence_available\":true,\"confidence_logprob\":0.0000,\"speaker\":\"SPEAKER_01\",\"avg_logprob\":0.0000,\"compression_ratio\":1.000,\"no_speech_prob\":0.0000},{\"id\":2,\"start\":0.100,\"end\":0.101,\"text\":\"[REDACTED:PHONE]\",\"display_end_ms\":500,\"confidence_version\":1,\"confidence_available\":false,\"confidence_logprob\":null,\"speaker\":\"SPEAKER_01\",\"avg_logprob\":0.0000,\"compression_ratio\":1.000,\"no_speech_prob\":0.0000},{\"id\":3,\"start\":0.101,\"end\":0.500,\"text\":\"\",\"redaction_continuation\":true,\"confidence_version\":1,\"confidence_available\":false,\"confidence_logprob\":null,\"speaker\":\"SPEAKER_01\",\"avg_logprob\":0.0000,\"compression_ratio\":1.000,\"no_speech_prob\":0.0000},{\"id\":4,\"start\":359999.999,\"end\":360000.015,\"text\":\"[00:02.50]   あいうえお日曜日   👩‍🔬\",\"confidence_version\":1,\"confidence_available\":true,\"confidence_logprob\":0.0000,\"avg_logprob\":0.0000,\"compression_ratio\":1.000,\"no_speech_prob\":0.0000}]}\n"
+render	jsonl	"{\"id\":0,\"start\":0.001,\"end\":0.008,\"text\":\"**bold** → <i>one</i> & two\",\"confidence_version\":1,\"confidence_available\":true,\"confidence_logprob\":0.0000,\"speaker\":\"SPEAKER_00\",\"avg_logprob\":0.0000,\"compression_ratio\":1.000,\"no_speech_prob\":0.0000}\n{\"id\":1,\"start\":0.009,\"end\":0.099,\"text\":\"a\\tb\\nc\\n\\n2\\n00:01:23.456 --> 00:01:24.789\",\"confidence_version\":1,\"confidence_available\":true,\"confidence_logprob\":0.0000,\"speaker\":\"SPEAKER_01\",\"avg_logprob\":0.0000,\"compression_ratio\":1.000,\"no_speech_prob\":0.0000}\n{\"id\":2,\"start\":0.100,\"end\":0.101,\"text\":\"[REDACTED:PHONE]\",\"display_end_ms\":500,\"confidence_version\":1,\"confidence_available\":false,\"confidence_logprob\":null,\"speaker\":\"SPEAKER_01\",\"avg_logprob\":0.0000,\"compression_ratio\":1.000,\"no_speech_prob\":0.0000}\n{\"id\":3,\"start\":0.101,\"end\":0.500,\"text\":\"\",\"redaction_continuation\":true,\"confidence_version\":1,\"confidence_available\":false,\"confidence_logprob\":null,\"speaker\":\"SPEAKER_01\",\"avg_logprob\":0.0000,\"compression_ratio\":1.000,\"no_speech_prob\":0.0000}\n{\"id\":4,\"start\":359999.999,\"end\":360000.015,\"text\":\"[00:02.50]   あいうえお日曜日   👩‍🔬\",\"confidence_version\":1,\"confidence_available\":true,\"confidence_logprob\":0.0000,\"avg_logprob\":0.0000,\"compression_ratio\":1.000,\"no_speech_prob\":0.0000}\n"
+render	md	"# Transcript\n\n- **Language**: `en` (100.0%)\n- **Duration**: 360000.10s\n- **RTF**: 0.000\n\n### SPEAKER_00\n\n- **`[00:00.001]`** \\*\\*bold\\*\\* → \\<i\\>one\\</i\\> \\& two\n### SPEAKER_01\n\n- **`[00:00.009]`** a\tb<br>\n  c<br>\n  <br>\n  2<br>\n  00:01:23.456 \\-\\-\\> 00:01:24.789\n- **`[00:00.100]`** \\[REDACTED:PHONE\\]\n- **`[00:00.101]`** \n\n### Unknown\n\n- **`[5999:59.999]`** \\[00:02.50\\]   あいうえお日曜日   👩‍🔬\n"
+render	html	"<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n<title>Transcript — zig-speech-recognition</title>\n<style>\n:root{--bg:#0f1117;--fg:#e6edf3;--mut:#8b949e;--card:#161b22;--bd:#30363d;--acc:#58a6ff}\nbody{font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--fg);max-width:860px;margin:2rem auto;padding:0 1rem;line-height:1.6}\nheader{display:flex;flex-wrap:wrap;gap:1rem;align-items:center;justify-content:space-between;border-bottom:1px solid var(--bd);padding-bottom:1rem;margin-bottom:1.25rem}\n.meta{color:var(--mut);font-size:.9rem}\ninput,select{background:var(--card);color:var(--fg);border:1px solid var(--bd);border-radius:8px;padding:.45rem .8rem}\ninput{width:200px}\nbutton{background:var(--card);color:var(--fg);border:1px solid var(--bd);border-radius:8px;padding:.45rem .75rem;cursor:pointer;font-size:.85rem}\nbutton:hover{border-color:var(--acc);color:var(--acc)}\n.tools{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center}\n.seg{background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:.85rem 1rem;margin-bottom:.75rem}\n.ts{font-family:ui-monospace,monospace;font-size:.82rem;color:var(--acc);margin-right:.6rem}\n.spk{display:inline-block;font-size:.75rem;font-weight:600;padding:.1rem .5rem;border-radius:999px;background:#1f6feb33;color:#79c0ff;margin-right:.5rem}\n.w{cursor:default;border-radius:3px;padding:0 1px}.w:hover{background:#388bfd33}\n.w-low{border-bottom:1px dotted #f85149}.w-med{border-bottom:1px dotted #d29922}\n</style></head><body><header><div><h1 style=\"margin:0;font-size:1.25rem\">Transcript</h1><div class=\"meta\">Language: <b>en</b> (100.0%) &middot; Duration: <b>360000.10s</b> &middot; Processing: <b>1ms</b> (<b>RTF 0.000</b>)</div></div><div class=\"tools\"><input aria-label=\"Filter transcript\" id=\"q\" type=\"search\" placeholder=\"Filter transcript...\" oninput=\"flt()\"><select aria-label=\"Filter by speaker\" id=\"spk\" onchange=\"flt()\"><option value=\"\">All speakers</option><option value=\"unknown\">Unknown</option><option value=\"SPEAKER_00\">SPEAKER_00</option><option value=\"SPEAKER_01\">SPEAKER_01</option></select><button onclick=\"copyTranscript(this)\">Copy</button>\n<button onclick=\"dl('transcript.txt',text()+'\\n')\">TXT</button>\n<button data-timed onclick=\"downloadSrt()\">SRT</button>\n<output id=\"count\" aria-live=\"polite\"></output><span id=\"status\" role=\"status\"></span>\n</div></header><main dir=\"auto\" lang=\"en\" data-text=\"Example\">\n<article dir=\"ltr\" class=\"seg\" data-srt=\"1\n00:00:00,001 --&gt; 00:00:00,008\n[SPEAKER_00] **bold** → &amp;lt;i&amp;gt;one&amp;lt;/i&amp;gt; &amp;amp; two\n\n\" data-spk=\"SPEAKER_00\"><span class=\"ts\">00:00.001 &rarr; 00:00.008</span><span class=\"spk\">SPEAKER_00</span><bdi dir=\"auto\">**bold** → &lt;i&gt;one&lt;/i&gt; &amp; two</bdi></article>\n<article dir=\"ltr\" class=\"seg\" data-srt=\"1\n00:00:00,009 --&gt; 00:00:00,099\n[SPEAKER_01]\na b\nc\n2\n00:01:23.456 --&amp;gt; 00:01:24.789\n\n\" data-spk=\"SPEAKER_01\"><span class=\"ts\">00:00.009 &rarr; 00:00.099</span><span class=\"spk\">SPEAKER_01</span><bdi dir=\"auto\">a\tb\nc\n\n2\n00:01:23.456 --&gt; 00:01:24.789</bdi></article>\n<article dir=\"ltr\" class=\"seg\" data-srt=\"1\n00:00:00,100 --&gt; 00:00:00,500\n[SPEAKER_01] [REDACTED:PHONE]\n\n\" data-spk=\"SPEAKER_01\"><span class=\"ts\">00:00.100 &rarr; 00:00.500</span><span class=\"spk\">SPEAKER_01</span><small title=\"Recognition confidence unavailable\">Confidence unavailable</small> <bdi dir=\"auto\">[REDACTED:PHONE]</bdi></article>\n<article dir=\"ltr\" class=\"seg\" data-srt=\"1\n99:59:59,999 --&gt; 100:00:00,015\n[00:02.50] あいうえお日曜日 👩‍🔬\n\n\" data-spk=\"unknown\"><span class=\"ts\">5999:59.999 &rarr; 6000:00.015</span><bdi dir=\"auto\">[00:02.50]   あいうえお日曜日   👩‍🔬</bdi></article>\n</main><script>\nconst rows=[...document.querySelectorAll('.seg')]\nconst fold=s=>s.normalize('NFC').toLowerCase().replaceAll('ß','ss').replaceAll('ς','σ').normalize('NFC')\n// Index the original text once, excluding accessible timing labels.\nfor(const row of rows){\n  const body=row.querySelector('bdi')\n  row.dataset.text=Array.from(body.childNodes,n=>n.nodeType===3?n.data:n.lastChild?.textContent||'').join('')\n}\nconst searchText=rows.map(e=>fold(e.dataset.text))\nfor(const row of rows){\n  if(!row.querySelector('.w'))continue\n  const details=document.createElement('details'),title=document.createElement('summary')\n  title.textContent='Word timing and confidence'\n  details.append(title)\n  details.ontoggle=()=>{\n    if(!details.open||details.childElementCount>1)return\n    const list=document.createElement('ol')\n    for(const word of row.querySelectorAll('.w')){\n      const item=document.createElement('li')\n      item.textContent=word.textContent+' · '+word.title\n      list.append(item)\n    }\n    details.append(list)\n  }\n  row.append(details)\n}\nfunction vis(){return rows.filter(e=>e.style.display!=='none')}\nfunction flt(){\n  const v=fold(document.getElementById('q').value),s=document.getElementById('spk')?.value||''\n  let count=0\n  rows.forEach((e,i)=>{\n    const show=searchText[i].includes(v)&&(!s||e.dataset.spk===s)\n    if(show)count++\n    const display=show?'':'none'\n    if(e.style.display!==display)e.style.display=display\n  })\n  for(const b of document.querySelectorAll('header button'))b.disabled=(count===0&&('timed' in b.dataset||!text()))||b.dataset.copying==='1'\n  document.getElementById('count').textContent=count+' of '+rows.length+' segments'\n}\nfunction text(){\n  if(!document.getElementById('q').value&&!document.getElementById('spk')?.value)return document.querySelector('main').dataset.text\n  const shown=vis()\n  if(rows.length&&shown.length===rows.length)return document.querySelector('main').dataset.text\n  return shown.map(e=>e.dataset.text).join('\\n')\n}\nasync function copyTranscript(button){\n  const status=document.getElementById('status')\n  if(!text())return\n  button.disabled=true;button.dataset.copying=\"1\"\n  status.textContent=''\n  try{await navigator.clipboard.writeText(text());status.textContent='Copied'}\n  catch{status.textContent='Unable to copy. Download TXT instead.'}\n  finally{delete button.dataset.copying;button.disabled=!text()}\n}\nfunction downloadSrt(){\n  if(!vis().length)return\n  let i=0\n  const cues=vis().flatMap(e=>e.dataset.srt.split('\\n\\n')).filter(Boolean)\n  dl('transcript.srt',cues.map(c=>c.replace(/^\\d+\\n/,()=>++i+'\\n')+'\\n\\n').join(''))\n}\nflt()\nfunction dl(n,c){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([c],{type:'text/plain;charset=utf-8'}));a.download=n;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}\n</script></body></html>\n"
+render	srt	"1\n00:00:00,001 --> 00:00:00,008\n[SPEAKER_00] **bold** → &lt;i&gt;one&lt;/i&gt; &amp; two\n\n2\n00:00:00,009 --> 00:00:00,099\n[SPEAKER_01]\na b\nc\n2\n00:01:23.456 --&gt; 00:01:24.789\n\n3\n00:00:00,100 --> 00:00:00,500\n[SPEAKER_01] [REDACTED:PHONE]\n\n4\n99:59:59,999 --> 100:00:00,015\n[00:02.50] あいうえお日曜日 👩‍🔬\n\n"
+render	vtt	"WEBVTT\n\n00:00:00.001 --> 00:00:00.008\n<v SPEAKER_00>**bold** → &lt;i&gt;one&lt;/i&gt; &amp; two</v>\n\n00:00:00.009 --> 00:00:00.099\n<v SPEAKER_01>a b\nc\n2\n00:01:23.456 --&gt; 00:01:24.789</v>\n\n00:00:00.100 --> 00:00:00.500\n<v SPEAKER_01>[REDACTED:PHONE]</v>\n\n99:59:59.999 --> 100:00:00.015\n[00:02.50] あいうえお日曜日 👩‍🔬\n\n"
+render	tsv	"start\tend\ttext\n1\t8\t**bold** → <i>one</i> & two\n9\t99\ta b c  2 00:01:23.456 --> 00:01:24.789\n100\t101\t[REDACTED:PHONE]\n101\t500\t\n359999999\t360000015\t[00:02.50]   あいうえお日曜日   👩‍🔬\n"
+render	tsv_speakers	"start_ms\tend_ms\tspeaker\ttext\n1\t8\tSPEAKER_00\t**bold** → <i>one</i> & two\n9\t99\tSPEAKER_01\ta b c  2 00:01:23.456 --> 00:01:24.789\n100\t101\tSPEAKER_01\t[REDACTED:PHONE]\n101\t500\tSPEAKER_01\t\n359999999\t360000015\t\t[00:02.50]   あいうえお日曜日   👩‍🔬\n"
+render	csv	"start_ms,end_ms,speaker,avg_logprob,text\n1,8,SPEAKER_00,0.0000,\"**bold** → <i>one</i> & two\"\n9,99,SPEAKER_01,0.0000,\"a\tb c  2 00:01:23.456 --> 00:01:24.789\"\n100,101,SPEAKER_01,,\"[REDACTED:PHONE]\"\n101,500,SPEAKER_01,,\"\"\n359999999,360000015,,0.0000,\"[00:02.50]   あいうえお日曜日   👩‍🔬\"\n"
+render	lrc	"[00:00.00]**bold** → <i>one</i> & two a\tb c 2 00:01:23.456 --> 00:01:24.789\n[00:00.10]⁠[REDACTED:PHONE] \n[5999:59.99]⁠[00:02.50]   あいうえお日曜日   👩‍🔬\n"
+render	ass	"[Script Info]\nScriptType: v4.00+\nPlayResX: 1920\nPlayResY: 1080\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,Arial,48,&H00FFFFFF,&H0000FFFF,&H00000000,&H64000000,0,0,0,0,100,100,0,0,1,2,1,2,40,40,40,1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:00.00,0:00:00.09,Default,SPEAKER_00,0,0,0,,**bold** → <i>one</i> & two\\NSPEAKER_01: a\tb\\Nc\\N\\N2\\N00:01:23.456 --> 00:01:24.789\nDialogue: 0,0:00:00.10,0:00:00.50,Default,SPEAKER_01,0,0,0,,[REDACTED:PHONE]\nDialogue: 0,99:59:59.99,100:00:00.01,Default,,0,0,0,,[00:02.50]   あいうえお日曜日   👩‍🔬\n"

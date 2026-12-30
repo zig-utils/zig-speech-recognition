@@ -1,0 +1,206 @@
+Rank,Priority,Area,Finding,Source,Verification,Scope
+1,P1,Scoring,Keep the direction of strict comparisons,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L1,Contextual score preserves the distinction.
+2,P1,Scoring,Distinguish equality from inequality,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L2,Contextual score preserves the distinction.
+3,P1,Scoring,Preserve per mille as a scale,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L9,Contextual score preserves the distinction.
+4,P1,Scoring,Retain keypad control characters,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L19,Contextual score preserves the distinction.
+5,P1,Language,Expand negated modal verbs consistently,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L88,Contextual score accepts the paired reading.
+6,P1,Redaction,Consume a hash-prefixed extension,src/decode/redact.zig,review/round11/after/policies.txt#L3,Targeted and combined categories at every tested chunk width.
+7,P1,Redaction,Recognize a telephone label followed by a UK trunk code,src/decode/redact.zig,review/round11/after/policies.txt#L15,Targeted and combined categories at every tested chunk width.
+8,P1,Redaction,Support spoken toll-free access prefixes,src/decode/redact.zig,review/round11/after/policies.txt#L17,Targeted and combined categories at every tested chunk width.
+9,P1,Redaction,Finish a phone number ending in a spoken pair,src/decode/redact.zig,review/round11/after/policies.txt#L23,Targeted and combined categories at every tested chunk width.
+10,P1,Redaction,Recognize a direct-line cue,src/decode/redact.zig,review/round11/after/policies.txt#L25,Targeted and combined categories at every tested chunk width.
+11,P1,Redaction,Treat a spoken dash as an SSN separator,src/decode/redact.zig,review/round11/after/policies.txt#L65,Targeted and combined categories at every tested chunk width.
+12,P1,Redaction,Recognize verification cues spoken as letters,src/decode/redact.zig,review/round11/after/policies.txt#L69,Targeted and combined categories at every tested chunk width.
+13,P1,Redaction,Keep card context through abbreviated expiry,src/decode/redact.zig,review/round11/after/policies.txt#L75,Targeted and combined categories at every tested chunk width.
+14,P1,Redaction,Cover a natural verification-code phrase,src/decode/redact.zig,review/round11/after/policies.txt#L85,Targeted and combined categories at every tested chunk width.
+15,P1,Redaction,Read period as a spoken mail separator,src/decode/redact.zig,review/round11/after/policies.txt#L117,Targeted and combined categories at every tested chunk width.
+16,P1,Redaction,Recognize parenthesized address separators,src/decode/redact.zig,review/round11/after/policies.txt#L133,Targeted and combined categories at every tested chunk width.
+17,P1,Redaction,Include a port and path after a bare domain,src/decode/redact.zig,review/round11/after/policies.txt#L141,Targeted and combined categories at every tested chunk width.
+18,P1,Redaction,Keep a bare-domain query inside the URL marker,src/decode/redact.zig,review/round11/after/policies.txt#L145,Targeted and combined categories at every tested chunk width.
+19,P1,Redaction,Consume a dictated forward slash,src/decode/redact.zig,review/round11/after/policies.txt#L155,Targeted and combined categories at every tested chunk width.
+20,P1,Redaction,Compose fully spoken birth dates,src/decode/redact.zig,review/round11/after/policies.txt#L175,Targeted and combined categories at every tested chunk width.
+21,P1,Redaction,Handle spaced month-day-year after a birth cue,src/decode/redact.zig,review/round11/after/policies.txt#L181,Targeted and combined categories at every tested chunk width.
+22,P1,Bindings,Detect unsupported redaction keys in JavaScript,ts/index.ts src/capi.zig,ts/index.test.ts review/round11/after/bindings.jsonl,Implementation and regression coverage
+23,P1,Training,Keep gradient clipping effective on large finite values,src/train/Trainer.zig src/main.zig,src/train/Trainer.zig review/round11/after/train.txt,Implementation and regression coverage
+24,P1,Recognition,Compare negation counts across automatic and wider search,src/decode/Transcriber.zig review/round11/voice.py,review/round11/after/screen.jsonl,"Automatic, full-context and explicit beam-three runs. Greedy results remain model-dependent."
+25,P1,Recognition,Warn when repeated Stop becomes Stock,src/decode/Transcriber.zig review/round11/voice.py,review/round11/after/screen.jsonl,Both repeated Stop substitutions are flagged. Stock remains a competing word.
+26,P1,Moonshine,Protect longer negatives beyond the first test speaker,src/model/MoonshineModel.zig review/round11/polarity.py,review/round11/after/replay-final.jsonl review/round11/after/polarity.jsonl review/round11/after/polarity-repeat.jsonl,All nine references matched. The sweeps matched 31 and 29 of 48. Six recordings differed. One repeated run included both do and don’t.
+27,P1,Recognition,Catch the inverse Stock to Stop substitution,src/decode/Transcriber.zig review/round11/voice.py,review/round11/after/screen.jsonl,All three Karen substitutions are flagged. Additional voices still have misses.
+28,P1,Recognition,Retry implausible numeric readings of repeated directions,src/decode/Transcriber.zig review/round11/voice.py,review/round11/after/screen.jsonl,Full-context retry for an unsupported third phrase. See the three-command control.
+29,P2,Scoring,Require the equality relation in equations,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L4,Contextual score preserves the distinction.
+30,P2,Scoring,Keep exponentiation distinct from adjacent numbers,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L6,Contextual score preserves the distinction.
+31,P2,Scoring,Preserve a minus in letter grades,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L13,Contextual score preserves the distinction.
+32,P2,Scoring,Read issue markers as number cues,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L20,Contextual score preserves the distinction.
+33,P2,Scoring,Distinguish lens apertures from letter and number pairs,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L22,Contextual score preserves the distinction.
+34,P2,Scoring,Keep path boundaries in technical transcripts,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L23,Contextual score preserves the distinction.
+35,P2,Scoring,Preserve underscores in dictated identifiers,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L24,Contextual score preserves the distinction.
+36,P2,Scoring,Normalize scientific exponents,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L34,Contextual score accepts the paired reading.
+37,P2,Scoring,Interpret dimensions joined by x,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L38,Contextual score accepts the paired reading.
+38,P2,Scoring,Disambiguate ratios from times,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L39,Contextual score accepts the paired reading.
+39,P2,Scoring,Expand both endpoints of a time interval,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L40,Contextual score accepts the paired reading.
+40,P2,Scoring,Accept hundred-hours time readings,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L41,Contextual score accepts the paired reading.
+41,P2,Scoring,Normalize offsets from midnight,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L44,Contextual score accepts the paired reading.
+42,P2,Scoring,Handle spoken day-first ordinals,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L45,Contextual score accepts the paired reading.
+43,P2,Scoring,Interpret ISO calendar dates as dates,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L47,Contextual score accepts the paired reading.
+44,P2,Scoring,Cover additional single-codepoint fractions,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L52,Contextual score accepts the paired reading.
+45,P2,Scoring,Recognize the Unicode fraction slash,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L54,Contextual score accepts the paired reading.
+46,P2,Scoring,Support compact monetary thousands,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L57,Contextual score accepts the paired reading.
+47,P2,Scoring,Add currency codes for yen and rupees,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L58,Contextual score accepts the paired reading.
+48,P2,Scoring,Keep rate denominators attached to prices,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L60,Contextual score accepts the paired reading.
+49,P2,Scoring,Map basis points in rate contexts,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L63,Contextual score accepts the paired reading.
+50,P2,Scoring,Respect case for byte and bit units,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L65,Contextual score accepts the paired reading.
+51,P2,Scoring,Normalize sample rate units,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L66,Contextual score accepts the paired reading.
+52,P2,Scoring,Handle subsecond duration units,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L67,Contextual score accepts the paired reading.
+53,P2,Scoring,Read frame rates as rates,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L69,Contextual score accepts the paired reading.
+54,P2,Scoring,Represent acoustic level units,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L70,Contextual score accepts the paired reading.
+55,P2,Scoring,Read metric volumes,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L71,Contextual score accepts the paired reading.
+56,P2,Scoring,Compose compound units with powers,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L72,Contextual score accepts the paired reading.
+57,P2,Scoring,Handle angular degrees without temperature,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L74,Contextual score accepts the paired reading.
+58,P2,Scoring,Parse consecutive duration fields,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L75,Contextual score accepts the paired reading.
+59,P2,Language,Expand example markers in running text,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L78,Contextual score accepts the paired reading.
+60,P2,Language,Recognize street suffixes after a house number,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L80,Contextual score accepts the paired reading.
+61,P2,Language,Distinguish mountain names from state codes,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L81,Contextual score accepts the paired reading.
+62,P2,Language,Disambiguate numbered labels from a negative reply,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L84,Contextual score accepts the paired reading.
+63,P2,Language,Cover contracted interrogatives,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L87,Contextual score accepts the paired reading.
+64,P2,Language,Resolve the had-better construction,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L90,Contextual score accepts the paired reading.
+65,P2,Language,Resolve conditional contractions before have,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L91,Contextual score accepts the paired reading.
+66,P2,Language,Support closing event tags,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L97,Contextual score accepts the paired reading.
+67,P2,Language,Offer an Arabic vocalization policy,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L114,Contextual score accepts the paired reading.
+68,P2,Language,Separate Hebrew pointing from consonant errors,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L115,Contextual score accepts the paired reading.
+69,P2,Language,Make Persian joiner handling configurable,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L116,Contextual score accepts the paired reading.
+70,P2,Language,Compose Korean compatibility jamo,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L117,Contextual score accepts the paired reading.
+71,P2,Language,Read East Asian zero in a digit sequence,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L121,Contextual score accepts the paired reading.
+72,P2,Language,Normalize Thai SARA AM presentation variants,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L124,Contextual score accepts the paired reading.
+73,P2,Language,Handle Indian English magnitude names,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L128,Contextual score accepts the paired reading.
+74,P2,Language,Recognize compatibility Roman numerals,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L133,Contextual score accepts the paired reading.
+75,P2,Redaction,Handle abbreviated alternate phone numbers,src/decode/redact.zig,review/round11/after/policies.txt#L29,Targeted and combined categories at every tested chunk width.
+76,P2,Redaction,Avoid treating reference numbers as phones by default in business transcripts,src/decode/redact.zig,review/round11/after/policies.txt#L39,Enable preserve_quantities for references.
+77,P2,Redaction,Recognize explicitly labeled epoch times,src/decode/redact.zig,review/round11/after/policies.txt#L47,Enable preserve_quantities for timestamps.
+78,P2,Redaction,Support grouped speech for social-number fields,src/decode/redact.zig,review/round11/after/policies.txt#L53,Targeted and combined categories at every tested chunk width.
+79,P2,Redaction,Cover partly obscured SSN strings,src/decode/redact.zig,review/round11/after/policies.txt#L59,Enable partial_ssn.
+80,P2,Redaction,Recognize the valid-through expiry cue,src/decode/redact.zig,review/round11/after/policies.txt#L73,Targeted and combined categories at every tested chunk width.
+81,P2,Redaction,Read spoken expiry month and year pairs,src/decode/redact.zig,review/round11/after/policies.txt#L77,Targeted and combined categories at every tested chunk width.
+82,P2,Redaction,Offer last-four card masking,src/decode/redact.zig,review/round11/after/policies.txt#L79,Enable partial_card independently from partial_ssn.
+83,P2,Redaction,Recognize the letter O as a spoken zero octet,src/decode/redact.zig,review/round11/after/policies.txt#L93,Targeted and combined categories at every tested chunk width.
+84,P2,Redaction,Distinguish software versions from IPv4 addresses,src/decode/redact.zig,review/round11/after/policies.txt#L101,Enable preserve_quantities for software versions.
+85,P2,Redaction,Keep quotation marks balanced around email markers,src/decode/redact.zig,review/round11/after/policies.txt#L127,Targeted and combined categories at every tested chunk width.
+86,P2,Redaction,Preserve the lead-in to a spoken mailbox,src/decode/redact.zig,review/round11/after/policies.txt#L137,Targeted and combined categories at every tested chunk width.
+87,P2,Redaction,Mask fragment identifiers on bare hosts,src/decode/redact.zig,review/round11/after/policies.txt#L147,Targeted and combined categories at every tested chunk width.
+88,P2,Redaction,Avoid category-dependent reinterpretation of link cues,src/decode/redact.zig,review/round11/after/policies.txt#L159,Targeted and combined categories at every tested chunk width.
+89,P2,Redaction,Support dictated query separators,src/decode/redact.zig,review/round11/after/policies.txt#L163,Targeted and combined categories at every tested chunk width.
+90,P2,Redaction,Recognize apostrophe years in named birth dates,src/decode/redact.zig,review/round11/after/policies.txt#L171,Targeted and combined categories at every tested chunk width.
+91,P2,Redaction,Recognize compact birth dates with explicit context,src/decode/redact.zig,review/round11/after/policies.txt#L185,Targeted and combined categories at every tested chunk width.
+92,P2,Redaction,Support year-month-day unit markers,src/decode/redact.zig,review/round11/after/policies.txt#L189,Targeted and combined categories at every tested chunk width.
+93,P2,Exports,Suppress empty Markdown continuation bullets,src/export/formats.zig,src/export/formats.zig review/round11/after/probe.txt,Implementation and regression coverage
+94,P2,Exports,Make the Markdown time scale selectable,src/export/formats.zig,src/export/formats.zig review/round11/after/probe.txt,Opt in with markdown_hours.
+95,P2,Exports,Keep a speaker label with its first caption word,src/export/formats.zig,src/export/formats.zig review/round11/after/probe.txt,Implementation and regression coverage
+96,P2,Exports,Offer a player-compatible long-recording export,src/export/formats.zig,src/export/formats.zig review/round11/after/probe.txt,Use renderSrtParts and retain each offset_ms.
+97,P2,Exports,Expose grouped display bounds in tabular exports,src/export/formats.zig,src/export/formats.zig review/round11/after/probe.txt,Opt in with table_display_bounds.
+98,P2,Exports,Avoid trailing separators on lyric markers,src/export/formats.zig,src/export/formats.zig review/round11/after/probe.txt,Implementation and regression coverage
+99,P2,Exports,Account for speakers when lyric timestamps collide,src/export/formats.zig,src/export/formats.zig review/round11/after/probe.txt,Opt in with lyric_speakers.
+100,P2,Exports,Represent both speakers in a combined ASS event,src/export/formats.zig,src/export/formats.zig review/round11/after/probe.txt,Implementation and regression coverage
+101,P2,CLI,Reserve space between long flags and descriptions,src/main.zig,tests/integration.ts review/round11/after/interfaces.jsonl,Implementation and regression coverage
+102,P2,CLI,Distinguish additive flags from singleton options in help,src/main.zig,tests/integration.ts review/round11/after/interfaces.jsonl,Implementation and regression coverage
+103,P2,CLI,Define duplicate language semantics across aliases,src/main.zig,tests/integration.ts review/round11/after/interfaces.jsonl,Implementation and regression coverage
+104,P2,CLI,Explain silence in JSON Lines mode,src/main.zig,tests/integration.ts review/round11/after/interfaces.jsonl,Bare JSONL stays segment-only. The envelope includes silent inputs.
+105,P2,CLI,Explain exactly which annotation is omitted,src/main.zig,tests/integration.ts review/round11/after/interfaces.jsonl,Implementation and regression coverage
+106,P2,CLI,Explain token timestamps versus aligned cue timing,src/main.zig,tests/integration.ts review/round11/after/interfaces.jsonl,Implementation and regression coverage
+107,P2,CLI,Attribute unmapped input to its option,src/main.zig,tests/integration.ts review/round11/after/interfaces.jsonl,Implementation and regression coverage
+108,P2,CLI,Support multi-input JSONL with provenance,src/main.zig,tests/integration.ts review/round11/after/interfaces.jsonl,Use --jsonl-envelope. Each item has a path and zero-based index.
+109,P2,CLI,Explain grouped masking on flat exports,src/main.zig,tests/integration.ts review/round11/after/interfaces.jsonl,Implementation and regression coverage
+110,P2,Bindings,Expose the full set of masking policies through the native interface,ts/index.ts src/capi.zig include/zig_speech_recognition.h,ts/index.test.ts review/round11/after/bindings.jsonl tests/c/smoke.c,Implementation and regression coverage
+111,P2,Bindings,Align reader preflight errors with file and PCM errors,ts/index.ts src/capi.zig,ts/index.test.ts review/round11/after/bindings.jsonl,Implementation and regression coverage
+112,P2,Bindings,Explain which part of a locale controls recognition,ts/index.ts src/capi.zig,ts/index.test.ts review/round11/after/bindings.jsonl,recognitionLanguage reports ignored regions. Strict mode rejects them.
+113,P2,Bindings,Report which search parameter made a combination invalid,ts/index.ts src/capi.zig,ts/index.test.ts review/round11/after/bindings.jsonl,Implementation and regression coverage
+114,P2,Bindings,Define behavior for subnormal recognition settings,ts/index.ts src/capi.zig,ts/index.test.ts review/round11/after/bindings.jsonl,Implementation and regression coverage
+115,P2,Bindings,Expose the effective silence interval,ts/index.ts src/capi.zig,ts/index.test.ts review/round11/after/bindings.jsonl,Implementation and regression coverage
+116,P2,Bindings,Identify the model-specific stream step limit,ts/index.ts src/capi.zig,ts/index.test.ts review/round11/after/bindings.jsonl,Implementation and regression coverage
+117,P2,Bindings,Expose stream decision metadata in JavaScript,ts/index.ts src/capi.zig,ts/index.test.ts review/round11/after/bindings.jsonl,Implementation and regression coverage
+118,P2,Bindings,Make conditional transfer observable,ts/index.ts src/capi.zig,ts/index.test.ts review/round11/after/bindings.jsonl,requireTransfer rejects a request that would need a copy.
+119,P2,Bindings,Verify typed array kind at runtime,ts/index.ts src/capi.zig,ts/index.test.ts review/round11/after/bindings.jsonl,Implementation and regression coverage
+120,P2,Bindings,Resolve worker protocol drift at compile time,ts/index.ts src/capi.zig ts/worker.ts,ts/index.test.ts review/round11/after/bindings.jsonl,Implementation and regression coverage
+121,P2,Bindings,Define cancellation behavior for a pending worker job,ts/index.ts src/capi.zig ts/worker.ts,ts/index.test.ts review/round11/after/bindings.jsonl,Cancellation rejects the promise and lets native work drain before reuse.
+122,P2,Bindings,Distinguish processed audio from an outstanding tail,ts/index.ts src/capi.zig,ts/index.test.ts review/round11/after/bindings.jsonl,Implementation and regression coverage
+123,P2,Training,Honor very small positive clipping limits,src/train/Trainer.zig src/main.zig,src/train/Trainer.zig review/round11/after/train.txt,Implementation and regression coverage
+124,P2,Training,Make evaluation on augmented inputs explicit,src/train/Trainer.zig src/main.zig,src/train/Trainer.zig review/round11/after/train.txt,Implementation and regression coverage
+125,P2,Training,Prevent silent repeat evaluation,src/train/Trainer.zig src/main.zig,src/train/Trainer.zig review/round11/after/train.txt,Evaluation uses one clean pass regardless of the training schedule.
+126,P2,Training,Fail incompatible adapters before copying large tensors,src/train/Trainer.zig src/main.zig,src/train/Trainer.zig review/round11/after/train.txt,Implementation and regression coverage
+127,P2,Training,Give snapshot identity a portable scalar encoding,src/train/Trainer.zig src/main.zig,src/train/Trainer.zig review/round11/after/train.txt,Scalar signature fields are little-endian. Tensor payload portability is separate.
+128,P2,Serving,Represent an unobserved real-time factor explicitly,src/server.zig,tests/integration.ts,Implementation and regression coverage
+129,P2,Serving,Separate inference demand from administrative traffic,src/server.zig,tests/integration.ts,Implementation and regression coverage
+130,P2,Serving,Measure queue tails beyond 100 ms,src/server.zig,tests/integration.ts,Implementation and regression coverage
+131,P2,Serving,Distinguish overload reasons for clients,src/server.zig,tests/integration.ts,Implementation and regression coverage
+132,P2,Serving,Include resolved language in compact completion,src/server.zig,tests/integration.ts,Implementation and regression coverage
+133,P2,Load tests,Measure sustained client concurrency,scripts/contention.ts,review/round11/load.py review/round11/after/load.jsonl,ASR_LOAD_MODE=sustained enables independent client loops.
+134,P2,Load tests,Make the reference transcript deterministic,scripts/contention.ts,review/round11/load.py review/round11/after/load.jsonl,Implementation and regression coverage
+135,P2,Load tests,Check ordering across adjacent word annotations,scripts/contention.ts,review/round11/load.py review/round11/after/load.jsonl,Implementation and regression coverage
+136,P2,Load tests,Constrain segment words to their parent interval,scripts/contention.ts,review/round11/load.py review/round11/after/load.jsonl,Implementation and regression coverage
+137,P2,Load tests,Define the meaning of an empty word list,scripts/contention.ts,review/round11/load.py review/round11/after/load.jsonl,ASR_EXPECT_WORDS=1 requires word coverage.
+138,P2,Load tests,Separate warmup pool activity from measured activity,scripts/contention.ts,review/round11/load.py review/round11/after/load.jsonl,Implementation and regression coverage
+139,P2,Recognition,Measure false alarms for correctly recognized names,src/decode/Transcriber.zig review/round11/voice.py review/round11/summarize.py,review/round11/after/summary.json review/round11/after/confidence.html,Per-voice false warning and missed-error counts include two additional voices.
+140,P2,Recognition,Separate acoustic ambiguity from a search disagreement,src/decode/Transcriber.zig review/round11/voice.py review/round11/summarize.py,review/round11/after/summary.json review/round11/after/confidence.html,"Separate counters for acoustic confidence, search disagreement and counts."
+141,P2,Recognition,Bound replay within a single spoken Fire,src/decode/Transcriber.zig review/round11/voice.py,review/round11/after/voice.jsonl,Single and doubled Fire under beam two on three voices.
+142,P2,Recognition,Preserve the positive control under a greedy cap,src/decode/Transcriber.zig review/round11/voice.py,review/round11/after/screen.jsonl,The capped Daniel control preserves four positive commands.
+143,P2,Recognition,Handle ambiguous homophones through caller context,src/decode/Transcriber.zig review/round11/voice.py,review/round11/after/voice.jsonl,Two of six prompted Write and Right controls matched. Caller context alone did not reliably disambiguate the words.
+144,P2,Recognition,Account for extra retries when a command is recovered,src/decode/Transcriber.zig review/round11/voice.py src/export/formats.zig src/main.zig ts/index.ts,review/round11/after/screen.jsonl,Per-cause accounting includes detached tails. Secondary search reuses cross attention. Expanded retries re-encode changed context.
+145,P2,Recognition,Test commands across the four-second padding cutoff,src/decode/Transcriber.zig review/round11/voice.py,review/round11/after/voice.jsonl,"Identical activity at 63999, 64000 and 64001 samples."
+146,P2,Recognition,Exercise non-frame-aligned digital padding,src/decode/Transcriber.zig review/round11/voice.py,review/round11/after/voice.jsonl,"Offsets of 1, 79, 159 and 161 samples."
+147,P2,Recognition,Distinguish equal-duration exchanges from repeated lists,src/decode/Transcriber.zig review/round11/voice.py,review/round11/after/screen.jsonl,Matched-duration dialogue and 155/195 wpm list controls.
+148,P2,Moonshine,Check the same word across a change of clause,src/model/MoonshineModel.zig review/round11/clauses.py,review/round11/after/clauses.jsonl src/model/MoonshineModel.zig,Separate onset and suffix decoding recovers the original five-word run. The broader sweep still has word errors. The comparison uses decoded text because the backend does not emit word posteriors.
+149,P2,Streaming,Measure useful partial output independently of total speed,src/decode/stream.zig review/round11/voice.py,review/round11/after/voice.jsonl,"Stable prefix cursor, wall time and revisions are reported separately."
+150,P2,Streaming,Extend repeated-list sharing to the streaming path,src/decode/stream.zig review/round11/voice.py,review/round11/after/voice.jsonl,Three steps share list decoding. Elapsed time is affected by local contention.
+151,P2,Streaming,Guard the live boundary before Wait for me,src/decode/stream.zig review/round11/voice.py,review/round11/after/replay-final.jsonl review/round11/after/screen.jsonl,Five and six total occurrences tested separately.
+152,P2,Recognition,Keep beam three from inserting an extra direction,src/decode/Transcriber.zig review/round11/voice.py,review/round11/after/voice.jsonl,Tested two and three directions under beam three.
+153,P2,Recognition,Reconcile one-word versus doubled native output,src/decode/Transcriber.zig review/round11/voice.py review/round11/parity.ts,review/round11/after/parity.jsonl,Compare word counts before spelling. Resume can still be heard as Museum.
+154,P2,Recognition,Measure directional errors in Ride and Right separately,src/decode/Transcriber.zig review/round11/voice.py review/round11/summarize.py,review/round11/after/summary.json review/round11/after/confidence.html,Directional confusion counts are grouped by voice and hint policy.
+155,P2,Recognition,Detect unreported errors at an explicit greedy cap,src/decode/Transcriber.zig review/round11/voice.py,review/round11/after/beats-final.jsonl,All capped count errors and substitutions in the beat grid carry warnings.
+156,P2,Speakers,Validate large pitch excursions from one speaker,src/decode/diarize.zig review/round11/voice.py,review/round11/after/voice.jsonl src/decode/diarize.zig,Register tests isolate period and voicing evidence. Speaker labels remain estimates.
+157,P2,Speakers,Cover the minimum voiced-frame handoff,src/decode/diarize.zig review/round11/voice.py,review/round11/after/voice.jsonl src/decode/diarize.zig,"Synthetic register tests use 19, 20 and 21 frames."
+158,P2,Speakers,Score the words on each side of a correct transition,src/decode/diarize.zig review/round11/voice.py,review/round11/after/voice.jsonl,All 27 pairs have attributed error scores. Some transitions or words remain wrong.
+159,P2,Measurement,Avoid treating numeral formatting as missed warnings,review/round11/voice.py review/round11/summarize.py,review/round11/after/summary.json,Both literal and spoken-equivalent scores are retained.
+160,P2,Measurement,Verify switch order in calibration itself,review/round11/voice.py review/round11/summarize.py,review/round11/after/summary.json,"Run order, switch cardinality and timing are checked together."
+161,P3,Scoring,Support regional quarter-of time expressions,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L43,Contextual score accepts the paired reading.
+162,P3,Scoring,Recognize dozen quantities,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L49,Contextual score accepts the paired reading.
+163,P3,Scoring,Support abbreviated area prefixes,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L73,Contextual score accepts the paired reading.
+164,P3,Scoring,Support typographic feet and inch marks,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L76,Contextual score accepts the paired reading.
+165,P3,Scoring,Read a trailing multiplication sign as a multiplier,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L77,Contextual score accepts the paired reading.
+166,P3,Language,Match versus in spoken comparisons,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L79,Contextual score accepts the paired reading.
+167,P3,Language,Cover academic titles,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L82,Contextual score accepts the paired reading.
+168,P3,Language,Recognize department names,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L83,Contextual score accepts the paired reading.
+169,P3,Language,Preserve nested regional contractions,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L93,Contextual score accepts the paired reading.
+170,P3,Language,Offer a broader sound-event vocabulary,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L95,Contextual score accepts the paired reading.
+171,P3,Language,Handle event modifiers in annotations,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L96,Contextual score accepts the paired reading.
+172,P3,Language,Handle common joined initialisms,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L99,Contextual score accepts the paired reading.
+173,P3,Language,Recognize reduced conjunctions,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L100,Contextual score accepts the paired reading.
+174,P3,Language,Offer French ligature equivalence,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L104,Contextual score accepts the paired reading.
+175,P3,Language,Support Japanese repetition marks,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L118,Contextual score accepts the paired reading.
+176,P3,Language,Offer script-aware Chinese equivalence,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L120,Contextual score accepts the paired reading.
+177,P3,Language,Normalize French monetary readings,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L125,Contextual score accepts the paired reading.
+178,P3,Language,Expose language-specific number parsers,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L126,Optional locale_token callback plus limited German and Spanish number lexicons.
+179,P3,Language,Fold digit keycap sequences,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L130,Contextual score accepts the paired reading.
+180,P3,Language,Recognize styled Latin letters in dictated text,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L132,Contextual score accepts the paired reading.
+181,P3,Language,Handle enclosed list markers,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L134,Contextual score accepts the paired reading.
+182,P3,Language,Normalize alternate full stops in initials,src/eval.zig src/eval_context.zig,review/round11/after/probe.txt#L139,Contextual score accepts the paired reading.
+183,P3,Exports,Make timestamp units explicit in plain TSV,src/export/formats.zig,src/export/formats.zig review/round11/after/probe.txt,Opt in with explicit_tsv_units.
+184,P3,Exports,Preserve intentional line breaks in quoted CSV fields,src/export/formats.zig,src/export/formats.zig review/round11/after/probe.txt,Opt in with lossless_csv.
+185,P3,CLI,Report inactive batch concurrency,src/main.zig,tests/integration.ts review/round11/after/interfaces.jsonl,Implementation and regression coverage
+186,P3,CLI,Allow saving the multi-file text stream directly,src/main.zig,tests/integration.ts review/round11/after/interfaces.jsonl,Use --combined -o FILE. Publication waits for the last input.
+187,P3,Bindings,Help clients complete a partial interleaved frame,ts/index.ts src/capi.zig,ts/index.test.ts review/round11/after/bindings.jsonl,Implementation and regression coverage
+188,P3,Bindings,Expose worker activity to callers,ts/index.ts src/capi.zig ts/worker.ts,ts/index.test.ts review/round11/after/bindings.jsonl,Implementation and regression coverage
+189,P3,Bindings,Generate native offsets from a shared layout,ts/index.ts src/capi.zig include/zig_speech_recognition.h,ts/index.test.ts review/round11/after/bindings.jsonl tests/c/smoke.c,Implementation and regression coverage
+190,P3,Bindings,Name the missing stream operation,ts/index.ts src/capi.zig ts/worker.ts,ts/index.test.ts review/round11/after/bindings.jsonl,Implementation and regression coverage
+191,P3,Bindings,Pass the requested preflight input kind through the worker,ts/index.ts src/capi.zig ts/worker.ts,ts/index.test.ts review/round11/after/bindings.jsonl,Implementation and regression coverage
+192,P3,Training,Measure the extra full optimizer scan per step,src/train/Trainer.zig src/main.zig,src/train/Trainer.zig review/round11/after/train.txt review/round11/after/optimizer.jsonl,Fused finite checks and scalar/vector fault tests. Whole-job timings do not establish a speedup.
+193,P3,Training,Separate per-epoch and cumulative training counters,src/train/Trainer.zig src/main.zig,src/train/Trainer.zig review/round11/after/train.txt,Implementation and regression coverage
+194,P3,Serving,Make worker and upload capacity derivable from one configuration,src/server.zig,tests/integration.ts,Implementation and regression coverage
+195,P3,Serving,Expose pending capacity with queue depth,src/server.zig,tests/integration.ts,Implementation and regression coverage
+196,P3,Serving,Declare metric types for the remaining counters,src/server.zig,tests/integration.ts,Implementation and regression coverage
+197,P3,Load tests,Require whole counts in pool observations,scripts/contention.ts,review/round11/load.py review/round11/after/load.jsonl,Reject imprecise JSON counter values including nanoseconds.
+198,P3,Load tests,Avoid treating a missing handoff count as zero,scripts/contention.ts,review/round11/load.py review/round11/after/load.jsonl,Implementation and regression coverage
+199,P3,Load tests,Report completed throughput separately from matched throughput,scripts/contention.ts,review/round11/load.py review/round11/after/load.jsonl,Implementation and regression coverage
+200,P3,Distribution,Account for directory modes in package comparisons,scripts/compare-packages.py,tests/distribution.py,Implementation and regression coverage
+201,P3,Distribution,Explain the kind of package drift,scripts/compare-packages.py,tests/distribution.py,Implementation and regression coverage
+202,P3,Recognition,Check the confidence discontinuity at 600 ms,src/decode/Transcriber.zig review/round11/voice.py review/round11/summarize.py,review/round11/after/summary.json review/round11/after/confidence.html,See the duration chart. Replay uses recording length as a proxy for command length.
+203,P3,Streaming,Test partial-turn deferral at the exact threshold,src/decode/stream.zig review/round11/voice.py,review/round11/after/voice.jsonl,Test the sample boundary in Zig and the final text on three PCM splits.
+204,P3,Recognition,Quantify timing drift from joining enumerations,src/decode/Transcriber.zig review/round11/voice.py,review/round11/after/voice.jsonl review/round11/after/summary.json,The onset and offset references are acoustic estimates from 10 ms frames.
+205,P3,Measurement,Make return-speaker correctness machine readable,review/round11/voice.py review/round11/summarize.py,review/round11/after/summary.json review/round11/after/replay-final.jsonl,"Canonical speaker patterns include ABCA, ABAB and ABCABA."

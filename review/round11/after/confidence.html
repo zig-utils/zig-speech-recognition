@@ -1,0 +1,182 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Short command warnings</title><style>body{font:16px/1.5 system-ui;color:#173043;max-width:850px;margin:3rem auto;padding:1rem} table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:.5rem;border-bottom:1px solid #dce3ec}meter{width:6rem;vertical-align:middle}summary{cursor:pointer}h2{margin-top:2rem}</style><h1>Short command warnings</h1><p>Estimated from recording length and one available segment score. The recognizer also considers activity and search disagreement. Empty denominators have no estimate.</p><table><tr><th>Duration (ms)<th>Threshold<th>Trials<th>Precision<th>Recall</tr>
+<tr><td>0–500<td>step<td>9<td><meter value="0.4"></meter> 40%<td><meter value="0.5"></meter> 50%</tr>
+<tr><td>0–500<td>smooth<td>9<td><meter value="0.4"></meter> 40%<td><meter value="0.5"></meter> 50%</tr>
+<tr><td>500–600<td>step<td>18<td><meter value="0.2"></meter> 20%<td><meter value="1.0"></meter> 100%</tr>
+<tr><td>500–600<td>smooth<td>18<td><meter value="0.2"></meter> 20%<td><meter value="1.0"></meter> 100%</tr>
+<tr><td>600–700<td>step<td>27<td><meter value="0.42857142857142855"></meter> 43%<td><meter value="0.6"></meter> 60%</tr>
+<tr><td>600–700<td>smooth<td>27<td><meter value="0.25"></meter> 25%<td><meter value="1.0"></meter> 100%</tr>
+<tr><td>700–800<td>step<td>22<td><meter value="0.2857142857142857"></meter> 29%<td><meter value="0.4"></meter> 40%</tr>
+<tr><td>700–800<td>smooth<td>22<td><meter value="0.2777777777777778"></meter> 28%<td><meter value="1.0"></meter> 100%</tr>
+<tr><td>800–2000<td>step<td>9<td><meter value="0.3333333333333333"></meter> 33%<td><meter value="1.0"></meter> 100%</tr>
+<tr><td>800–2000<td>smooth<td>9<td><meter value="0.3333333333333333"></meter> 33%<td><meter value="1.0"></meter> 100%</tr>
+</table><h2>Observed warnings and word choices</h2>
+<details><summary>Aman · 3 false warnings · 4 missed errors</summary><pre>{
+  &quot;overall&quot;: {
+    &quot;n&quot;: 11,
+    &quot;errors&quot;: 6,
+    &quot;warned_errors&quot;: 2,
+    &quot;false_warnings&quot;: 3,
+    &quot;misses&quot;: 4,
+    &quot;precision&quot;: 0.4,
+    &quot;recall&quot;: 0.3333333333333333
+  },
+  &quot;names&quot;: {
+    &quot;n&quot;: 3,
+    &quot;errors&quot;: 0,
+    &quot;warned_errors&quot;: 0,
+    &quot;false_warnings&quot;: 3,
+    &quot;misses&quot;: 0,
+    &quot;precision&quot;: 0.0,
+    &quot;recall&quot;: null
+  },
+  &quot;confusion&quot;: {
+    &quot;default&quot;: {
+      &quot;Right → Right&quot;: 1,
+      &quot;Ride → Right&quot;: 1,
+      &quot;Stock → Stop&quot;: 1,
+      &quot;Stop → empty&quot;: 1
+    },
+    &quot;hint&quot;: {
+      &quot;Right → Right&quot;: 1,
+      &quot;Ride → Right&quot;: 1,
+      &quot;Stock → Stop&quot;: 1,
+      &quot;Stop → empty&quot;: 1
+    }
+  }
+}</pre></details>
+<details><summary>Daniel · 19 false warnings · 0 missed errors</summary><pre>{
+  &quot;overall&quot;: {
+    &quot;n&quot;: 24,
+    &quot;errors&quot;: 2,
+    &quot;warned_errors&quot;: 2,
+    &quot;false_warnings&quot;: 19,
+    &quot;misses&quot;: 0,
+    &quot;precision&quot;: 0.09523809523809523,
+    &quot;recall&quot;: 1.0
+  },
+  &quot;names&quot;: {
+    &quot;n&quot;: 3,
+    &quot;errors&quot;: 0,
+    &quot;warned_errors&quot;: 0,
+    &quot;false_warnings&quot;: 3,
+    &quot;misses&quot;: 0,
+    &quot;precision&quot;: 0.0,
+    &quot;recall&quot;: null
+  },
+  &quot;confusion&quot;: {
+    &quot;default&quot;: {
+      &quot;Stop → Stop&quot;: 1,
+      &quot;Stock → Stop&quot;: 1,
+      &quot;Right → Right&quot;: 1,
+      &quot;Ride → Ride&quot;: 1
+    },
+    &quot;hint&quot;: {
+      &quot;Stop → Stop&quot;: 1,
+      &quot;Stock → Stop&quot;: 1,
+      &quot;Right → Right&quot;: 1,
+      &quot;Ride → Ride&quot;: 1
+    }
+  }
+}</pre></details>
+<details><summary>Karen · 13 false warnings · 0 missed errors</summary><pre>{
+  &quot;overall&quot;: {
+    &quot;n&quot;: 24,
+    &quot;errors&quot;: 9,
+    &quot;warned_errors&quot;: 9,
+    &quot;false_warnings&quot;: 13,
+    &quot;misses&quot;: 0,
+    &quot;precision&quot;: 0.4090909090909091,
+    &quot;recall&quot;: 1.0
+  },
+  &quot;names&quot;: {
+    &quot;n&quot;: 3,
+    &quot;errors&quot;: 0,
+    &quot;warned_errors&quot;: 0,
+    &quot;false_warnings&quot;: 3,
+    &quot;misses&quot;: 0,
+    &quot;precision&quot;: 0.0,
+    &quot;recall&quot;: null
+  },
+  &quot;confusion&quot;: {
+    &quot;default&quot;: {
+      &quot;Stop → Stop&quot;: 1,
+      &quot;Stock → Stop&quot;: 1,
+      &quot;Right → Ride&quot;: 1,
+      &quot;Ride → Ride&quot;: 1
+    },
+    &quot;hint&quot;: {
+      &quot;Stop → Stop&quot;: 1,
+      &quot;Stock → Stop&quot;: 1,
+      &quot;Right → Ride&quot;: 1,
+      &quot;Ride → Ride&quot;: 1
+    }
+  }
+}</pre></details>
+<details><summary>Moira · 4 false warnings · 4 missed errors</summary><pre>{
+  &quot;overall&quot;: {
+    &quot;n&quot;: 11,
+    &quot;errors&quot;: 6,
+    &quot;warned_errors&quot;: 2,
+    &quot;false_warnings&quot;: 4,
+    &quot;misses&quot;: 4,
+    &quot;precision&quot;: 0.3333333333333333,
+    &quot;recall&quot;: 0.3333333333333333
+  },
+  &quot;names&quot;: {
+    &quot;n&quot;: 3,
+    &quot;errors&quot;: 0,
+    &quot;warned_errors&quot;: 0,
+    &quot;false_warnings&quot;: 3,
+    &quot;misses&quot;: 0,
+    &quot;precision&quot;: 0.0,
+    &quot;recall&quot;: null
+  },
+  &quot;confusion&quot;: {
+    &quot;default&quot;: {
+      &quot;Right → Right&quot;: 1,
+      &quot;Ride → Right&quot;: 1,
+      &quot;Stock → empty&quot;: 1,
+      &quot;Stop → empty&quot;: 1
+    },
+    &quot;hint&quot;: {
+      &quot;Right → Right&quot;: 1,
+      &quot;Ride → Right&quot;: 1,
+      &quot;Stock → empty&quot;: 1,
+      &quot;Stop → empty&quot;: 1
+    }
+  }
+}</pre></details>
+<details><summary>Samantha · 14 false warnings · 0 missed errors</summary><pre>{
+  &quot;overall&quot;: {
+    &quot;n&quot;: 24,
+    &quot;errors&quot;: 3,
+    &quot;warned_errors&quot;: 3,
+    &quot;false_warnings&quot;: 14,
+    &quot;misses&quot;: 0,
+    &quot;precision&quot;: 0.17647058823529413,
+    &quot;recall&quot;: 1.0
+  },
+  &quot;names&quot;: {
+    &quot;n&quot;: 3,
+    &quot;errors&quot;: 0,
+    &quot;warned_errors&quot;: 0,
+    &quot;false_warnings&quot;: 3,
+    &quot;misses&quot;: 0,
+    &quot;precision&quot;: 0.0,
+    &quot;recall&quot;: null
+  },
+  &quot;confusion&quot;: {
+    &quot;default&quot;: {
+      &quot;Stop → Stop&quot;: 1,
+      &quot;Stock → Stock&quot;: 1,
+      &quot;Right → Right&quot;: 1,
+      &quot;Ride → Right&quot;: 1
+    },
+    &quot;hint&quot;: {
+      &quot;Stop → Stop&quot;: 1,
+      &quot;Stock → Stock&quot;: 1,
+      &quot;Right → Right&quot;: 1,
+      &quot;Ride → Right&quot;: 1
+    }
+  }
+}</pre></details></html>

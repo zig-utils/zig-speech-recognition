@@ -1,0 +1,6 @@
+{"mode": "before", "round": 0, "wall_ms": 1590.7, "steps": 4, "rank": 8, "loss": 0.3904583752155304}
+{"mode": "after", "round": 0, "wall_ms": 2143.8, "steps": 4, "rank": 8, "loss": 0.3904583752155304}
+{"mode": "after", "round": 1, "wall_ms": 1713.5, "steps": 4, "rank": 8, "loss": 0.3904583752155304}
+{"mode": "before", "round": 1, "wall_ms": 1265.6, "steps": 4, "rank": 8, "loss": 0.3904583752155304}
+{"mode": "before", "round": 2, "wall_ms": 1623.0, "steps": 4, "rank": 8, "loss": 0.3904583752155304}
+{"mode": "after", "round": 2, "wall_ms": 2178.9, "steps": 4, "rank": 8, "loss": 0.3904583752155304}

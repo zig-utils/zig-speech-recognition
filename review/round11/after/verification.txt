@@ -1,0 +1,39 @@
+Round 11 local verification on macOS arm64, CPU, Zig 0.17.1 and Bun 1.4.4
+
+Final source
+The standard debug compiler repeatedly received SIGKILL during the last
+rebuild under memory pressure. I used the split LLVM procedure from the
+Round 10 build notes. The tested optimized CLI and dynamic library are in
+zig-out/bin and zig-out/lib. The build is local and has not been published.
+
+Zig test runs
+  Library       185 passed, 3 optional Apple backend tests skipped
+  C API           4 passed
+  CLI             5 passed, including the 4 HTTP server cases
+  Server          4 cached by the standard build, also covered by the CLI
+The three noncached suites ran from compiler-generated debug bitcode split
+into ten parts with llvm-split and compiled with zig cc at O0. The optimized
+application and library used the corresponding O2 compilation. The C smoke
+test passed in the standard test graph and again against the final dylib.
+
+bun test ./ts passed 19 tests with 250 expectations.
+bun tests/integration.ts passed CLI, PCM upload, multipart and SSE checks.
+zig fmt --check and git diff --check passed.
+bun scripts/check-pin.ts --compiler and bun scripts/formats.ts --check passed.
+python3 tests/distribution.py passed.
+TypeScript 7.0.2 strict noEmit on the binding, worker and contention script
+passed with local Bun and Node types, skipLibCheck and preserveSymlinks.
+
+The earlier standard debug build passed all 15 build steps, 197 tests and
+the C smoke check, with the same three skips. It preceded the Moonshine
+clause recovery test and the detached-tail timing counter.
+
+Speech and measurement
+The final optimized client comparison, voice, screen, clause, repeat polarity
+and nine Moonshine reference replays use the final changes. The other replay
+rows and beat grid precede the Moonshine adjustment and timing counter. The
+training, interface, scoring and masking captures were collected during
+development. The synthetic speech engine can produce different PCM for
+identical inputs. The two polarity sweeps store hashes to identify such cases.
+The evidence checker tests selected invariants and file references for the
+ledger. It does not certify recognition accuracy beyond these recordings.

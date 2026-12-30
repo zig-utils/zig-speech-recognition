@@ -1,0 +1,148 @@
+{
+  "single": {
+    "before": {
+      "total": 94,
+      "correct": 68,
+      "warned_errors": 18,
+      "warned_matches": 53,
+      "blank": 6
+    },
+    "after": {
+      "total": 94,
+      "correct": 74,
+      "warned_errors": 20,
+      "warned_matches": 55,
+      "blank": 0
+    }
+  },
+  "prompt": {
+    "before": {
+      "total": 10,
+      "correct": 5,
+      "warned_errors": 1,
+      "warned_matches": 3,
+      "blank": 0
+    },
+    "after": {
+      "total": 10,
+      "correct": 8,
+      "warned_errors": 1,
+      "warned_matches": 3,
+      "blank": 0
+    }
+  },
+  "pairs": {
+    "before": {
+      "total": 20,
+      "correct": 17,
+      "warned_errors": 2,
+      "warned_matches": 7,
+      "blank": 0
+    },
+    "after": {
+      "total": 20,
+      "correct": 17,
+      "warned_errors": 2,
+      "warned_matches": 11,
+      "blank": 0
+    }
+  },
+  "clauses": {
+    "before": {
+      "total": 6,
+      "correct": 1,
+      "warned_errors": 0,
+      "warned_matches": 0,
+      "blank": 0
+    },
+    "after": {
+      "total": 6,
+      "correct": 4,
+      "warned_errors": 2,
+      "warned_matches": 4,
+      "blank": 0
+    }
+  },
+  "polarity": {
+    "before": {
+      "total": 60,
+      "correct": 39,
+      "warned_errors": 0,
+      "warned_matches": 0,
+      "blank": 0
+    },
+    "after": {
+      "total": 60,
+      "correct": 39,
+      "warned_errors": 15,
+      "warned_matches": 11,
+      "blank": 0
+    }
+  },
+  "novel": {
+    "before": {
+      "total": 70,
+      "correct": 42,
+      "warned_errors": 16,
+      "warned_matches": 39,
+      "blank": 11
+    },
+    "after": {
+      "total": 70,
+      "correct": 42,
+      "warned_errors": 17,
+      "warned_matches": 31,
+      "blank": 9
+    }
+  },
+  "pair_controls": {
+    "total": 27,
+    "correct": 27
+  },
+  "control_controls": {
+    "total": 18,
+    "correct": 18
+  },
+  "standalone_controls": {
+    "total": 3,
+    "correct": 3
+  },
+  "list_controls": {
+    "total": 3,
+    "correct": 3
+  },
+  "list-live_controls": {
+    "total": 3,
+    "correct": 3
+  },
+  "turns_controls": {
+    "total": 3,
+    "correct": 3
+  },
+  "fragment_controls": {
+    "total": 3,
+    "correct": 3
+  },
+  "padding_controls": {
+    "total": 16,
+    "correct": 8
+  },
+  "context_controls": {
+    "total": 6,
+    "correct": 4
+  },
+  "list_max_error_ms": [
+    0,
+    0,
+    10
+  ],
+  "reference": {
+    "matches": 40,
+    "mismatched_rows": [
+      31,
+      32
+    ],
+    "speaker_patterns": 5
+  },
+  "beat_matches": 16
+}

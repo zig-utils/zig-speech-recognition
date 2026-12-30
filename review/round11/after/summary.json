@@ -1,0 +1,432 @@
+{
+  "returns": {
+    "S return": {
+      "expected": "ABCA",
+      "observed": "ABCA",
+      "correct": true
+    },
+    "D return": {
+      "expected": "ABCA",
+      "observed": "ABCA",
+      "correct": true
+    },
+    "K return": {
+      "expected": "ABCA",
+      "observed": "ABCA",
+      "correct": true
+    },
+    "ynyn": {
+      "expected": "ABAB",
+      "observed": "ABAB",
+      "correct": true
+    },
+    "mixed": {
+      "expected": "ABCABA",
+      "observed": "ABCABA",
+      "correct": true
+    }
+  },
+  "pairs": {
+    "total": 27,
+    "right_order": 26,
+    "aligned": 26,
+    "mean_attributed_wer": 0.12921810699588476,
+    "errors": [
+      "KS"
+    ]
+  },
+  "counts": {
+    "context": {
+      "samples": 6,
+      "literal_exact": 2,
+      "spoken_exact": 2
+    },
+    "control": {
+      "samples": 18,
+      "literal_exact": 18,
+      "spoken_exact": 18
+    },
+    "equal-turns": {
+      "samples": 3,
+      "literal_exact": 3,
+      "spoken_exact": 3
+    },
+    "fragment": {
+      "samples": 3,
+      "literal_exact": 3,
+      "spoken_exact": 3
+    },
+    "heldout": {
+      "samples": 26,
+      "literal_exact": 12,
+      "spoken_exact": 12
+    },
+    "list": {
+      "samples": 3,
+      "literal_exact": 0,
+      "spoken_exact": 3
+    },
+    "list-live": {
+      "samples": 3,
+      "literal_exact": 0,
+      "spoken_exact": 3
+    },
+    "padding": {
+      "samples": 16,
+      "literal_exact": 8,
+      "spoken_exact": 8
+    },
+    "pair": {
+      "samples": 27,
+      "literal_exact": 0,
+      "spoken_exact": 21
+    },
+    "retry": {
+      "samples": 8,
+      "literal_exact": 4,
+      "spoken_exact": 4
+    },
+    "screen": {
+      "samples": 132,
+      "literal_exact": 93,
+      "spoken_exact": 105
+    },
+    "six": {
+      "samples": 3,
+      "literal_exact": 3,
+      "spoken_exact": 3
+    },
+    "standalone": {
+      "samples": 3,
+      "literal_exact": 3,
+      "spoken_exact": 3
+    },
+    "tempo": {
+      "samples": 2,
+      "literal_exact": 0,
+      "spoken_exact": 2
+    },
+    "turns": {
+      "samples": 3,
+      "literal_exact": 3,
+      "spoken_exact": 3
+    }
+  },
+  "timing": {
+    "S": [
+      145.0,
+      380
+    ],
+    "D": [
+      175.0,
+      380
+    ],
+    "K": [
+      230.0,
+      340
+    ]
+  },
+  "reasons": {
+    "low_confidence_windows": {
+      "n": 94,
+      "errors": 26,
+      "warned_errors": 18,
+      "false_warnings": 53,
+      "misses": 8,
+      "precision": 0.2535211267605634,
+      "recall": 0.6923076923076923
+    },
+    "search_disagreements": {
+      "n": 94,
+      "errors": 26,
+      "warned_errors": 6,
+      "false_warnings": 5,
+      "misses": 20,
+      "precision": 0.5454545454545454,
+      "recall": 0.23076923076923078
+    },
+    "uncertain_commands": {
+      "n": 94,
+      "errors": 26,
+      "warned_errors": 18,
+      "false_warnings": 51,
+      "misses": 8,
+      "precision": 0.2608695652173913,
+      "recall": 0.6923076923076923
+    }
+  },
+  "by_voice": {
+    "Aman": {
+      "overall": {
+        "n": 11,
+        "errors": 6,
+        "warned_errors": 2,
+        "false_warnings": 3,
+        "misses": 4,
+        "precision": 0.4,
+        "recall": 0.3333333333333333
+      },
+      "names": {
+        "n": 3,
+        "errors": 0,
+        "warned_errors": 0,
+        "false_warnings": 3,
+        "misses": 0,
+        "precision": 0.0,
+        "recall": null
+      },
+      "confusion": {
+        "default": {
+          "Right → Right": 1,
+          "Ride → Right": 1,
+          "Stock → Stop": 1,
+          "Stop → empty": 1
+        },
+        "hint": {
+          "Right → Right": 1,
+          "Ride → Right": 1,
+          "Stock → Stop": 1,
+          "Stop → empty": 1
+        }
+      }
+    },
+    "Daniel": {
+      "overall": {
+        "n": 24,
+        "errors": 2,
+        "warned_errors": 2,
+        "false_warnings": 19,
+        "misses": 0,
+        "precision": 0.09523809523809523,
+        "recall": 1.0
+      },
+      "names": {
+        "n": 3,
+        "errors": 0,
+        "warned_errors": 0,
+        "false_warnings": 3,
+        "misses": 0,
+        "precision": 0.0,
+        "recall": null
+      },
+      "confusion": {
+        "default": {
+          "Stop → Stop": 1,
+          "Stock → Stop": 1,
+          "Right → Right": 1,
+          "Ride → Ride": 1
+        },
+        "hint": {
+          "Stop → Stop": 1,
+          "Stock → Stop": 1,
+          "Right → Right": 1,
+          "Ride → Ride": 1
+        }
+      }
+    },
+    "Karen": {
+      "overall": {
+        "n": 24,
+        "errors": 9,
+        "warned_errors": 9,
+        "false_warnings": 13,
+        "misses": 0,
+        "precision": 0.4090909090909091,
+        "recall": 1.0
+      },
+      "names": {
+        "n": 3,
+        "errors": 0,
+        "warned_errors": 0,
+        "false_warnings": 3,
+        "misses": 0,
+        "precision": 0.0,
+        "recall": null
+      },
+      "confusion": {
+        "default": {
+          "Stop → Stop": 1,
+          "Stock → Stop": 1,
+          "Right → Ride": 1,
+          "Ride → Ride": 1
+        },
+        "hint": {
+          "Stop → Stop": 1,
+          "Stock → Stop": 1,
+          "Right → Ride": 1,
+          "Ride → Ride": 1
+        }
+      }
+    },
+    "Moira": {
+      "overall": {
+        "n": 11,
+        "errors": 6,
+        "warned_errors": 2,
+        "false_warnings": 4,
+        "misses": 4,
+        "precision": 0.3333333333333333,
+        "recall": 0.3333333333333333
+      },
+      "names": {
+        "n": 3,
+        "errors": 0,
+        "warned_errors": 0,
+        "false_warnings": 3,
+        "misses": 0,
+        "precision": 0.0,
+        "recall": null
+      },
+      "confusion": {
+        "default": {
+          "Right → Right": 1,
+          "Ride → Right": 1,
+          "Stock → empty": 1,
+          "Stop → empty": 1
+        },
+        "hint": {
+          "Right → Right": 1,
+          "Ride → Right": 1,
+          "Stock → empty": 1,
+          "Stop → empty": 1
+        }
+      }
+    },
+    "Samantha": {
+      "overall": {
+        "n": 24,
+        "errors": 3,
+        "warned_errors": 3,
+        "false_warnings": 14,
+        "misses": 0,
+        "precision": 0.17647058823529413,
+        "recall": 1.0
+      },
+      "names": {
+        "n": 3,
+        "errors": 0,
+        "warned_errors": 0,
+        "false_warnings": 3,
+        "misses": 0,
+        "precision": 0.0,
+        "recall": null
+      },
+      "confusion": {
+        "default": {
+          "Stop → Stop": 1,
+          "Stock → Stock": 1,
+          "Right → Right": 1,
+          "Ride → Right": 1
+        },
+        "hint": {
+          "Stop → Stop": 1,
+          "Stock → Stock": 1,
+          "Right → Right": 1,
+          "Ride → Right": 1
+        }
+      }
+    }
+  },
+  "duration": {
+    "0–500": {
+      "step": {
+        "n": 9,
+        "errors": 4,
+        "warned_errors": 2,
+        "false_warnings": 3,
+        "misses": 2,
+        "precision": 0.4,
+        "recall": 0.5
+      },
+      "smooth": {
+        "n": 9,
+        "errors": 4,
+        "warned_errors": 2,
+        "false_warnings": 3,
+        "misses": 2,
+        "precision": 0.4,
+        "recall": 0.5
+      }
+    },
+    "500–600": {
+      "step": {
+        "n": 18,
+        "errors": 3,
+        "warned_errors": 3,
+        "false_warnings": 12,
+        "misses": 0,
+        "precision": 0.2,
+        "recall": 1.0
+      },
+      "smooth": {
+        "n": 18,
+        "errors": 3,
+        "warned_errors": 3,
+        "false_warnings": 12,
+        "misses": 0,
+        "precision": 0.2,
+        "recall": 1.0
+      }
+    },
+    "600–700": {
+      "step": {
+        "n": 27,
+        "errors": 5,
+        "warned_errors": 3,
+        "false_warnings": 4,
+        "misses": 2,
+        "precision": 0.42857142857142855,
+        "recall": 0.6
+      },
+      "smooth": {
+        "n": 27,
+        "errors": 5,
+        "warned_errors": 5,
+        "false_warnings": 15,
+        "misses": 0,
+        "precision": 0.25,
+        "recall": 1.0
+      }
+    },
+    "700–800": {
+      "step": {
+        "n": 22,
+        "errors": 5,
+        "warned_errors": 2,
+        "false_warnings": 5,
+        "misses": 3,
+        "precision": 0.2857142857142857,
+        "recall": 0.4
+      },
+      "smooth": {
+        "n": 22,
+        "errors": 5,
+        "warned_errors": 5,
+        "false_warnings": 13,
+        "misses": 0,
+        "precision": 0.2777777777777778,
+        "recall": 1.0
+      }
+    },
+    "800–2000": {
+      "step": {
+        "n": 9,
+        "errors": 3,
+        "warned_errors": 3,
+        "false_warnings": 6,
+        "misses": 0,
+        "precision": 0.3333333333333333,
+        "recall": 1.0
+      },
+      "smooth": {
+        "n": 9,
+        "errors": 3,
+        "warned_errors": 3,
+        "false_warnings": 6,
+        "misses": 0,
+        "precision": 0.3333333333333333,
+        "recall": 1.0
+      }
+    }
+  }
+}
