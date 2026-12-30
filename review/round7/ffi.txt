@@ -1,0 +1,50 @@
+model {"preset":"custom","params":14896,"weight_bytes":59584,"n_vocab":64,"n_mels":80,"n_audio_ctx":64,"n_audio_state":16,"n_audio_head":2,"n_audio_layer":1,"n_text_ctx":32,"n_text_state":16,"n_text_head":2,"n_text_layer":1,"multilingual":false,"language_count":0} 8
+{"language":"en_US"} false ok 0.1
+{"language":"en_US"} true ok 0.1
+{"language":"en-whatever"} false ok 0.1
+{"language":"en-whatever"} true ok 0.1
+{"language":" auto "} false SpeechError zig-speech-recognition failed (status 1): UnsupportedLanguage 6400
+{"language":" auto "} true RangeError UnsupportedLanguage 6400
+{"language":""} false ok 0.1
+{"language":""} true RangeError UnsupportedLanguage 6400
+{"hotwords":["one","two"]} false SpeechError zig-speech-recognition failed (status 1): UnmappedByte 6400
+{"hotwords":["one","two"]} true SpeechError zig-speech-recognition failed (status 1): UnmappedByte 0
+{"hotwordBoost":2} false ok 0.1
+{"hotwordBoost":2} true ok 0.1
+{"beamSize":2,"bestOf":2} false ok 0.1
+{"beamSize":2,"bestOf":2} true ok 0.1
+{"useVad":false,"vadSpeechPadMs":20} false ok 0.1
+{"useVad":false,"vadSpeechPadMs":20} true ok 0.1
+{"redact":[]} false ok 0.1
+{"redact":[]} true ok 0.1
+{"wordTimestamps":true,"withoutTimestamps":true} false ok 0.1
+{"wordTimestamps":true,"withoutTimestamps":true} true ok 0.1
+{"task":"transcribe","temperature":1e-13,"bestOf":2,"temperatureFallback":false} false ok 0.1
+{"task":"transcribe","temperature":1e-13,"bestOf":2,"temperatureFallback":false} true ok 0.1
+{"format":"HTM","maxLineWidth":3} false ok 0.1
+{"format":"HTM","maxLineWidth":3} true ok 0.1
+stream {} 0
+stream {"silenceCommitMs":0} 0
+stream {"silenceCommitMs":1} 0
+stream {"stepMs":1} 0
+stream {"stepMs":0} stepMs must be an integer from 1 through 4294967295
+stream {"silenceRmsThreshold":2} zig-speech-recognition failed (status 1): InvalidArgument
+stream {"endpoint":"adaptive","silenceCommitMs":0} 0
+split {
+  confirmedText: "",
+  tentativeText: "",
+  tentativeChanged: false,
+  audioCursorMs: 0,
+} 0
+flush zig-speech-recognition failed (status 3): TruncatedPcmFrame
+recover {
+  confirmedText: "",
+  tentativeText: "",
+  tentativeChanged: false,
+  audioCursorMs: 0,
+} {
+  confirmedText: "",
+  tentativeText: "",
+  tentativeChanged: false,
+  audioCursorMs: 0,
+}

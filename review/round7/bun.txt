@@ -1,0 +1,19 @@
+bun test v1.4.4 (38afee6c8)
+
+ts/index.test.ts:
+(pass) zig-speech-recognition Bun FFI > reports library version >= 0.1.0 [57.27ms]
+(pass) zig-speech-recognition Bun FFI > loads synthetic model, transcribes PCM, and runs streaming session [12.89ms]
+(pass) stream retains its model beyond the owner disposal scope [2.55ms]
+(pass) rejects unsupported search options and tasks and preserves verbose metadata [1.31ms]
+(pass) stream privacy, reset and change notifications share one lifetime [4.09ms]
+(pass) encoded readers handle short reads, trailing MP4 and callback cancellation [343.40ms]
+(pass) worker keeps the event loop responsive, bounds pending work and drains on close [46.13ms]
+(pass) invalid C strings, runtime options and synchronous callback failures [1.55ms]
+(pass) worker preserves errors, pending speech and transfer ownership [6.53ms]
+(pass) validate before detaching and preserve empty stream cursors [6.57ms]
+(pass) worker preflight keeps invalid inputs usable and resets stream format on flush [6.72ms]
+
+ 11 pass
+ 0 fail
+ 120 expect() calls
+Ran 11 tests across 1 file. [501.00ms]

@@ -1,0 +1,180 @@
+mask	Please call +49 (0) 30 12345678.
+mask	Please call +44 (0)20 7946 0123.
+mask	Landline +44 20 7946 0958 ext: 99
+mask	call 555-0100 ext. 12
+mask	phone: 555-0100
+mask	call me at 555-0100
+mask	Call 212/555/0100
+mask	call (212)555-0100#99
+mask	phone 212-555-0100;ext=45
+mask	phone 212-555-0100, ext. 451
+mask	phone ２１２－５５５－０１００
+mask	phone +٣٣ ١ ٢٣ ٤٥ ٦٧ ٨٩
+mask	Phone +31 6 1234 5678 at 9
+mask	SSN １２３-４５-６７８９
+mask	Order 123-45-6789 123-45-6789 123-45-6789
+mask	IP 2001:db8::1 and ::ffff:192.0.2.4
+mask	IP 2001:db8::, IPv6 :: and ::1.
+mask	IP:2001:db8::1
+mask	Office:192.0.2.5:443
+mask	IP 999.192.0.2.1
+mask	IP 192 dot 0 dot 2 dot 4
+mask	Call 212-555-0100 2024-11-15
+mask	2024-01-30 10:00
+mask	Report example.net or www.example.net:8080/path.
+mask	https://example.org/a,https://example.net/b
+mask	https://example.org/a，https://example.net/b
+mask	see https://example.org/a—thanks
+mask	See www.example.org/path…later
+mask	Email someone@example.org—tomorrow
+mask	邮件：first.last@example.org，完毕
+mask	Ask me (first+test@example.org), then go.
+mask	Email first underscore last at example dot org
+mask	Email first dash last at example dot org
+mask	Email first plus sales at example dot com
+mask	email jane at example dot co dot uk
+mask	Email May at 9.30 tomorrow
+mask	Meet us at 9.30 tomorrow
+mask	We met at work. Today we left.
+mask	Look at page dot two
+mask	Visit us at home dot org
+mask	Birth date 1st January 2001
+mask	Birthday January 1st, 2001
+mask	Born 29 February 2000
+mask	Born Jan 2, 1990
+mask	2001-04-03T08:22:00Z
+mask	id 1234 5678 9012 3456 7890
+mask	card 4111.1111.1111.1111
+mask	card 4111 1111 1111 1111 exp 12/28
+mask	Invoice 2024-05-02 14:59:00
+mask	Call 212-555-0100 or 212-555-0101.
+split	Email first dot middle dot family dot mailbox at example	 dot com now
+split	Email "one two three four five six seven	 eight"@example.org now
+split	Call +1 212 555 0100 extension 1 2 3 4 5	 6 now
+split	date of birth January 1 	2000 today
+split	call me at 212 – 555 – 01	00 today
+en	three point one four	3.14
+en	twenty point zero five	20.05
+en	minus one point two	-1.2
+en	negative one	-1
+en	temp −3°C	temp minus three degrees celsius
+en	+1	1
+en	-1	1
+en	10–20	10 20
+en	100-5	100 5
+en	3-2	32
+en	3/4	three quarters
+en	1/2	12
+en	3:15	three fifteen
+en	2024	twenty twenty four
+en	101	one oh one
+en	Room 101	Room one zero one
+en	one and a half	1.5
+en	a hundred	100
+en	one hundred thousand and five	100005
+en	twenty-first	21st
+en	one hundredth	100th
+en	$0.01	one cent
+en	$0.00	zero dollars
+en	$1.05	one dollar and five cents
+en	$1.01	one dollar one cent
+en	$2.0001	two dollars
+en	$1.2 million	one point two million dollars
+en	$1.05 million	one million fifty thousand dollars
+en	£2.01	two pounds and a penny
+en	€1,000.00	one thousand euros
+en	1.50%	one point five percent
+en	£0.50	fifty pence
+en	$ 20	twenty dollars
+en	2 cents	0.02 dollars
+en	two and three	5
+en	two plus three	2+3
+en	2+3	23
+en	C++	C
+en	A & B	A and B
+en	USA	U.S.A
+en	USA	U. S. A.
+en	U.S.A.	USA
+en	[noise] now	now
+en	he’d	he would
+en	we’re	we are
+en	can’t	cannot
+en	I've	I have
+en	it's	it is
+en	they'll	they will
+en	y'all	you all
+en	colour	color
+en	organise	organize
+en	theatre	theater
+en	grey	gray
+en	favourite	favorite
+en	Uh-huh	yes
+en	1e3	1000
+en	-0.5	0.5
+fr	1 234,50	1234.50
+de	1.234,56	1234.56
+ar	١٢٫٥٪	12.5%
+zh	ＡＢＣ１２３．４５	ABC123.45
+zh	南 京	南京
+tr	Ｉ	ı
+en	Ａ＆Ｂ	A and B
+en	one billion one million one thousand one	1001001001
+en	C++	C
+en	AT&T	AT and T
+en	fish & chips	fish and chips
+en	fish&chips	fish and chips
+en	a/b	a b
+en	3-1	3 1
+en	50 percent	50%
+en	1.0	1
+en	one point fifty	1.50
+en	3.1 million	three point one million
+en	1.2 million	1200000
+en	75%	75 %
+en	zero dollars and fifty cents	$0.50
+en	$0	zero dollars
+en	$01.20	one dollar twenty cents
+en	€1.20	one euro and twenty cents
+en	one trillion	1000000000000
+en	one hundred and first	101st
+en	the fifth	5th
+en	two thousandth	2000th
+en	one hundred million	100000000
+en	rock 'n' roll	rock and roll
+en	[background noise]	
+en	[music playing]	
+en	(laughter)	
+en	hey [Music]there	hey there
+en	I'd like	I would like
+en	could've	could have
+en	wouldn't	would not
+en	shouldn't	should not
+en	we've	we have
+en	Mr. Jones	Mister Jones
+en	Dr. Smith	doctor smith
+en	twenty three dollars and ninety nine	$23.99
+en	1,00	100
+en	1,2	12
+en	time 1:30	time 1.30
+en	he is 5'10"	he is five foot ten
+en	1st	first
+en	U.S. Army	US Army
+en	AI	A.I.
+en	A.I.	ai
+en	I am here	I’m here
+en	huh	
+en	hello—world	hello world
+en	12:30	twelve thirty
+en	one hundred one	101
+en	[NOISE]	
+en	never [applause] mind	never mind
+en	$-3	minus three dollars
+en	-$3	minus three dollars
+en	5 km	five kilometers
+en	2.5k	2500
+en	1 000	1000
+en	time 12 p.m.	time 12 pm
+en	1 + 2	one plus two
+en	foo@example.org	foo example org
+en	zero point five million	500000
+en	0.5 million	500000

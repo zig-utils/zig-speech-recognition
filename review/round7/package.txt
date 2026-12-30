@@ -1,0 +1,8 @@
+control accepted
+extra accepted
+duplicate accepted
+different mode accepted
+missing KeyError
+changed ValueError
+delayed version KeyError 1 metadata requests
+integration included True corpus included False

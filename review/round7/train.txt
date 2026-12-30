@@ -1,0 +1,6 @@
+zero epochs 1  {"error":{"kind":"NoTrainingSteps","message":"NoTrainingSteps"}}
+new directory 0 {"adapter":"adapter.safetensors","format":"safetensors","bytes":24848,"rank":8,"alpha":16,"epochs":1,"resume_epoch":0,"samples":1,"validation_samples":0,"validation_token_loss":null,"online_token_loss":2.261016607284546,"online_example_loss":2.261016607284546,"supervised_tokens":11} 
+same validation opt-in 0 {"adapter":"adapter.safetensors","format":"safetensors","bytes":24848,"rank":8,"alpha":16,"epochs":1,"resume_epoch":0,"samples":1,"validation_samples":1,"validation_token_loss":8.99494457244873,"online_token_loss":2.261016607284546,"online_example_loss":2.261016607284546,"supervised_tokens":11} 
+resume completed 0 {"adapter":"adapter.safetensors","format":"safetensors","bytes":24848,"rank":8,"alpha":16,"epochs":1,"resume_epoch":1,"samples":1,"validation_samples":0,"validation_token_loss":null,"online_token_loss":2.261016607284546,"online_example_loss":2.261016607284546,"supervised_tokens":11} 
+requested copy exists False
+unused invalid default 0 {"adapter":"adapter.safetensors","format":"safetensors","bytes":24848,"rank":8,"alpha":16,"epochs":1,"resume_epoch":1,"samples":1,"validation_samples":0,"validation_token_loss":null,"online_token_loss":2.261016607284546,"online_example_loss":2.261016607284546,"supervised_tokens":11} 

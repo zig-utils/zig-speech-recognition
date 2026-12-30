@@ -1,0 +1,28 @@
+Working tree at 720091a with local changes
+Darwin arm64
+Zig 0.17.1 · Bun 1.4.4 · Python 3.15.3
+Native debug builds used -j1 -Dstrip=true -p zig-out/round7 --summary all.
+Earlier attempts were killed. The final test graph included cached steps.
+Earlier test attempt  Build Summary: 12/15 steps succeeded (1 failed); 155/158 tests passed (3 skipped)
+Final test  Build Summary: 15/15 steps succeeded; 3/3 tests passed
++- run test cached
++- run test cached
++- run test cached
++- run exe c-smoke success 19ms
+CLI  Build Summary: 5/5 steps succeeded
+Library  Build Summary: 8/8 steps succeeded
+CLI, PCM uploads, multipart validation and SSE passed
+ 11 pass
+ 0 fail
+ 120 expect() calls
+Ran 11 tests across 1 file. [501.00ms]
+Speech controls passed twice with identical output, including a repeat on the direct native library build.
+Distribution guards passed
+Zig pin 0.17.1 agrees across 4 files
+Package version 0.1.28 agrees across build.zig.zon and package.json
+Checked 7 distribution targets
+Generated format check, Zig formatting and git diff --check passed.
+zig build -Doptimize=fast -j1 (native CLI)
+error: process terminated with signal KILL
+error: process terminated with signal KILL
+error: process terminated with signal KILL

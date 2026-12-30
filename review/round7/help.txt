@@ -1,0 +1,53 @@
+
+asr v0.1.28
+Transcribe an audio file in any format supported by zig-audio
+
+USAGE:
+  asr transcribe [OPTIONS] <audio>...
+
+ARGUMENTS:
+  <audio>...          Audio file(s) (WAV/FLAC/MP3/OGG/Opus/M4A/AAC/WebM/AIFF)
+
+OPTIONS:
+  -l, --language <VALUE>      ISO-639-1 language code (e.g. en, es, ja) or omit for auto
+      --highpass              Apply 80 Hz DC/wind rumble high-pass filter before ASR
+      --normalize             Normalize quiet audio loudness to -20 dBFS RMS before ASR
+      --prompt <VALUE>        Initial context prompt
+      --hotword <VALUE>       Domain hotwords to boost (repeatable or comma-separated) (repeatable)
+      --hotword-boost <FLOAT> Logit boost applied to --hotword continuations (default 2.5)
+      --vad-min-silence-ms <INT>VAD silence duration to split speech turns in ms (default 400)
+      --vad-speech-pad-ms <INT>VAD padding added around speech spans in ms (default 200)
+      --track-id <INT>        Select an MP4 or WebM audio track ID
+      --seed <INT>            Reproducible sampling seed (default 0)
+      --beam-size <INT>       Zero-temperature beam width (1 = greedy)
+      --best-of <INT>         Samples per positive-temperature pass including fallback (default 1)
+      --patience <FLOAT>      Beam search patience factor (default 1.0, e.g. 2.0 explores 2x finished beams)
+      --temperature <FLOAT>   Initial decoding temperature (default 0.0)
+      --repetition-penalty <FLOAT>Repetition penalty for recent text tokens (default 1.0, e.g. 1.1)
+      --no-speech-threshold <FLOAT>Silence probability cutoff (default 0.6)
+      --compression-ratio-threshold <FLOAT>Loop compression ratio threshold (default 2.4)
+      --logprob-threshold <FLOAT>Avg logprob fallback cutoff (default -1.0)
+  -t, --threads <INT>         Inference worker threads (default 4)
+      --without-timestamps    Disable timestamp tokens for slightly faster plain text
+      --no-vad                Disable VAD pause-aware chunking
+      --no-dynamic-ctx        Disable dynamic audio_ctx padding trim
+      --no-condition-on-prev  Disable previous-chunk prompt conditioning
+  -m, --model <VALUE>         Whisper model path (.bin, .gguf, .safetensors) or preset alias (auto-cached!)
+      --lora <VALUE>          Optional LoRA adapter .safetensors path
+      --draft-model <VALUE>   Optional draft model for lossless speculative decoding
+      --silero-vad <VALUE>    Optional Silero VAD v5 .safetensors weights
+  -f, --format <VALUE>        Output format: txt, json, verbose_json, jsonl, md, html, srt, vtt, tsv, tsv_speakers, csv, lrc, ass
+      --max-line-width <INT>  Max characters per wrapped SRT/VTT caption line (0 = no wrap, default 42)
+      --max-words-per-cue <INT>Split SRT/VTT captions into word-timed cues of at most N words (implies --word-timestamps)
+  -o, --output <VALUE>        Write output to file instead of stdout
+      --output-dir <VALUE>    Write per-file outputs into this directory (ideal for batch multi-file runs)
+  -j, --jobs <INT>            Parallel files with --output-dir (default 1, capped by --threads and 16)
+      --redact <VALUE>        PII categories to redact: email,phone,ssn,card,ip,url,dob or all (repeatable)
+      --word-timestamps       Enable cross-attention DTW word-level timestamps
+      --diarize               Enable acoustic speaker diarization
+      --speakers <INT>        Optional fixed speaker count for diarization (implies --diarize)
+      --live                  Print each decoded segment immediately as it completes
+      --stats                 Print timing and RTF telemetry to stderr
+  -h, --help                    Print help
+      --json                    Machine-readable JSON output
+

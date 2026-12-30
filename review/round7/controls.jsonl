@@ -1,0 +1,16 @@
+{"voice":"Samantha","word":"no","insertions":0,"deletions":0}
+{"voice":"Samantha","word":"now","insertions":0,"deletions":0}
+{"name":"Samantha","ok":true,"text":"No, No, No, I said now Now, Now"}
+{"voice":"Karen","word":"no","insertions":0,"deletions":0}
+{"voice":"Karen","word":"now","insertions":0,"deletions":0}
+{"name":"Karen","ok":true,"text":"No, no, no, I said now, now, now."}
+{"voice":"Daniel","word":"no","insertions":0,"deletions":0}
+{"voice":"Daniel","word":"now","insertions":0,"deletions":0}
+{"name":"Daniel","ok":true,"text":"No no no, I said now, now, now."}
+{"name":"closing 0","ok":true,"text":"Before we begin, could you turn the air conditioner off?"}
+{"name":"closing 1","ok":true,"text":"Before we begin, could you turn the air conditioner off? Thank you."}
+{"name":"speakers","ok":true,"text":"[\"SPEAKER_00\",\"SPEAKER_01\",\"SPEAKER_00\"]"}
+{"name":"stream 0","ok":true,"text":"the train to Oxford leaves at noon from platform 9. Please bring the green bag, the green bag and the blue one."}
+{"name":"stream 1199","ok":true,"text":"the train to Oxford leaves at noon from platform 9. Please bring the green bag, the green bag and the blue one."}
+{"name":"stream 1200","ok":true,"text":"the train to Oxford leaves at noon from platform 9. Please bring the green bag, the green bag and the blue one."}
+{"name":"stream 1201","ok":true,"text":"the train to Oxford leaves at noon from platform 9. Please bring the green bag, the green bag and the blue one."}
