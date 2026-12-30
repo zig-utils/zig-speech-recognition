@@ -274,6 +274,20 @@ test "rescore approximate loops only with insufficient acoustic time" {
     try std.testing.expect(suspicious("Please send the updated schedule to my office before lunch. off is before lunch. office before lunch.", 3500));
 }
 
+/// Pieces this short are judged on the no-speech probability alone.
+pub const short_silence_ms: u32 = 2500;
+
+/// OpenAI treats a window as silence when the no-speech probability is
+/// above its threshold and the mean log probability is below its own.
+/// That mean is calibrated on 30 s windows. On a piece of 2.5 s or less a
+/// few timestamp tokens dominate it, so a confident "Thank you." over a
+/// breath scores about -0.9 and passes. Real speech that short reads a
+/// no-speech probability near 0, so there the first test decides alone.
+pub fn silentChunk(no_speech_prob: f32, avg_logprob: f32, ms: u32, opts: DecodeOptions) bool {
+    if (!(no_speech_prob > opts.no_speech_threshold)) return false;
+    return avg_logprob < opts.logprob_threshold or ms <= short_silence_ms;
+}
+
 /// Detect real-time looping token n-grams:
 /// - 1-token stutter repeated >= 6x consecutively
 /// - 2-token bigram stutter repeated >= 4x consecutively
@@ -774,7 +788,7 @@ pub fn decodeWithScratch(allocator: std.mem.Allocator, model: *const WhisperMode
 
         const high_comp = cur.compression_ratio > opts.compression_ratio_threshold;
         const low_lp = cur.avg_logprob < opts.logprob_threshold;
-        const is_silent = cur.no_speech_prob > opts.no_speech_threshold and low_lp and best_attempt == null;
+        const is_silent = best_attempt == null and silentChunk(cur.no_speech_prob, cur.avg_logprob, audio_duration_ms, opts);
 
         if (is_silent) {
             cur.deinit(allocator);
@@ -1757,6 +1771,23 @@ test "repeat evidence applies once at the first lexical slot only" {
     applyOpeningEvidence(&scores, 20, .{ 4, 100 });
     try std.testing.expectEqual(@as(f32, -math.inf(f32)), scores[0]);
     try std.testing.expectEqual(@as(f32, 0), scores[3]);
+}
+
+test "short pieces count as silence on the no-speech probability alone" {
+    const opts = DecodeOptions{};
+    // FLEURS fil_ph pieces split off after speech read "Thank you." with
+    // these scores; real speech in the same clips read 0.00 to 0.01.
+    try std.testing.expect(silentChunk(0.82, -0.92, 1074, opts));
+    try std.testing.expect(silentChunk(0.89, -0.88, 505, opts));
+    try std.testing.expect(silentChunk(0.81, -0.80, short_silence_ms, opts));
+    // Longer windows keep OpenAI's pairing with the log probability.
+    try std.testing.expect(!silentChunk(0.82, -0.92, short_silence_ms + 1, opts));
+    try std.testing.expect(silentChunk(0.82, -1.2, 20_000, opts));
+    // Speech, a borderline reading, or a disabled threshold is kept.
+    try std.testing.expect(!silentChunk(0.01, -0.43, 1074, opts));
+    try std.testing.expect(!silentChunk(0.6, -0.9, 1074, opts));
+    try std.testing.expect(!silentChunk(0.99, -0.9, 1074, .{ .no_speech_threshold = 1 }));
+    try std.testing.expect(!silentChunk(std.math.nan(f32), -2, 1074, opts));
 }
 
 test "draft and greedy agree on budgets, log probabilities and loop rollback" {

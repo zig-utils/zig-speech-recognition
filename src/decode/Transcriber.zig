@@ -563,7 +563,7 @@ pub const Session = struct {
         while (pos < pcm_16k.len) {
             const remaining = pcm_16k[pos..];
             if (self.model.hparams.n_audio_ctx >= 1000 and (rhythmicPhrase(remaining) or pairedEnding(remaining) or (!self.opts.diarize and repeatedList(remaining) != 0))) return self.decodeRegion(remaining, base + pos);
-            const allow_turn = self.opts.use_vad and self.model.hparams.n_audio_ctx >= 1000;
+            const allow_turn = replyTurns(self.opts.use_vad, self.model.hparams.n_audio_ctx, self.model.tokenizer.special.is_multilingual);
             const isolated = if (allow_turn) isolatedTurn(remaining) else null;
             const auto_opening = base == 0 and pos == 0 and self.windows.preserve_faint and
                 self.opts.temperature == 0 and self.opts.temperature_fallback and self.opts.best_of == 1 and
@@ -573,7 +573,7 @@ pub const Session = struct {
             if (auto_opening and isolated != null and faintLead(remaining, isolated.?))
                 return self.decodeRegion(remaining, base);
             const cut = isolated orelse (if (allow_turn) shortTurn(remaining, self.opts.diarize, pos > 0) else null) orelse
-                findAcousticTurn(remaining, self.opts.diarize or self.model.hparams.n_audio_ctx < 1000);
+                findAcousticTurn(remaining, self.opts.diarize or self.model.hparams.n_audio_ctx < 1000, !self.model.tokenizer.special.is_multilingual);
             // The whole region may already occupy level.scratch. Only
             // borrow that storage when the source is still the raw PCM.
             const opening = if (auto_opening and pcm_16k.ptr == raw.ptr)
@@ -6001,6 +6001,13 @@ fn groupedBeats(pcm: []const f32, require_pair: bool, paired_start: ?*PairedBeat
     return !require_pair and widest * 2 >= tail * 3;
 }
 
+/// Standalone replies were measured only on English-only checkpoints.
+/// FLEURS Cebuano and Filipino read a short phrase between pauses inside
+/// a sentence, and splitting it there drops the context on both sides.
+fn replyTurns(use_vad: bool, n_audio_ctx: usize, multilingual: bool) bool {
+    return use_vad and n_audio_ctx >= 1000 and !multilingual;
+}
+
 /// Return a boundary just before the next onset when one side is a
 /// standalone response. Require sustained quiet and a second voiced island.
 pub fn isolatedTurn(pcm: []const f32) ?usize {
@@ -6061,12 +6068,15 @@ pub fn isolatedTurnWithPad(pcm: []const f32, pad: usize) ?usize {
 }
 
 pub fn acousticTurn(pcm: []const f32) ?usize {
-    return findAcousticTurn(pcm, true);
+    return findAcousticTurn(pcm, true, true);
 }
 
 // Within connected speech a short breath is a poor boundary. Keep both
 // phrases in context unless we need separate speakers or the level changes.
-fn findAcousticTurn(pcm: []const f32, separate_phrases: bool) ?usize {
+// The 400 ms pause rule was measured only on English-only checkpoints.
+// Read Filipino and Cebuano pause that long inside a sentence, and each
+// half then decodes without the other, so multilingual models skip it.
+fn findAcousticTurn(pcm: []const f32, separate_phrases: bool, long_pauses: bool) ?usize {
     const frame = 160;
     if (pcm.len < 2 * 16000) return null;
     var peak: f32 = 0;
@@ -6091,7 +6101,7 @@ fn findAcousticTurn(pcm: []const f32, separate_phrases: bool) ?usize {
             // separate speakers even when their peak levels match. Keep
             // the second onset independent of the preceding sentence.
             const steady_background = noise_gate > 0.00085 and pause_peak <= floor * 1.25;
-            if ((separate_phrases or steady_background or pause >= 6400) and
+            if ((separate_phrases or steady_background or (long_pauses and pause >= 6400)) and
                 ((pause >= 2240 and pos >= 44000 and pcm.len - pos >= 40000) or (pause >= 4000 and pos >= 32000 and pcm.len - pos >= 64000))) return pos - @min(pause / 2, 1600);
             const future = pcm[pos..][0..12000];
             const next = std.mem.max(f32, future) - std.mem.min(f32, future);
@@ -6953,22 +6963,37 @@ test "ending agreement preserves extra words and requires a matching suffix" {
     try std.testing.expect(!agreesOnEnding(sentence, ""));
 }
 
+test "multilingual models keep a sentence across a long pause" {
+    // FLEURS ceb_ph readers pause 430 to 680 ms inside a sentence. Each
+    // half decoded alone lost words and gained a period at the cut.
+    var pcm: [128000]f32 = @splat(0);
+    for (0..800) |i| pcm[160 * i] = if (i < 300 or i >= 340) 0.5 else 0;
+    try std.testing.expectEqual(@as(?usize, 52800), findAcousticTurn(&pcm, false, true));
+    try std.testing.expectEqual(@as(?usize, null), findAcousticTurn(&pcm, false, false));
+    // Separate speakers still split on any model.
+    try std.testing.expectEqual(@as(?usize, 52800), findAcousticTurn(&pcm, true, false));
+    try std.testing.expect(replyTurns(true, 1500, false));
+    try std.testing.expect(!replyTurns(true, 1500, true));
+    try std.testing.expect(!replyTurns(false, 1500, false));
+    try std.testing.expect(!replyTurns(true, 750, false));
+}
+
 test "connected speech tolerates a breath but splits at a sustained pause or gain change" {
     var pcm: [96000]f32 = @splat(0);
     for (0..600) |i| pcm[160 * i] = if (i < 280 or i >= 300) 0.5 else 0;
-    try std.testing.expect(findAcousticTurn(&pcm, false) == null);
+    try std.testing.expect(findAcousticTurn(&pcm, false, true) == null);
     try std.testing.expectEqual(@as(?usize, 46400), acousticTurn(&pcm));
     for (280..300) |i| pcm[160 * i] = 0.004;
-    try std.testing.expectEqual(@as(?usize, 46400), findAcousticTurn(&pcm, false));
+    try std.testing.expectEqual(@as(?usize, 46400), findAcousticTurn(&pcm, false, true));
     // A varying low-level breath does not settle at the noise floor.
     pcm[290 * 160] = 0.0058;
-    try std.testing.expect(findAcousticTurn(&pcm, false) == null);
+    try std.testing.expect(findAcousticTurn(&pcm, false, true) == null);
     @memset(pcm[280 * 160 .. 300 * 160], 0);
     for (300..600) |i| pcm[160 * i] = 0.012;
-    try std.testing.expectEqual(@as(?usize, 46400), findAcousticTurn(&pcm, false));
+    try std.testing.expectEqual(@as(?usize, 46400), findAcousticTurn(&pcm, false, true));
     @memset(pcm[260 * 160 .. 280 * 160], 0);
     for (300..600) |i| pcm[160 * i] = 0.5;
-    try std.testing.expectEqual(@as(?usize, 46400), findAcousticTurn(&pcm, false));
+    try std.testing.expectEqual(@as(?usize, 46400), findAcousticTurn(&pcm, false, true));
 }
 
 test "timestamp tail gate keeps renewed quiet speech and rejects decay" {

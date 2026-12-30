@@ -329,14 +329,34 @@ the same build:
 
 | Adapter | WER | CER | S/I/D |
 | --- | ---: | ---: | --- |
-| none | 27.41% | 8.70% | 589/130/79 |
-| Filipino, 1 epoch | 24.15% | 7.77% | 517/116/70 |
+| none | 26.21% | 8.10% | 576/114/73 |
+| Filipino, 1 epoch | 23.39% | 7.08% | 517/96/68 |
 
 It improved 48 of the 100 clips and worsened 13, and on the 25-clip
-benchmark set it scores 25.85% against 29.52%. Unlike the Cebuano adapter
+benchmark set it scores 25.99% against 28.98%. Unlike the Cebuano adapter
 it lowers insertions too: Whisper already writes Filipino well, so the
 adapter only tightens spelling rather than teaching a new set of function
 words.
+
+#### Sentence splits and "Thank you." on multilingual models
+
+The English reply detection splits a VAD region at a 400 ms pause or at a
+short phrase between pauses. It was measured only on English-only
+checkpoints. FLEURS readers pause that long inside a sentence, so on
+`small` each half was decoded alone: the halves lost words, gained a
+period at the cut, and a faint tail decoded alone often read "Thank you."
+Multilingual models now keep the region whole, as they did before the
+detector existed. Separate speakers and level changes still split on any
+model. A piece of 2.5 s or less also counts as silence when its no-speech
+probability is above the threshold, whatever its log probability.
+
+| 25 or 100 clips, `small` | Before | After |
+| --- | ---: | ---: |
+| `ceb_ph` 25, Cebuano adapter | 42.11% | 37.98% |
+| `ceb_ph` 25, no adapter | 51.15% | 50.08% |
+| `fil_ph` 100, no adapter | 27.41% | 26.21% |
+| `fil_ph` 100, Filipino adapter | 24.15% | 23.39% |
+| `fil_ph` 100 with a stray "Thank you." | 10 | 1 |
 
 #### Where the extra Cebuano insertions come from
 

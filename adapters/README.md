@@ -42,8 +42,8 @@ asr transcribe -m small -l fil --lora adapters/fil-small-fleurs.safetensors clip
 | Size | 49 KB, SHA-256 `3fc0ded446004950b66eeeb2b6dd5499048757c462e74b8e9d2ae08597ec755c` |
 
 On the first 100 FLEURS `fil_ph` test clips with `-l fil`, WER drops from
-27.41% to 24.15% and CER from 8.70% to 7.77%, with fewer substitutions,
-insertions and deletions alike (589/130/79 to 517/116/70).
+26.21% to 23.39% and CER from 8.10% to 7.08%, with fewer substitutions,
+insertions and deletions alike (576/114/73 to 517/96/68).
 
 ## Attribution
 
