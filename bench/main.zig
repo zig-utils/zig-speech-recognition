@@ -171,6 +171,7 @@ pub fn main(init: std.process.Init) !void {
     std.debug.print("Zig {s} CPU {s} Accelerate={} Metal={} workers=1..8 (vocabulary), 4 (GELU, attention, Mel), 1 (dot kernels)\n", .{ builtin.zig_version_string, builtin.cpu.model.name, speech.use_accelerate, speech.use_metal });
 
     try profileStream(init.io, out_path);
+    try profileHtml();
     try profileVocab(init.io);
     var suite = bench.BenchmarkSuite.init(init.gpa, init.io);
     defer suite.deinit();
@@ -213,6 +214,7 @@ fn profileStream(io: std.Io, out_path: []const u8) !void {
     var first: u64 = 0;
     var confirmed: u64 = 0;
     var revisions: usize = 0;
+    var last_ns: i96 = 0;
     var retained: usize = 0;
     var prefix_ns: i96 = 0;
     var timings: [MEL_SAMPLES / 320]u64 = undefined;
@@ -233,24 +235,101 @@ fn profileStream(io: std.Io, out_path: []const u8) !void {
             }
             if (update.confirmed_text.len != 0) {
                 if (confirmed == 0) confirmed = update.audio_cursor_ms;
-                previous.clearRetainingCapacity();
+                last_ns = now - start;
+            }
+            if (update.tentative_changed or update.confirmed_text.len != 0) {
+                const accepted = std.mem.trimStart(u8, update.confirmed_text, " ");
+                const rest = if (std.mem.startsWith(u8, previous.items, accepted)) std.mem.trimStart(u8, previous.items[accepted.len..], " ") else previous.items;
+                const current = if (update.tentative_changed) update.tentative_text else previous.items;
+                if (!std.mem.startsWith(u8, accepted, previous.items) and
+                    (!std.mem.startsWith(u8, previous.items, accepted) or !std.mem.startsWith(u8, std.mem.trimStart(u8, current, " "), rest))) revisions += 1;
             }
             if (update.tentative_changed) {
-                if (!std.mem.startsWith(u8, update.tentative_text, previous.items)) revisions += 1;
                 previous.clearRetainingCapacity();
                 try previous.appendSlice(g_alloc, update.tentative_text);
             }
         }
         retained = @max(retained, meter.allocated_bytes - meter.freed_bytes);
     }
+    const flush_start = std.Io.Clock.awake.now(io).nanoseconds;
     const final = try session.flush();
+    const finish = std.Io.Clock.awake.now(io).nanoseconds;
+    if (final.confirmed_text.len != 0) {
+        if (confirmed == 0) confirmed = final.audio_cursor_ms;
+        if (first == 0) {
+            first = confirmed;
+            prefix_ns = finish - start;
+        }
+        last_ns = finish - start;
+        if (!std.mem.startsWith(u8, std.mem.trimStart(u8, final.confirmed_text, " "), previous.items)) revisions += 1;
+    }
     defer final.deinit(a);
     if (first == 0 or confirmed == 0 or confirmed < first or final.audio_cursor_ms != 5000) return error.MissingStreamOutput;
     std.mem.sort(u64, &timings, {}, std.sort.asc(u64));
-    const line = try std.fmt.allocPrint(g_alloc, "{{\"synthetic\":true,\"block_ms\":20,\"source_stall_ms\":10,\"first_audio_ms\":{d},\"first_wall_ns\":{d},\"confirmed_audio_ms\":{d},\"confirmation_delay_ms\":{d},\"revisions\":{d},\"peak_retained_bytes\":{d},\"allocated_bytes\":{d},\"allocations\":{d},\"push_p95_ns\":{d},\"push_max_ns\":{d}}}\n", .{ first, prefix_ns, confirmed, confirmed - first, revisions, retained, meter.allocated_bytes, meter.allocations, timings[timings.len * 95 / 100], timings[timings.len - 1] });
+    const line = try std.fmt.allocPrint(g_alloc, "{{\"synthetic\":true,\"completed\":true,\"flush_ns\":{d},\"last_confirmed_ns\":{d},\"total_wall_ns\":{d},\"block_ms\":20,\"source_stall_ms\":10,\"first_audio_ms\":{d},\"first_wall_ns\":{d},\"confirmed_audio_ms\":{d},\"confirmation_delay_ms\":{d},\"revisions\":{d},\"peak_retained_bytes\":{d},\"allocated_bytes\":{d},\"allocations\":{d},\"push_p95_ns\":{d},\"push_max_ns\":{d}}}\n", .{ finish - flush_start, last_ns, finish - start, first, prefix_ns, confirmed, confirmed - first, revisions, retained, meter.allocated_bytes, meter.allocations, timings[timings.len * 95 / 100], timings[timings.len - 1] });
     defer g_alloc.free(line);
     const path = try std.fmt.allocPrint(g_alloc, "{s}.stream.json", .{out_path});
     defer g_alloc.free(path);
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = line });
     std.debug.print("Rolling inference {s}", .{line});
+}
+
+// Track live allocation sizes at the renderer boundary, including temporary
+// growth while the previous output buffer is still owned.
+const PeakAllocator = struct {
+    inner: std.mem.Allocator,
+    current: usize = 0,
+    peak: usize = 0,
+    total: usize = 0,
+
+    fn allocator(self: *PeakAllocator) std.mem.Allocator {
+        return .{ .ptr = self, .vtable = &.{ .alloc = alloc, .resize = resize, .remap = remap, .free = free } };
+    }
+    fn change(self: *PeakAllocator, old: usize, new: usize) void {
+        self.current = self.current - old + new;
+        self.total += new -| old;
+        self.peak = @max(self.peak, self.current);
+    }
+    fn alloc(ctx: *anyopaque, size: usize, alignment: std.mem.Alignment, ra: usize) ?[*]u8 {
+        const self: *PeakAllocator = @ptrCast(@alignCast(ctx));
+        const result = self.inner.rawAlloc(size, alignment, ra) orelse return null;
+        self.change(0, size);
+        return result;
+    }
+    fn resize(ctx: *anyopaque, buf: []u8, alignment: std.mem.Alignment, size: usize, ra: usize) bool {
+        const self: *PeakAllocator = @ptrCast(@alignCast(ctx));
+        if (!self.inner.rawResize(buf, alignment, size, ra)) return false;
+        self.change(buf.len, size);
+        return true;
+    }
+    fn remap(ctx: *anyopaque, buf: []u8, alignment: std.mem.Alignment, size: usize, ra: usize) ?[*]u8 {
+        const self: *PeakAllocator = @ptrCast(@alignCast(ctx));
+        const result = self.inner.rawRemap(buf, alignment, size, ra) orelse return null;
+        self.change(buf.len, size);
+        return result;
+    }
+    fn free(ctx: *anyopaque, buf: []u8, alignment: std.mem.Alignment, ra: usize) void {
+        const self: *PeakAllocator = @ptrCast(@alignCast(ctx));
+        self.inner.rawFree(buf, alignment, ra);
+        self.change(buf.len, 0);
+    }
+};
+
+fn profileHtml() !void {
+    const text = "This recording has a long transcript. ";
+    const count = 3600;
+    const segments = try g_alloc.alloc(speech.Segment, count);
+    defer g_alloc.free(segments);
+    const all = try g_alloc.alloc(u8, text.len * count);
+    defer g_alloc.free(all);
+    for (segments, 0..) |*seg, i| {
+        const part = all[i * text.len ..][0..text.len];
+        @memcpy(part, text);
+        seg.* = .{ .id = @intCast(i), .start_ms = @intCast(i * 2000), .end_ms = @intCast((i + 1) * 2000), .text = part };
+    }
+    var meter = PeakAllocator{ .inner = g_alloc };
+    const a = meter.allocator();
+    const html = try speech.formats.renderHtml(a, .{ .text = all, .language = @constCast("en"), .language_prob = 1, .duration_ms = count * 2000, .processing_ms = 0, .rtf = 0, .segments = segments });
+    defer a.free(html);
+    std.debug.print("HTML {d} segments, {d} output bytes, {d} peak bytes, {d} total allocated bytes\n", .{ count, html.len, meter.peak, meter.total });
 }
