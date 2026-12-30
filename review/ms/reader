@@ -1,0 +1,125 @@
+const Reader = struct {
+    a: std.mem.Allocator,
+    header: *const st.ParsedSafetensors,
+    bytes: []const u8,
+    borrow: bool,
+    prefix: []const u8,
+
+    fn entry(self: Reader, name: []const u8) !st.TensorEntry {
+        var buf: [192]u8 = undefined;
+        const key = try std.fmt.bufPrint(&buf,"{s}{s}",.{self.prefix,name});
+        return self.header.entries.get(key) orelse error.InvalidModel;
+    }
+    fn matrix(self: Reader,name:[]const u8,shape:[]const usize) !WeightMatrix {
+        const e = try self.entry(name);
+        if (!std.mem.eql(usize,e.shape,shape)) return error.InvalidModel;
+        return loadMatFromSt(self.a,e.dtype,shape[0],shape[1]*(if(shape.len==3) shape[2] else 1),self.bytes[e.data_start..e.data_end],self.borrow);
+    }
+    fn vector(self: Reader,name:[]const u8,count:usize) ![]f32 {
+        const e = try self.entry(name);
+        if (!std.mem.eql(usize,e.shape,&.{count})) return error.InvalidModel;
+        return loadVecF32FromSt(self.a,e.dtype,count,self.bytes[e.data_start..e.data_end]);
+    }
+    fn layers(self:Reader,blocks:anytype,d:usize,ff:usize, comptime decoder:bool) !void {
+        for(blocks,0..) |*b,i| {
+            var buf:[80]u8=undefined;
+            var r=self;
+            r.prefix=try std.fmt.bufPrint(&buf,"{s}{s}.layers.{d}.",.{self.prefix,if(decoder) "decoder" else "encoder",i});
+            b.norm1_w=try r.vector("input_layernorm.weight",d);
+            b.norm2_w=try r.vector("post_attention_layernorm.weight",d);
+            inline for(.{"q","k","v","o"}) |key| {
+                @field(b,key++"_w")=try r.matrix("self_attn."++key++"_proj.weight",&.{d,d});
+                if(decoder) @field(b,"cross_"++key++"_w")=try r.matrix("encoder_attn."++key++"_proj.weight",&.{d,d});
+            }
+            if(decoder) b.norm3_w=try r.vector("final_layernorm.weight",d);
+            const out=if(decoder) 2*ff else ff;
+            b.fc1_w=try r.matrix("mlp.fc1.weight",&.{out,d});
+            b.fc1_b=try r.vector("mlp.fc1.bias",out);
+            b.fc2_w=try r.matrix("mlp.fc2.weight",&.{d,ff});
+            b.fc2_b=try r.vector("mlp.fc2.bias",d);
+        }
+    }
+};
+
+fn readSidecar(a: std.mem.Allocator,io:std.Io,path:[]const u8,name:[]const u8) !?[]u8 {
+    const file = try std.fs.path.join(a,&.{std.fs.path.dirname(path) orelse ".",name});
+    defer a.free(file);
+    return std.Io.Dir.cwd().readFileAlloc(io,file,a,.limited(32*1024*1024)) catch |err| switch(err) {
+        error.FileNotFound=>null,
+        else=>err,
+    };
+}
+
+fn loadWithSidecars(a: std.mem.Allocator,io:std.Io,path:[]const u8,bytes:[]const u8) !MoonshineModel {
+    const vocab = try readSidecar(a,io,path,"tokenizer.json") orelse try st.readVocabulary(a,io,path);
+    defer a.free(vocab);
+    const config = try readSidecar(a,io,path,"config.json");
+    defer if(config) |c| a.free(c);
+    return loadFromSafetensorsInternal(a,bytes,vocab,true,config);
+}
+
+const ConfigFile = struct {
+    hidden_size:usize, intermediate_size:usize, vocab_size:usize,
+    encoder_num_hidden_layers:usize,decoder_num_hidden_layers:usize,
+    encoder_num_attention_heads:usize,decoder_num_attention_heads:usize,
+    encoder_num_key_value_heads:?usize=null,decoder_num_key_value_heads:?usize=null,
+    partial_rotary_factor:f64, rope_theta:f64=10000,
+    decoder_start_token_id:u32=1,eos_token_id:u32=2,
+    max_position_embeddings:usize=194,
+    encoder_hidden_act:[]const u8="gelu", decoder_hidden_act:[]const u8="silu",
+    attention_bias:bool=false,
+
+    fn resolve(c:ConfigFile) !MoonshineConfig {
+        const heads=c.encoder_num_attention_heads;
+        if(heads==0 or heads!=c.decoder_num_attention_heads or (c.encoder_num_key_value_heads orelse heads)!=heads or
+           (c.decoder_num_key_value_heads orelse heads)!=heads or c.hidden_size%heads!=0 or c.hidden_size==0 or c.hidden_size>8192 or
+           c.intermediate_size==0 or c.intermediate_size>65536 or c.vocab_size>200000 or c.vocab_size<3 or c.max_position_embeddings<2 or c.max_position_embeddings>8192 or
+           c.encoder_num_hidden_layers==0 or c.decoder_num_hidden_layers==0 or c.encoder_num_hidden_layers>128 or c.decoder_num_hidden_layers>128 or
+           c.attention_bias or !std.mem.eql(u8,c.encoder_hidden_act,"gelu") or !std.mem.eql(u8,c.decoder_hidden_act,"silu") or
+           !(c.partial_rotary_factor>0 and c.partial_rotary_factor<=1) or !(c.rope_theta>0 and std.math.isFinite(c.rope_theta))) return error.InvalidModel;
+        const rotary:usize=@intFromFloat(c.partial_rotary_factor*@as(f64,@floatFromInt(c.hidden_size/heads)));
+        if(rotary==0 or rotary%2!=0) return error.InvalidModel;
+        return .{.d_model=c.hidden_size,.ff_dim=c.intermediate_size,.vocab_size=c.vocab_size,.n_heads=heads,.rotary_dim=rotary,.rope_theta=c.rope_theta,
+            .enc_layers=c.encoder_num_hidden_layers,.dec_layers=c.decoder_num_hidden_layers,.bos=c.decoder_start_token_id,.eos=c.eos_token_id,.max_positions=c.max_position_embeddings};
+    }
+};
+
+fn loadFromSafetensorsInternal(a: std.mem.Allocator, bytes: []const u8, vocab_json: ?[]const u8, borrow: bool, config:?[]const u8) !MoonshineModel {
+    var parsed=try st.parseHeader(a,bytes);
+    defer parsed.deinit(a);
+    const r=Reader{.a=a,.header=&parsed,.bytes=bytes,.borrow=borrow,.prefix=if(parsed.entries.contains("model.encoder.conv1.weight")) "model." else ""};
+    const cfg:MoonshineConfig=if(config) |json| blk:{
+        const doc=try std.json.parseFromSlice(ConfigFile,a,json,.{.ignore_unknown_fields=true});
+        defer doc.deinit();
+        break :blk try doc.value.resolve();
+    } else blk:{
+        // Exact published architectures for the byte-only loading API.
+        const emb=try r.entry("decoder.embed_tokens.weight");
+        if(emb.shape.len!=2 or emb.shape[0]!=32768) return error.MissingConfiguration;
+        break :blk switch(emb.shape[1]) {
+            288=>.{},
+            416=>.{.d_model=416,.enc_layers=8,.dec_layers=8,.ff_dim=1664},
+            else=>return error.MissingConfiguration,
+        };
+    };
+    const d=cfg.d_model;
+    var model=MoonshineModel{.cfg=cfg,.tokenizer=try tok_mod.Tokenizer.initSentencePiece(a,vocab_json orelse return error.MissingVocabulary,cfg.vocab_size,cfg.bos,cfg.eos)};
+    errdefer model.deinit(a);
+    model.conv1_w=try r.matrix("encoder.conv1.weight",&.{d,1,127});
+    model.group_w=try r.vector("encoder.groupnorm.weight",d);
+    model.group_b=try r.vector("encoder.groupnorm.bias",d);
+    model.conv2_w=try r.matrix("encoder.conv2.weight",&.{2*d,d,7});
+    model.conv2_b=try r.vector("encoder.conv2.bias",2*d);
+    model.conv3_w=try r.matrix("encoder.conv3.weight",&.{d,2*d,3});
+    model.conv3_b=try r.vector("encoder.conv3.bias",d);
+    model.enc_norm_w=try r.vector("encoder.layer_norm.weight",d);
+    model.dec_norm_w=try r.vector("decoder.norm.weight",d);
+    model.embed_tokens=try r.matrix("decoder.embed_tokens.weight",&.{cfg.vocab_size,d});
+    model.enc_blocks=try a.alloc(MoonshineEncBlock,cfg.enc_layers);
+    @memset(model.enc_blocks,.{});
+    model.dec_blocks=try a.alloc(MoonshineDecBlock,cfg.dec_layers);
+    @memset(model.dec_blocks,.{});
+    try r.layers(model.enc_blocks,d,cfg.ff_dim,false);
+    try r.layers(model.dec_blocks,d,cfg.ff_dim,true);
+    return model;
+}
