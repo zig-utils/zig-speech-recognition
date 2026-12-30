@@ -117,9 +117,12 @@ pub const languages = [_]LanguageInfo{
 /// language token. `tag` is the language reported in transcripts and differs
 /// from `code` only for a proxied language. `steer` is a short orthography
 /// prompt used when the caller gives no prompt and no history exists yet.
+/// `name` is the canonical spelling: two hints with the same `name` decode
+/// identically.
 pub const ResolvedLanguage = struct {
     code: []const u8,
     tag: []const u8,
+    name: []const u8,
     steer: ?[]const u8 = null,
 };
 
@@ -133,11 +136,11 @@ pub const bislish_steer = "Okay ra, pero kinahanglan nato i-check ang schedule b
 
 const LanguageAlias = struct { names: []const []const u8, resolved: ResolvedLanguage };
 const language_aliases = [_]LanguageAlias{
-    .{ .names = &.{ "fil", "filipino", "pilipino", "tgl" }, .resolved = .{ .code = "tl", .tag = "tl" } },
-    .{ .names = &.{"taglish"}, .resolved = .{ .code = "tl", .tag = "tl", .steer = taglish_steer } },
-    .{ .names = &.{ "ceb", "cebuano", "bisaya", "binisaya", "visayan", "sugbuanon" }, .resolved = .{ .code = "tl", .tag = "ceb", .steer = cebuano_steer } },
-    .{ .names = &.{"bislish"}, .resolved = .{ .code = "tl", .tag = "ceb", .steer = bislish_steer } },
-    .{ .names = &.{"eng"}, .resolved = .{ .code = "en", .tag = "en" } },
+    .{ .names = &.{ "fil", "filipino", "pilipino", "tgl" }, .resolved = .{ .code = "tl", .tag = "tl", .name = "tl" } },
+    .{ .names = &.{"taglish"}, .resolved = .{ .code = "tl", .tag = "tl", .name = "taglish", .steer = taglish_steer } },
+    .{ .names = &.{ "ceb", "cebuano", "bisaya", "binisaya", "visayan", "sugbuanon" }, .resolved = .{ .code = "tl", .tag = "ceb", .name = "ceb", .steer = cebuano_steer } },
+    .{ .names = &.{"bislish"}, .resolved = .{ .code = "tl", .tag = "ceb", .name = "bislish", .steer = bislish_steer } },
+    .{ .names = &.{"eng"}, .resolved = .{ .code = "en", .tag = "en", .name = "en" } },
 };
 
 fn resolveExact(name: []const u8) ?ResolvedLanguage {
@@ -145,25 +148,65 @@ fn resolveExact(name: []const u8) ?ResolvedLanguage {
         if (std.ascii.eqlIgnoreCase(n, name)) return alias.resolved;
     };
     for (languages) |lang| {
-        if (std.ascii.eqlIgnoreCase(lang.code, name) or std.ascii.eqlIgnoreCase(lang.name, name)) return .{ .code = lang.code, .tag = lang.code };
+        if (std.ascii.eqlIgnoreCase(lang.code, name) or std.ascii.eqlIgnoreCase(lang.name, name)) return .{ .code = lang.code, .tag = lang.code, .name = lang.code };
     }
     return null;
 }
 
 /// Resolve a Whisper code, English language name, ISO 639-3 alias or BCP-47
-/// tag (`fil-PH`, `en_PH`, `ceb-Latn-PH`). Region, script and variant subtags
-/// are accepted and ignored. Returns null for unknown languages.
+/// tag (`fil-PH`, `en_PH`, `ceb-Latn-PH`). Well-formed script, region and
+/// variant subtags are accepted and ignored. Returns null for unknown languages.
 pub fn resolveLanguage(spec: []const u8) ?ResolvedLanguage {
-    const name = std.mem.trim(u8, spec, " \t");
-    if (name.len == 0) return null;
+    const name = std.mem.trim(u8, spec, " \t\r\n");
     if (resolveExact(name)) |r| return r;
     const cut = std.mem.indexOfAny(u8, name, "-_") orelse return null;
-    var subtags = std.mem.splitAny(u8, name[cut + 1 ..], "-_");
-    while (subtags.next()) |sub| {
-        if (sub.len < 2 or sub.len > 8) return null;
-        for (sub) |c| if (!std.ascii.isAlphanumeric(c)) return null;
+    if (std.mem.indexOfScalar(u8, name, if (name[cut] == '-') '_' else '-') != null) return null;
+    // Qualifiers follow a two or three letter code, not a language name.
+    return if (cut <= 3 and validSubtags(name[cut + 1 ..])) resolveExact(name[0..cut]) else null;
+}
+
+/// The Whisper language code that `spec` decodes with.
+pub fn languageCode(spec: []const u8) ?[]const u8 {
+    return (resolveLanguage(spec) orelse return null).code;
+}
+
+/// Whether every entry of a language or a candidate list such as `tl,en` is known.
+pub fn knownLanguages(spec: []const u8) bool {
+    var parts = std.mem.splitScalar(u8, spec, ',');
+    while (parts.next()) |part| if (resolveLanguage(part) == null) return false;
+    return true;
+}
+
+/// One optional script, then one optional region, then distinct variants.
+fn validSubtags(tags: []const u8) bool {
+    var parts = std.mem.splitAny(u8, tags, "-_");
+    var script = false;
+    var region = false;
+    var variants: [16][]const u8 = undefined;
+    var n: usize = 0;
+    while (parts.next()) |sub| {
+        if (sub.len < 2 or sub.len > 8) return false;
+        var alpha = true;
+        var numeric = true;
+        for (sub) |c| {
+            if (!std.ascii.isAlphanumeric(c)) return false;
+            alpha = alpha and std.ascii.isAlphabetic(c);
+            numeric = numeric and std.ascii.isDigit(c);
+        }
+        if (alpha and sub.len == 4 and !script and !region and n == 0) {
+            script = true;
+            continue;
+        }
+        if (!region and n == 0 and ((alpha and sub.len == 2) or (numeric and sub.len == 3))) {
+            region = true;
+            continue;
+        }
+        if (n == variants.len or sub.len < 4 or (sub.len == 4 and !std.ascii.isDigit(sub[0]))) return false;
+        for (variants[0..n]) |known| if (std.ascii.eqlIgnoreCase(known, sub)) return false;
+        variants[n] = sub;
+        n += 1;
     }
-    return resolveExact(name[0..cut]);
+    return true;
 }
 
 pub const SpecialTokens = struct {
@@ -283,9 +326,10 @@ pub const SpecialTokens = struct {
 
 pub const Tokenizer = struct {
     /// Raw UTF-8 byte piece for each token id `0..tokens.len`.
-    tokens: [][]u8,
+    tokens: []const []const u8,
     /// Optional single contiguous backing slab owning all token byte slices (eliminates 51k mallocs!).
     token_slab: ?[]u8 = null,
+    borrowed_tokens: bool = false,
     /// Reverse lookup map `piece -> token_id` for ranked byte-pair BPE encoding (`--prompt` / `--hotword`).
     piece_to_id: std.StringHashMap(u32),
     special: SpecialTokens,
@@ -300,7 +344,7 @@ pub const Tokenizer = struct {
     }
 
     /// Initialize from a single contiguous `token_slab` backing all `raw_tokens` slices (1 malloc/free!).
-    pub fn initFromSlab(allocator: std.mem.Allocator, raw_tokens: [][]u8, token_slab: ?[]u8, n_vocab: u32) !Tokenizer {
+    pub fn initFromSlab(allocator: std.mem.Allocator, raw_tokens: []const []const u8, token_slab: ?[]u8, n_vocab: u32) !Tokenizer {
         const special = SpecialTokens.fromVocabSize(n_vocab);
         var map = std.StringHashMap(u32).init(allocator);
         errdefer map.deinit();
@@ -356,7 +400,7 @@ pub const Tokenizer = struct {
     pub fn deinit(self: *Tokenizer, allocator: std.mem.Allocator) void {
         if (self.token_slab) |slab| {
             allocator.free(slab);
-        } else {
+        } else if (!self.borrowed_tokens) {
             for (self.tokens) |t| allocator.free(t);
         }
         allocator.free(self.tokens);
@@ -521,6 +565,18 @@ pub const Tokenizer = struct {
         while (i < part.len) : (i = links[i].next) try out.append(a, self.piece_to_id.get(part[i..links[i].next]) orelse return error.UnmappedByte);
     }
 
+    /// Match the initial space token used by Whisper word-boundary BPE.
+    pub fn encodeTrainingTarget(self: *const Tokenizer, a: std.mem.Allocator, text: []const u8) ![]u32 {
+        const trimmed = std.mem.trim(u8, text, " \t\r\n");
+        if (trimmed.len == 0) return error.MissingTranscript;
+        var view = try std.unicode.Utf8View.init(trimmed);
+        var it = view.iterator();
+        if (@import("../unicode.zig").isCjkOrNonSpaced(it.nextCodepoint().?)) return self.encode(a, trimmed);
+        const padded = try std.mem.concat(a, u8, &.{ " ", trimmed });
+        defer a.free(padded);
+        return self.encode(a, padded);
+    }
+
     pub fn encode(self: *const Tokenizer, allocator: std.mem.Allocator, text: []const u8) ![]u32 {
         if (!std.unicode.utf8ValidateSlice(text)) return error.InvalidUtf8;
         var out: std.ArrayList(u32) = .empty;
@@ -571,7 +627,7 @@ pub const Tokenizer = struct {
 fn buildNonSpeechTokens(
     allocator: std.mem.Allocator,
     map: *const std.StringHashMap(u32),
-    tokens: [][]u8,
+    tokens: []const []const u8,
     special: SpecialTokens,
 ) ![]u32 {
     const symbols = [_][]const u8{
@@ -818,4 +874,34 @@ test "Philippine steering prompts encode with byte-level BPE" {
         defer a.free(back);
         try std.testing.expectEqualStrings(text, back);
     }
+}
+
+test "teacher forcing distinguishes space-prefixed words and unspaced scripts" {
+    const a = std.testing.allocator;
+    const pieces = [_][]const u8{ "a", " ", " a", "\xe4", "\xb8", "\xad", "\xe4\xb8", "中" };
+    const raw = try a.alloc([]u8, pieces.len);
+    for (raw, pieces) |*dst, src| dst.* = try a.dupe(u8, src);
+    var tok = try Tokenizer.initFromTokens(a, raw, 64);
+    defer tok.deinit(a);
+    const en = try tok.encodeTrainingTarget(a, " a ");
+    defer a.free(en);
+    try std.testing.expectEqualSlices(u32, &.{2}, en);
+    const zh = try tok.encodeTrainingTarget(a, "中");
+    defer a.free(zh);
+    try std.testing.expectEqualSlices(u32, &.{7}, zh);
+}
+
+test "language qualifiers use a single script, region and unique variants" {
+    for ([_][]const u8{ "en-US", "en_001", "zh-Hant-TW", "de-CH-1901", "en-GB-oxendict" }) |tag| try std.testing.expect(languageCode(tag) != null);
+    for ([_][]const u8{ "en-00", "en_US_US", "en-GB-US", "en-Latn_US", "en-GB-extra-extra", "en-UK-Latn" }) |tag| try std.testing.expect(languageCode(tag) == null);
+}
+
+test "canonical language names keep proxied and steered hints distinct" {
+    for ([_][2][]const u8{ .{ "Tagalog", "fil-PH" }, .{ "bisaya", "ceb-PH" }, .{ "english", "en" }, .{ "pt", "Portuguese" } }) |pair|
+        try std.testing.expectEqualStrings(resolveLanguage(pair[0]).?.name, resolveLanguage(pair[1]).?.name);
+    const names = [_][]const u8{ "tl", "ceb", "taglish", "bislish", "en" };
+    for (names, 0..) |l, i| for (names[i + 1 ..]) |r|
+        try std.testing.expect(!std.mem.eql(u8, resolveLanguage(l).?.name, resolveLanguage(r).?.name));
+    for ([_][]const u8{ "tl,en", "ceb", "fil-PH,en_PH" }) |spec| try std.testing.expect(knownLanguages(spec));
+    for ([_][]const u8{ "", "tl,", "tl,xx", "auto" }) |spec| try std.testing.expect(!knownLanguages(spec));
 }
