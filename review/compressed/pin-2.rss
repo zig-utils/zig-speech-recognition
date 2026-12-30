@@ -1,0 +1,19 @@
+long.flac 48000 2 1920000 9fd5a67e8a04ba29
+        1.47 real         1.40 user         0.02 sys
+            26640384  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+                2728  page reclaims
+                   0  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                   0  signals received
+                   0  voluntary context switches
+                4894  involuntary context switches
+         16943735897  instructions retired
+          4630869057  cycles elapsed
+            20152776  peak memory footprint
