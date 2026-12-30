@@ -1,8 +1,8 @@
 //! Built-In Acoustic Speaker Diarization (`--diarize`, `--speakers N` or auto).
-//! Extracts 20-dim MFCC + delta + log-energy + spectral centroid statistics (mean & std =
-//! 84-dim L2-normalized speaker embedding) per speech segment using `zig-audio`'s SIMD FFT,
-//! then clusters segments via average-linkage cosine agglomerative clustering into
-//! `SPEAKER_00`, `SPEAKER_01`, ...
+//! Each 44-dimensional speaker embedding combines MFCC means and standard
+//! deviations, spectral centroid, zero crossings and pitch. Silent windows
+//! cannot start a new cluster.
+
 const std = @import("std");
 const builtin = @import("builtin");
 const math = std.math;
@@ -17,8 +17,8 @@ pub const EMBED_DIM: usize = 44; // 20 MFCC means + 20 MFCC stds + centroid + ZC
 pub const DiarizeOptions = struct {
     /// Fixed number of speakers (0 = automatic clustering via cosine similarity threshold).
     num_speakers: usize = 0,
-    /// Cosine similarity merge threshold when `num_speakers == 0` (higher -> more speakers).
-    merge_threshold: f32 = 0.86,
+    /// Similarity threshold for automatic clustering and persistent voice matching (higher -> more speakers).
+    merge_threshold: f32 = 0.80,
     max_speakers: usize = 12,
     n_threads: usize = 1,
 };
@@ -102,10 +102,58 @@ pub fn extractSpeakerEmbedding(allocator: std.mem.Allocator, pcm_16k: []const f3
     if (pcm_16k.len < 400) return @splat(0.0);
     var fft = try audio.FFT.init(allocator, DIAR_N_FFT);
     defer fft.deinit();
-    return extractSpeakerEmbeddingWithTables(&diarize_tables, &fft, pcm_16k);
+    return extractSpeakerEmbeddingWithTables(&diarize_tables, &fft, pcm_16k, null);
 }
 
-fn extractSpeakerEmbeddingWithTables(tables: *const DiarizeTables, fft: *audio.FFT, pcm_16k: []const f32) [EMBED_DIM]f32 {
+const Register = struct {
+    frames: usize = 0,
+    short: usize = 0,
+    long: usize = 0,
+    periodicity: f32 = 0,
+
+    fn differs(l: Register, r: Register) bool {
+        if (@min(l.frames, r.frames) < 20) return false;
+        // A falling intonation alone can lengthen the upper tail. Require
+        // a second cue when the two windows have similar voicing ratios.
+        const contrast = @abs(l.periodicity - r.periodicity);
+        const changed = @max(l.long, r.long) * 4 > @min(l.long, r.long) * 5;
+        const shifted = @max(l.short, r.short) * 100 > @min(l.short, r.short) * 105;
+        return (changed and (contrast > 0.08 or shifted) and @max(l.periodicity, r.periodicity) >= 0.65) or
+            (contrast > 0.22 and shifted and @max(l.periodicity, r.periodicity) >= 0.65);
+    }
+};
+
+/// Compare sustained pitch and voicing on either side of a rhythmic handoff.
+pub fn registerChange(a: std.mem.Allocator, pcm: []const f32, cut: usize) !bool {
+    if (cut >= pcm.len) return false;
+    var fft = try audio.FFT.init(a, DIAR_N_FFT);
+    defer fft.deinit();
+    var registers: [2]Register = .{ .{}, .{} };
+    const left = extractSpeakerEmbeddingWithTables(&diarize_tables, &fft, pcm[0..cut], &registers[0]);
+    const right = extractSpeakerEmbeddingWithTables(&diarize_tables, &fft, pcm[cut..], &registers[1]);
+    return handoffEvidence(registers[0], registers[1], cosineSim(&left, &right));
+}
+
+fn handoffEvidence(l: Register, r: Register, similarity: f32) bool {
+    if (l.differs(r)) return similarity < 0.98;
+    // Two speakers can share a high register while having different lower
+    // registers. Only accept the wider spread together with independent
+    // spectral evidence and sustained voicing on both sides of the cut.
+    return @min(l.frames, r.frames) >= 40 and @min(l.periodicity, r.periodicity) >= 0.7 and
+        @max(l.long, r.long) * 2 >= @min(l.long, r.long) * 3 and similarity < 0.8;
+}
+
+test "a wider pitch spread alone cannot cause a speaker handoff" {
+    const l = Register{ .frames = 90, .short = 80, .long = 100, .periodicity = 0.85 };
+    var r = Register{ .frames = 70, .short = 81, .long = 150, .periodicity = 0.85 };
+    try std.testing.expect(!handoffEvidence(l, r, 0.94));
+    try std.testing.expect(handoffEvidence(l, r, 0.68));
+    try std.testing.expect(handoffEvidence(r, l, 0.68));
+    r.frames = 39;
+    try std.testing.expect(!handoffEvidence(l, r, 0.68));
+}
+
+fn extractSpeakerEmbeddingWithTables(tables: *const DiarizeTables, fft: *audio.FFT, pcm_16k: []const f32, profile: ?*Register) [EMBED_DIM]f32 {
     var out: [EMBED_DIM]f32 = @splat(0.0);
     if (pcm_16k.len < 400) return out;
 
@@ -121,12 +169,16 @@ fn extractSpeakerEmbeddingWithTables(tables: *const DiarizeTables, fft: *audio.F
     var zcr_sum: f64 = 0.0;
     var f0_sum: f64 = 0.0;
     var f0_sq: f64 = 0.0;
+    var histogram: [214]usize = @splat(0);
     var f0_count: usize = 0;
     var voiced_frames: usize = 0;
 
     var re: [n_fft]f32 = undefined;
     var im: [n_fft]f32 = undefined;
     var log_mel: [n_mels]f32 = undefined;
+    const peak = @max(@abs(std.mem.min(f32, pcm_16k)), @abs(std.mem.max(f32, pcm_16k)));
+    if (peak < 0.0003 or !math.isFinite(peak)) return out;
+    const gain = 0.5 / peak;
     const zero_v8: @Vector(8, f32) = @splat(0.0);
 
     var pos: usize = 0;
@@ -138,11 +190,11 @@ fn extractSpeakerEmbeddingWithTables(tables: *const DiarizeTables, fft: *audio.F
             const fv: @Vector(4, f32) = frame[i..][0..4].*;
             const hv: @Vector(4, f32) = tables.hamming[i..][0..4].*;
             energy_v = @mulAdd(@Vector(4, f32), fv, fv, energy_v);
-            re[i..][0..4].* = fv * hv;
+            re[i..][0..4].* = fv * hv * @as(@Vector(4, f32), @splat(gain));
             im[i..][0..4].* = @splat(0.0);
         }
         const energy: f64 = @reduce(.Add, energy_v);
-        if (energy / @as(f64, @floatFromInt(n_fft)) < 1e-5) continue;
+        if (energy * gain * gain / @as(f64, @floatFromInt(n_fft)) < 0.0002) continue;
 
         // 8-wide SIMD zero-crossing count
         var zc: usize = 0;
@@ -187,7 +239,13 @@ fn extractSpeakerEmbeddingWithTables(tables: *const DiarizeTables, fft: *audio.F
 
         // 4-lag unrolled SIMD autocorrelation F0 pitch over human vocal range [75 Hz .. 350 Hz]:
         // shares each loaded `frame[idx..idx+VecLen]` vector across 4 lags simultaneously (4x less load traffic!).
-        if (energy > 1e-3) {
+        if (energy * gain * gain > 1e-3) {
+            // Compare the energy of the overlapping intervals. A fixed
+            // full-frame denominator biases short replies toward high pitch.
+            var energy_prefix: [n_fft + 1]f32 = undefined;
+            energy_prefix[0] = 0;
+            for (frame, 0..) |sample, frame_index| energy_prefix[frame_index + 1] = @mulAdd(f32, sample, sample, energy_prefix[frame_index]);
+            var correlations: [214]f32 = @splat(0);
             var best_corr: f32 = 0.0;
             var best_lag: usize = 0;
             var lag: usize = 46;
@@ -218,22 +276,10 @@ fn extractSpeakerEmbeddingWithTables(tables: *const DiarizeTables, fft: *audio.F
                 while (t2 < n_fft - (lag + 4)) : (t2 += 1) s2 += frame[t2] * frame[t2 + lag + 4];
                 var t3 = idx;
                 while (t3 < n_fft - (lag + 6)) : (t3 += 1) s3 += frame[t3] * frame[t3 + lag + 6];
-                if (s0 > best_corr) {
-                    best_corr = s0;
-                    best_lag = lag;
-                }
-                if (s1 > best_corr) {
-                    best_corr = s1;
-                    best_lag = lag + 2;
-                }
-                if (s2 > best_corr) {
-                    best_corr = s2;
-                    best_lag = lag + 4;
-                }
-                if (s3 > best_corr) {
-                    best_corr = s3;
-                    best_lag = lag + 6;
-                }
+                correlations[lag] = s0;
+                correlations[lag + 2] = s1;
+                correlations[lag + 4] = s2;
+                correlations[lag + 6] = s3;
             }
             while (lag <= 213) : (lag += 2) {
                 const lim = n_fft - lag;
@@ -244,17 +290,26 @@ fn extractSpeakerEmbeddingWithTables(tables: *const DiarizeTables, fft: *audio.F
                 }
                 var c_sum = @reduce(.Add, cv);
                 while (idx < lim) : (idx += 1) c_sum += frame[idx] * frame[idx + lag];
-                if (c_sum > best_corr) {
-                    best_corr = c_sum;
+                correlations[lag] = c_sum;
+            }
+            lag = 46;
+            while (lag <= 213) : (lag += 2) {
+                const total = energy_prefix[n_fft - lag] + (energy_prefix[n_fft] - energy_prefix[lag]);
+                if (total <= 0) continue;
+                const corr = 2 * correlations[lag] / total;
+                // Prefer the first period when harmonic peaks are nearly equal.
+                if (corr > best_corr + 0.035) {
+                    best_corr = corr;
                     best_lag = lag;
                 }
             }
-            if (best_lag > 0 and @as(f64, best_corr) > 0.35 * energy) {
+            if (best_lag > 0 and best_corr >= 0.60) {
                 const hz = 16000.0 / @as(f64, @floatFromInt(best_lag));
                 const log_f0 = @log(hz / 150.0); // centered around 150 Hz
                 f0_sum += log_f0;
                 f0_sq += log_f0 * log_f0;
                 f0_count += 1;
+                histogram[best_lag] += 1;
             }
         }
 
@@ -289,6 +344,19 @@ fn extractSpeakerEmbeddingWithTables(tables: *const DiarizeTables, fft: *audio.F
     }
 
     if (voiced_frames == 0) return out;
+    var pitch = Register{ .frames = f0_count, .periodicity = @as(f32, @floatFromInt(f0_count)) / @as(f32, @floatFromInt(voiced_frames)) };
+    if (f0_count > 0) {
+        var cumulative: usize = 0;
+        for (histogram, 0..) |amount, lag| {
+            cumulative += amount;
+            if (cumulative * 4 >= f0_count and pitch.short == 0) pitch.short = lag;
+            if (cumulative * 10 >= 9 * f0_count) {
+                pitch.long = lag;
+                break;
+            }
+        }
+    }
+    if (profile) |p| p.* = pitch;
     const inv_n: f64 = 1.0 / @as(f64, @floatFromInt(voiced_frames));
     // Skip MFCC c0 (overall loudness, which dominates L2 norm across studio recordings)
     // and emphasize vocal-tract timbre (c1..c19) + spectral centroid + F0 fundamental pitch!
@@ -309,13 +377,21 @@ fn extractSpeakerEmbeddingWithTables(tables: *const DiarizeTables, fft: *audio.F
         for (0..40) |i| out[i] *= inv_m;
     }
 
-    out[40] = @floatCast((centroid_sum * inv_n - 0.15) * 3.0);
-    out[41] = @floatCast((zcr_sum * inv_n - 0.10) * 2.0);
+    out[40] = @floatCast((centroid_sum * inv_n - 0.15) * 1.5);
+    out[41] = @floatCast((zcr_sum * inv_n - 0.10) * 1.0);
     if (f0_count > 0) {
         const inv_f0: f64 = 1.0 / @as(f64, @floatFromInt(f0_count));
         const f0_mean = f0_sum * inv_f0;
         const f0_std = @sqrt(@max(0.0, f0_sq * inv_f0 - f0_mean * f0_mean));
-        out[42] = @floatCast(f0_mean * 2.5);
+        // For short replies the vowel can dominate the timbre block. Use
+        // the unused energy coefficients for the log-period quartile and
+        // upper decile, tapering their contribution below 120 ms voiced.
+        if (voiced_frames < 140) {
+            const weight = @min(1, @as(f32, @floatFromInt(f0_count)) / 12) * @min(1, @as(f32, @floatFromInt(140 - voiced_frames)) / 60);
+            out[0] = weight * 6 * @log(@as(f32, @floatFromInt(pitch.long)) / 122);
+            out[n_mfcc] = weight * 4 * @log(@as(f32, @floatFromInt(pitch.short)) / 107);
+        }
+        out[42] = @floatCast(f0_mean * 4);
         out[43] = @floatCast(f0_std * 0.8);
     }
 
@@ -346,16 +422,80 @@ pub const unknown_speaker = std.math.maxInt(u32);
 /// One centroid per speaker survives a window, regardless of recording length.
 pub const Speakers = struct {
     const Vector = [EMBED_DIM]f32;
+    scratch: std.heap.ArenaAllocator.State = .init,
     sums: std.ArrayList(Vector) = .empty,
+    usable_windows: usize = 0,
+    ambiguous_windows: usize = 0,
     weights: std.ArrayList(f32) = .empty,
 
     pub fn deinit(self: *Speakers, a: std.mem.Allocator) void {
+        self.scratch.promote(a).deinit();
         self.sums.deinit(a);
         self.weights.deinit(a);
     }
 
     fn similarity(x: *const Vector, y: *const Vector) f32 {
-        return cosineSim(x, y) / @sqrt(@max(1e-20, cosineSim(x, x) * cosineSim(y, y)));
+        return compare(x, y, null);
+    }
+
+    fn compare(x: *const Vector, y: *const Vector, raw: ?*f32) f32 {
+        const xx = cosineSim(x, x);
+        const yy = cosineSim(y, y);
+        const xy = cosineSim(x, y);
+        const original = xy / @sqrt(@max(1e-20, xx * yy));
+
+        if (raw) |out| out.* = original;
+        // Slots 0 and 20 carry pitch quantiles only for brief utterances.
+        // A sentence has zeros there by design. Do not let the extra
+        // dimensions of a short reply penalize an otherwise strong match.
+        const extra_x = x[0] * x[0] + x[20] * x[20];
+        const extra_y = y[0] * y[0] + y[20] * y[20];
+        // A persistent centroid retains traces of earlier replies. Only
+        // compare across lengths when quantiles represent at most 5% of
+        // one squared norm and at least 15% of the other.
+        if (extra_x > 0.05 * xx and extra_y > 0.05 * yy) return original;
+        if (extra_x < 0.15 * xx and extra_y < 0.15 * yy) return original;
+
+        // Normalize each centroid by its timbre block, restoring the
+        // common scale of log pitch, spectral centroid and zero crossings.
+        // Missing pitch or a degenerate timbre block cannot justify a merge.
+        if ((x[42] == 0 and x[43] == 0) or (y[42] == 0 and y[43] == 0)) return original;
+        var tx = xx - extra_x;
+        var ty = yy - extra_y;
+        var cross = xy - x[0] * y[0] - x[20] * y[20];
+        for (40..EMBED_DIM) |i| {
+            tx -= x[i] * x[i];
+            ty -= y[i] * y[i];
+            cross -= x[i] * y[i];
+        }
+        if (tx < 1e-6 * xx or ty < 1e-6 * yy or tx <= 0 or ty <= 0) return original;
+        const sx = 1 / @sqrt(tx);
+        const sy = 1 / @sqrt(ty);
+        const timbre = @min(1, cross * sx * sy);
+        // Twice the usual cosine distance on timbre, plus the distance
+        // between the shared acoustic features. This intentionally requires
+        // closer agreement than comparing two clips of similar duration.
+        var score = 2 * timbre - 1;
+        for (40..EMBED_DIM) |i| {
+            const delta = x[i] * sx - y[i] * sy;
+            score -= 0.5 * delta * delta;
+        }
+        if (score <= original) return original;
+
+        // Similar pitch and a similar spread of spectral energy can still
+        // describe different people. Require strong agreement between
+        // their mean spectra independently of the standard deviations.
+        var mx: f32 = 0;
+        var my: f32 = 0;
+        var dot: f32 = 0;
+        for (1..DIAR_N_MFCC) |i| {
+            mx += x[i] * x[i];
+            my += y[i] * y[i];
+            dot += x[i] * y[i];
+        }
+        if (mx <= 0 or my <= 0) return original;
+        const mean = dot / @sqrt(mx * my);
+        return @max(original, @min(score, 4 * mean - 3));
     }
 
     fn assign(self: *Speakers, a: std.mem.Allocator, items: []const Vector, labels: []u32, opts: DiarizeOptions) !void {
@@ -395,7 +535,7 @@ pub const Speakers = struct {
                 var next: usize = 0;
                 for (cols[1..], 1..) |*col, k| {
                     if (col.used) continue;
-                    const score = if (k <= known) similarity(&groups[r - 1], &self.sums.items[k - 1]) else opts.merge_threshold;
+                    const score = if (k <= known) similarity(&groups[r - 1], &self.sums.items[k - 1]) else if (opts.num_speakers > 0) @max(opts.merge_threshold, 0.97) else opts.merge_threshold;
                     if (!math.isFinite(score)) return error.InvalidAudio;
                     const cost = -@as(f64, score) - dual[r] - col.potential;
                     if (cost < col.dist) {
@@ -432,8 +572,34 @@ pub const Speakers = struct {
             }
             ids[col.row - 1] = @intCast(id);
         }
+        if (known != 0) for (items, labels) |*v, local| {
+            const chosen = ids[local];
+            var best: f32 = -1;
+            var second: f32 = -1;
+            var chosen_score: f32 = -1;
+            var crossed_threshold = false;
+            for (self.sums.items[0..known], 0..) |*prior, id| {
+                var raw: f32 = undefined;
+                const score = compare(v, prior, &raw);
+                if (id == chosen) {
+                    chosen_score = score;
+                    crossed_threshold = raw < opts.merge_threshold and score >= opts.merge_threshold;
+                }
+                if (score > best) {
+                    second = best;
+                    best = score;
+                } else second = @max(second, score);
+            }
+            // Flag a reuse supported only by the shared features, even
+            // when the adjusted score clears the threshold comfortably.
+            if (crossed_threshold or @abs(best - opts.merge_threshold) < 0.04 or best - second < 0.04 or
+                (chosen < known and chosen_score + 0.04 < best))
+                self.ambiguous_windows += 1;
+        };
         for (items, labels) |v, local| {
             const id = ids[local];
+            // Compare against the bank before this local group contributes
+            // evidence. A small margin is diagnostic, never a probability.
             const weight = &self.weights.items[id];
             weight.* = @min(weight.* + 1, 32);
             for (&self.sums.items[id], v) |*mean, value| mean.* += (value - mean.*) / weight.*;
@@ -459,17 +625,23 @@ pub fn diarizeWindow(allocator: std.mem.Allocator, pcm_16k: []const f32, segment
     errdefer allocator.free(labels);
     if (n == 0) return labels;
 
+    var arena = if (speakers) |bank| bank.scratch.promote(allocator) else std.heap.ArenaAllocator.init(allocator);
+    defer if (speakers) |bank| {
+        _ = arena.reset(.retain_capacity);
+        bank.scratch = arena.state;
+    } else arena.deinit();
+    const work_allocator = arena.allocator();
     const tables = &diarize_tables;
 
-    const embeds = try allocator.alloc([EMBED_DIM]f32, n);
-    defer allocator.free(embeds);
+    const embeds = try work_allocator.alloc([EMBED_DIM]f32, n);
+    defer work_allocator.free(embeds);
 
     const n_workers = @max(1, @min(opts.n_threads, pool.MaxWorkers, (n + 1) / 2));
     var ffts: [pool.MaxWorkers]audio.FFT = undefined;
     var initialized: usize = 0;
     defer for (ffts[0..initialized]) |*fft| fft.deinit();
     for (ffts[0..n_workers]) |*fft| {
-        fft.* = try audio.FFT.init(allocator, DIAR_N_FFT);
+        fft.* = try audio.FFT.init(work_allocator, DIAR_N_FFT);
         initialized += 1;
     }
     const Work = struct {
@@ -488,15 +660,15 @@ pub fn diarizeWindow(allocator: std.mem.Allocator, pcm_16k: []const f32, segment
                 const seg = w.spans[i];
                 const start = @min(w.samples.len, @as(usize, seg.start_ms) * 16);
                 const end = @min(w.samples.len, @as(usize, seg.end_ms) * 16);
-                w.out[i] = if (end > start) extractSpeakerEmbeddingWithTables(w.tables, &w.scratch[worker], w.samples[start..end]) else @splat(0);
+                w.out[i] = if (end > start) extractSpeakerEmbeddingWithTables(w.tables, &w.scratch[worker], w.samples[start..end], null) else @splat(0);
             }
         }
     };
     var work = Work{ .tables = tables, .samples = pcm_16k, .spans = segments, .out = embeds, .scratch = ffts[0..n_workers] };
     pool.parallelFor(n_workers, 1, n_workers, &work, Work.run);
 
-    const positions = try allocator.alloc(usize, n);
-    defer allocator.free(positions);
+    const positions = try work_allocator.alloc(usize, n);
+    defer work_allocator.free(positions);
     var count: usize = 0;
     for (embeds, 0..) |*embedding, i| {
         if (!(cosineSim(embedding, embedding) > 0)) continue;
@@ -504,16 +676,17 @@ pub fn diarizeWindow(allocator: std.mem.Allocator, pcm_16k: []const f32, segment
         embeds[count] = embedding.*;
         count += 1;
     }
+    if (speakers) |bank| bank.usable_windows += count;
     @memset(labels, unknown_speaker);
     if (count == 0) return labels;
-    const valid = try allocator.alloc(u32, count);
-    defer allocator.free(valid);
+    const valid = try work_allocator.alloc(u32, count);
+    defer work_allocator.free(valid);
     var local = opts;
     if (speakers != null and opts.num_speakers != 0) {
         local.max_speakers = opts.num_speakers;
         local.num_speakers = 0;
     }
-    try clusterWindows(allocator, embeds[0..count], valid, local);
+    try clusterWindows(work_allocator, embeds[0..count], valid, local);
     if (speakers) |bank| try bank.assign(allocator, embeds[0..count], valid, opts);
     for (positions[0..count], valid) |i, id| labels[i] = id;
     return labels;
@@ -747,6 +920,68 @@ test "diarization reserves no speaker for silence or short fillers" {
     try std.testing.expectEqualSlices(u32, &.{ unknown_speaker, unknown_speaker }, ids);
 }
 
+test "short pitch features do not create a new identity for a returning voice" {
+    const a = std.testing.allocator;
+    var bank = Speakers{};
+    defer bank.deinit(a);
+    var long: Speakers.Vector = @splat(0);
+    long[1] = 1;
+    long[42] = 0.35;
+    long[43] = 0.1;
+    var brief = long;
+    brief[0] = 1.2;
+    brief[20] = -0.8;
+    brief[42] = 0.1;
+    var other = long;
+    other[42] = -1.1;
+    var different_timbre = long;
+    different_timbre[1] = 0.6;
+    different_timbre[2] = 0.8;
+    try std.testing.expect(Speakers.similarity(&brief, &long) > 0.8);
+    try std.testing.expectApproxEqAbs(Speakers.similarity(&long, &brief), Speakers.similarity(&brief, &long), 0.00001);
+    try std.testing.expect(Speakers.similarity(&brief, &other) < 0.8);
+    try std.testing.expect(Speakers.similarity(&brief, &different_timbre) < 0.8);
+    var ids = [_]u32{0};
+    for (0..8) |_| try bank.assign(a, &.{long}, &ids, .{});
+    try bank.assign(a, &.{other}, &ids, .{});
+    try std.testing.expectEqual(1, ids[0]);
+    ids[0] = 0;
+    for (0..3) |i| {
+        try bank.assign(a, &.{brief}, &ids, .{});
+        try std.testing.expectEqual(0, ids[0]);
+        try std.testing.expectEqual(i + 1, bank.ambiguous_windows);
+        for (0..8) |_| try bank.assign(a, &.{long}, &ids, .{});
+    }
+    try std.testing.expectEqual(2, bank.sums.items.len);
+}
+
+test "common pitch and energy spread cannot mask different mean spectra" {
+    var sentence: Speakers.Vector = @splat(0);
+    sentence[1] = 0.2;
+    sentence[21] = 1;
+    sentence[42] = 0.4;
+    var response = sentence;
+    response[0] = 1.5;
+    response[1] = 0;
+    response[2] = 0.2;
+    try std.testing.expect(Speakers.similarity(&sentence, &response) < 0.8);
+}
+
+test "a silent or pitchless centroid has no alternative match" {
+    const zero: Speakers.Vector = @splat(0);
+    var plain = zero;
+    plain[1] = 1;
+    var brief = plain;
+    brief[0] = 2;
+    brief[42] = 0.2;
+    try std.testing.expectEqual(@as(f32, 0), Speakers.similarity(&zero, &brief));
+    try std.testing.expect(Speakers.similarity(&plain, &brief) < 0.8);
+    var missing = brief;
+    missing[1] = 0;
+    plain[42] = 0.2;
+    try std.testing.expect(Speakers.similarity(&plain, &missing) < 0.8);
+}
+
 test "local speaker IDs follow centroids across reversed turns" {
     const a = std.testing.allocator;
     var speakers = Speakers{};
@@ -787,4 +1022,25 @@ test "joint assignment reserves a strong match and bounds old speaker evidence" 
         try bank.assign(a, &.{ x, x }, &labels, opts);
     }
     try std.testing.expectEqual(32, bank.weights.items[0]);
+}
+
+test "register comparison requires periodic evidence on both sides" {
+    const voice = Register{ .short = 80, .long = 100, .frames = 60, .periodicity = 0.85 };
+    var other = Register{ .short = 85, .long = 140, .frames = 10, .periodicity = 0.8 };
+    try std.testing.expect(!voice.differs(other));
+    other.frames = 50;
+    try std.testing.expect(voice.differs(other) and other.differs(voice));
+    other.long = 106;
+    try std.testing.expect(!voice.differs(other));
+    try std.testing.expect(!try registerChange(std.testing.allocator, &.{}, 1));
+}
+
+test "register requires enough voiced frames and corroborating movement" {
+    for ([_]usize{ 19, 20, 21 }) |n| {
+        const before = Register{ .frames = n, .short = 50, .long = 75, .periodicity = 0.8 };
+        var after = Register{ .frames = 21, .short = 50, .long = 110, .periodicity = 0.8 };
+        try std.testing.expect(!before.differs(after));
+        after.short = 60;
+        try std.testing.expectEqual(n >= 20, before.differs(after));
+    }
 }
