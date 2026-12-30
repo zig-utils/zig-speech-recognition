@@ -284,7 +284,7 @@ pub fn loadModelSpec(
     // 1. Try local file first
     if (std.Io.Dir.cwd().access(io, spec, .{})) |_| {
         return loadFromFile(allocator, io, spec);
-    } else |_| {}
+    } else |err| if (err != error.FileNotFound) return err;
 
     // 2. Check preset alias & cache directory
     const preset = findPreset(spec) orelse return loadFromFile(allocator, io, spec);
@@ -294,15 +294,22 @@ pub fn loadModelSpec(
     defer allocator.free(cached_path);
 
     if (std.Io.Dir.cwd().access(io, cached_path, .{})) |_| {
-        return loadPreset(allocator, io, cached_path, preset);
-    } else |_| {}
+        return loadPreset(allocator, io, cached_path, preset) catch |err| {
+            if (status_writer) |w| {
+                w.print("[asr] Cannot load {s} ({s}). To replace it, run asr models get {s} --cache\n", .{ cached_path, @errorName(err), preset.alias }) catch {};
+                w.flush() catch {};
+            }
+            return err;
+        };
+    } else |err| if (err != error.FileNotFound) return err;
 
     if (status_writer) |w| {
         w.print("[asr] Downloading preset '{s}' (~{d} MB) to {s}...\n", .{ preset.alias, preset.approx_mb, cached_path }) catch {};
         w.flush() catch {};
     }
-    const dl = try downloadModelWithProgress(allocator, io, preset.alias, cache_dir, status_writer);
+    const dl = try downloadLocked(allocator, io, preset.alias, cache_dir, status_writer, true);
     defer allocator.free(dl.path);
+    if (dl.reused) return loadPreset(allocator, io, dl.path, preset);
     if (status_writer) |w| {
         w.print("[asr] Cached {s} ({d} bytes, sha256={s})\n", .{ dl.path, dl.bytes, dl.sha256[0..16] }) catch {};
         w.flush() catch {};
@@ -323,6 +330,8 @@ pub fn defaultCacheDir(allocator: std.mem.Allocator, environ_map: ?*const std.pr
 /// Save a loaded `WhisperModel` to disk, automatically selecting **GGUF v3** (32-byte aligned)
 /// when `path` ends with `.gguf` and **GGML** (`.bin`/`.ggml`) otherwise!
 pub fn saveModelToFile(allocator: std.mem.Allocator, io: std.Io, path: []const u8, model: *const WhisperModel, target_q: quant.QuantType) !void {
+    const suffix = std.fs.path.extension(path);
+    if (!std.ascii.eqlIgnoreCase(suffix, ".ggml") and !std.ascii.eqlIgnoreCase(suffix, ".bin") and !std.ascii.eqlIgnoreCase(suffix, ".gguf")) return error.UnsupportedFormat;
     if (std.fs.path.dirname(path)) |dir| {
         if (dir.len > 0) try std.Io.Dir.cwd().createDirPath(io, dir);
     }
@@ -350,11 +359,25 @@ fn saveAtomic(a: std.mem.Allocator, io: std.Io, path: []const u8, m: *const Whis
 
 pub fn resolveModelUrl(allocator: std.mem.Allocator, spec: []const u8) !struct { url: []u8, filename: []u8 } {
     if (std.mem.startsWith(u8, spec, "https://") or std.mem.startsWith(u8, spec, "http://")) {
-        const base = std.fs.path.basename(spec);
-        return .{
-            .url = try allocator.dupe(u8, spec),
-            .filename = try allocator.dupe(u8, if (base.len > 0) base else "model.bin"),
+        const uri = try std.Uri.parse(spec);
+        const encoded = switch (uri.path) {
+            .raw => |v| v,
+            .percent_encoded => |v| v,
         };
+        const last = if (std.mem.lastIndexOfScalar(u8, encoded, '/')) |idx| encoded[idx + 1 ..] else encoded;
+        const scratch = try allocator.dupe(u8, last);
+        defer allocator.free(scratch);
+        const base = std.Uri.percentDecodeInPlace(scratch);
+        if (std.mem.indexOfAny(u8, base, "/\\:*?\"<>|") != null or std.mem.endsWith(u8, base, ".") or std.mem.endsWith(u8, base, " ")) return error.InvalidFilename;
+        for (base) |c| if (c < 32) return error.InvalidFilename;
+        const stem = std.mem.trimEnd(u8, base[0 .. std.mem.indexOfScalar(u8, base, '.') orelse base.len], " ");
+        for ([_][]const u8{ "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$" }) |name| if (std.ascii.eqlIgnoreCase(stem, name)) return error.InvalidFilename;
+        if (stem.len >= 4 and (std.ascii.eqlIgnoreCase(stem[0..3], "COM") or std.ascii.eqlIgnoreCase(stem[0..3], "LPT"))) {
+            for ([_][]const u8{ "1", "2", "3", "4", "5", "6", "7", "8", "9", "¹", "²", "³" }) |n| if (std.mem.eql(u8, stem[3..], n)) return error.InvalidFilename;
+        }
+        const url = try allocator.dupe(u8, spec[0 .. std.mem.indexOfScalar(u8, spec, '#') orelse spec.len]);
+        errdefer allocator.free(url);
+        return .{ .url = url, .filename = try allocator.dupe(u8, if (base.len > 0) base else "model.bin") };
     }
     for (presets) |p| {
         if (std.ascii.eqlIgnoreCase(p.alias, spec)) {
@@ -449,6 +472,7 @@ const HashingFileWriter = struct {
 
 pub const DownloadResult = struct {
     path: []u8,
+    reused: bool = false,
     sha256: [64]u8,
     bytes: usize,
 };
@@ -463,6 +487,9 @@ pub fn downloadModelWithProgress(
     dest_dir: []const u8,
     status_writer: ?*std.Io.Writer,
 ) !DownloadResult {
+    return downloadLocked(allocator, io, spec, dest_dir, status_writer, false);
+}
+fn downloadLocked(allocator: std.mem.Allocator, io: std.Io, spec: []const u8, dest_dir: []const u8, status_writer: ?*std.Io.Writer, automatic: bool) !DownloadResult {
     const resolved = try resolveModelUrl(allocator, spec);
     defer allocator.free(resolved.url);
     defer allocator.free(resolved.filename);
@@ -477,6 +504,13 @@ pub fn downloadModelWithProgress(
     // Leave the lock inode in place so waiters always synchronize on the same file.
     const lock = try cwd.createFile(io, lock_path, .{ .truncate = false, .lock = .exclusive });
     defer lock.close(io);
+    // A different process may have completed this automatic fill while we waited.
+    if (automatic) if (cwd.openFile(io, out_path, .{})) |f| {
+        defer f.close(io);
+        // Only automatic fills can reach this branch. The winning downloader
+        // already reported the digest. A waiter goes straight to loadPreset.
+        return .{ .path = out_path, .bytes = @intCast((try f.stat(io)).size), .sha256 = @splat('0'), .reused = true };
+    } else |err| if (err != error.FileNotFound) return err;
     var suffix: [16]u8 = undefined;
     io.random(&suffix);
     const part_path = try std.fmt.allocPrint(allocator, "{s}.{s}.part", .{ out_path, std.fmt.bytesToHex(suffix, .lower) });
@@ -511,6 +545,10 @@ pub fn downloadModelWithProgress(
         if (fetch_res) |res| {
             const code = @backingInt(res.status);
             if (code != 200) {
+                if (status_writer) |sw| {
+                    sw.print("[asr] HTTP {d} on download attempt {d}/{d}\n", .{ code, attempt + 1, max_attempts }) catch {};
+                    sw.flush() catch {};
+                }
                 last_err = error.DownloadFailed;
                 retryable = (code == 429 or code >= 500);
             } else {
@@ -546,7 +584,13 @@ pub fn downloadModelWithProgress(
             retryable = true;
         }
 
-        if (!retryable or attempt + 1 >= max_attempts) return last_err;
+        if (!retryable or attempt + 1 >= max_attempts) {
+            if (status_writer) |sw| {
+                sw.print("[asr] Download failed at attempt {d}/{d} ({s})\n", .{ attempt + 1, max_attempts, @errorName(last_err) }) catch {};
+                sw.flush() catch {};
+            }
+            return last_err;
+        }
 
         const delay_ms: i64 = @as(i64, 1000) << @intCast(attempt);
         if (status_writer) |sw| {
@@ -686,4 +730,20 @@ test "failed model replacement preserves the prior file and never publishes trun
         defer a.free(part);
         if (validateDownload(a, io, part, name, null)) |_| return error.UnexpectedSuccess else |_| {}
     }
+}
+
+test "model filenames use only a portable decoded path component" {
+    const a = std.testing.allocator;
+    for ([_][]const u8{ "https://example.org/m%20one.gguf?x=y#v", "https://example.org/path/" }, [_][]const u8{ "m one.gguf", "model.bin" }) |url, expected| {
+        const r = try resolveModelUrl(a, url);
+        defer a.free(r.url);
+        defer a.free(r.filename);
+        try std.testing.expectEqualStrings(expected, r.filename);
+    }
+    try std.testing.expectError(error.InvalidFilename, resolveModelUrl(a, "https://example.org/a%2Fb"));
+}
+
+test "portable download names exclude device stems" {
+    for ([_][]const u8{ "https://host/nuL.bin", "https://host/cOn", "http://host/LPT3.model.bin", "https://host/com%C2%B2.foo" }) |url|
+        try std.testing.expectError(error.InvalidFilename, resolveModelUrl(std.testing.allocator, url));
 }
