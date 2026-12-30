@@ -1,0 +1,42 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Speech recognition · Ranked audit</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f6f7fa;color:#162737;font:16px/1.56 -apple-system,BlinkMacSystemFont,Segoe UI,sans-serif}main{max-width:1160px;margin:auto;padding:36px 32px 90px}h1{font-size:clamp(28px,4vw,48px);letter-spacing:-.045em;line-height:1.15;margin:.45em 0 .28em}a{color:#14635e;text-underline-offset:3px}header{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap}header,footer,.group,.num,.evidence,#count{color:#526275;font-size:14px}nav,.links,.row{display:flex;gap:18px;flex-wrap:wrap}p{margin:.6em 0 1em}header>span,.num{font-variant-numeric:tabular-nums}header>span{letter-spacing:.1em;font-size:12px;font-weight:700}article{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:24px 0 16px}article button{border:1px solid #dce2e9;text-align:left;background:white;padding:14px 18px;border-radius:12px;color:inherit;font-size:14px}article button[aria-pressed=true]{outline:2px solid #126a62}button{cursor:pointer}article b{display:block;font-size:30px;letter-spacing:-.04em}article span,.badge{font:bold 12px ui-monospace,monospace;border-radius:5px;padding:4px 7px;margin-right:4px}.P0{background:#ffe4e1;color:#9d1e23}.P1{background:#ffedd1;color:#8e4900}.P2{background:#dfedff;color:#245996}.P3{background:#eaeef2;color:#485c74}section{position:sticky;top:0;background:#f6f7fa;padding:12px 0;z-index:1}.row{gap:10px}input,select,.row button{font:inherit;font-size:14px;border-radius:8px;border:1px solid #cfd7df;background:white;color:inherit;padding:10px}input{flex:1;min-width:180px}#count{display:block;margin-top:10px}details{background:white;border:1px solid #dde3ea;border-radius:10px;margin-bottom:7px;overflow:hidden;scroll-margin-top:120px}summary{display:grid;grid-template-columns:38px 48px 1fr 170px 66px 16px;align-items:center;padding:15px;gap:10px;cursor:pointer;list-style:none}summary::-webkit-details-marker{display:none}summary:after{content:'+';color:#166258;font-size:19px}details[open] summary:after{content:'−'}details[open] summary,summary:hover{background:#f0f5f6}strong{line-height:1.3}.badge{justify-self:start}.body{max-width:940px;padding:8px 30px 22px 121px}.next{padding:4px 0 4px 15px;border-left:3px solid #8cc8bd}.next b{display:block;font-size:13px;color:#14635e;margin-bottom:2px}.links{font-size:13px;gap:7px 17px;overflow-wrap:anywhere}footer{margin-top:20px}
+@media(max-width:800px){main{padding:20px 14px}summary{grid-template-columns:30px 37px 1fr 13px;gap:6px;padding:12px}.group,.evidence{display:none}.body{padding:5px 16px 16px}article{grid-template-columns:repeat(2,1fr);gap:8px}article button{padding:9px 12px}article b{font-size:22px}section{position:static}select{max-width:48%}input{flex-basis:100%}}
+</style>
+<main>
+<header><span>ENGINEERING AUDIT · 27 DEC 2026</span><nav><a href="README.md">Report</a><a href="experiments.md">Experiments</a><a href="findings.csv" download>CSV ↓</a></nav></header>
+<h1>Speech recognition</h1>
+<p>Start with the redaction boundary and the two ALAC decoding errors.<br>32 probe-backed findings · 2 measured leads · 86 source reviews</p>
+<article aria-label="Filter by priority">
+<button data-filter="P0" aria-pressed="false"><span class="P0">P0</span> Critical<b>3</b></button>
+<button data-filter="P1" aria-pressed="false"><span class="P1">P1</span> High<b>31</b></button>
+<button data-filter="P2" aria-pressed="false"><span class="P2">P2</span> Medium<b>63</b></button>
+<button data-filter="P3" aria-pressed="false"><span class="P3">P3</span> Lower<b>23</b></button>
+</article>
+<section><div class="row"><input type="search" aria-label="Search findings" placeholder="Search issues, source files or acceptance tests">
+<select id="area" aria-label="Area"><option value="">All areas</option><!--AREAS--></select>
+<select id="evidence" aria-label="Evidence"><option value="">All evidence</option><option value="Probe">Direct probes</option><option value="Lead">Measured leads</option><option value="Source">Source reviews</option></select>
+<button id="expand">Expand results</button><button id="reset">Clear filters</button></div><span id="count" aria-live="polite">120 ranked findings</span></section>
+<!--ROWS-->
+<footer>zig-speech-recognition 468a3e1 · zig-audio 6a51317 · Select a priority above to filter. Expand a finding for evidence and an acceptance test.</footer>
+</main>
+<script>
+const q=document.querySelector("input"),area=document.querySelector("#area"),evidence=document.querySelector("#evidence"),entries=[...document.querySelectorAll("details")],cards=[...document.querySelectorAll("article button")],expand=document.querySelector("#expand")
+let tier=""
+function filter(){
+ const terms=q.value.toLowerCase().trim().split(/\s+/)
+ for(const el of entries)el.hidden=!!((tier&&el.dataset.tier!==tier)||(area.value&&el.dataset.area!==area.value)||(evidence.value&&el.dataset.type!==evidence.value)||!terms.every(word=>el.textContent.toLowerCase().includes(word)))
+ for(const btn of cards)btn.setAttribute("aria-pressed",String(btn.dataset.filter===tier))
+ const visible=entries.filter(el=>!el.hidden)
+ document.querySelector("#count").textContent=visible.length+" of 120 findings · Ranked by severity"
+ expand.disabled=!visible.length
+ expand.textContent=visible.length&&visible.every(el=>el.open)?"Collapse results":"Expand results"
+}
+q.oninput=area.onchange=evidence.onchange=filter
+for(const b of cards)b.onclick=()=>{tier=tier===b.dataset.filter?"":b.dataset.filter;filter()}
+document.querySelector("#reset").onclick=()=>{tier=q.value=area.value=evidence.value="";filter()}
+expand.onclick=()=>{const open=expand.textContent.startsWith("Expand");for(const el of entries)if(!el.hidden)el.open=open;filter()}
+for(const el of entries)el.ontoggle=filter
+filter()
+</script></html>

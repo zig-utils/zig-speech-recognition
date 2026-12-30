@@ -1,0 +1,27 @@
+[in#0 @ 0x77c2c2c000] moov atom not found
+[in#0 @ 0x77c3024000] Error opening input: Invalid data found when processing input
+Error opening input file /Users/chris/Code/Libraries/zig-speech-recognition/review/round4/tmpvljzzmjg/id3.m4a.
+Error opening input files: Invalid data found when processing input
+[in#0/ogg @ 0x7744c10000] Channel change is not supported
+[in#0/ogg @ 0x7744c10000] Packet processing failed: Not yet implemented in FFmpeg, patches welcome
+[in#0/ogg @ 0x7745040000] Error during demuxing: Not yet implemented in FFmpeg, patches welcome
+[aost#0:0 @ 0x7608cf0000] Unknown encoder 'libvorbis'
+[aost#0:0 @ 0x7608cf0000] Error selecting an encoder
+Error opening output file /Users/chris/Code/Libraries/zig-speech-recognition/review/round4/tmpvljzzmjg/a.ogg.
+Error opening output files: Encoder not found
+[aost#0:0 @ 0x7b84cd0000] Unknown encoder 'libvorbis'
+[aost#0:0 @ 0x7b84cd0000] Error selecting an encoder
+Error opening output file /Users/chris/Code/Libraries/zig-speech-recognition/review/round4/tmpvljzzmjg/a.ogg.
+Error opening output files: Encoder not found
+[aost#0:0 @ 0x794cc7c000] Unknown encoder 'libvorbis'
+[aost#0:0 @ 0x794cc7c000] Error selecting an encoder
+Error opening output file /Users/chris/Code/Libraries/zig-speech-recognition/review/round4/tmpvljzzmjg/a.ogg.
+Error opening output files: Encoder not found
+[aost#0:0 @ 0x7578d10000] Unknown encoder 'libvorbis'
+[aost#0:0 @ 0x7578d10000] Error selecting an encoder
+Error opening output file /Users/chris/Code/Libraries/zig-speech-recognition/review/round4/tmpvljzzmjg/a.ogg.
+Error opening output files: Encoder not found
+[aost#0:0 @ 0x75e0cd0000] Unknown encoder 'libvorbis'
+[aost#0:0 @ 0x75e0cd0000] Error selecting an encoder
+Error opening output file /Users/chris/Code/Libraries/zig-speech-recognition/review/round4/tmpvljzzmjg/a.ogg.
+Error opening output files: Encoder not found
