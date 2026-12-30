@@ -1,0 +1,24 @@
+dip	16799	15	0
+dip	16800	15	0
+dip	16801	15	0
+dip	32000	15	0
+rate	16000	1	true	1
+rate	16000	1	false	0
+rate	16000	0.1	true	1
+rate	16000	0.1	false	0
+rate	16000	0.02	true	0
+rate	16000	0.02	false	0
+rate	32000	1	true	1
+rate	32000	1	false	0
+rate	32000	0.1	true	1
+rate	32000	0.1	false	0
+rate	32000	0.02	true	0
+rate	32000	0.02	false	0
+rate	48000	1	true	1
+rate	48000	1	false	0
+rate	48000	0.1	true	1
+rate	48000	0.1	false	0
+rate	48000	0.02	true	0
+rate	48000	0.02	false	0
+copies	false	28	1244800	1260800
+copies	true	60	853760	628480

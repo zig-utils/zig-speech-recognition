@@ -1,0 +1,118 @@
+{
+  "before": {
+    "total": 260,
+    "exact": 190,
+    "warned_correct": 137,
+    "warned_errors": 69
+  },
+  "after": {
+    "total": 260,
+    "exact": 196,
+    "warned_correct": 142,
+    "warned_errors": 64
+  },
+  "partitions": {
+    "total": 12,
+    "exact": 8,
+    "warned_correct": 8,
+    "warned_errors": 4
+  },
+  "sentence_boundaries": {
+    "before": 166,
+    "after": 166
+  },
+  "corrections": 2,
+  "reference_raw_changes": [
+    "Sdont"
+  ],
+  "beats_exact": 16,
+  "controls": {
+    "cue": {
+      "samples": 12,
+      "exact": 7,
+      "errors_without_warning": 0,
+      "warned_correct": 5,
+      "cue_adherence": 4,
+      "prompted": 6
+    },
+    "floor": {
+      "samples": 12,
+      "exact": 8,
+      "errors_without_warning": 0,
+      "warned_correct": 8
+    },
+    "fragment": {
+      "samples": 20,
+      "exact": 4,
+      "errors_without_warning": 4,
+      "warned_correct": 4
+    },
+    "interval": {
+      "samples": 6,
+      "exact": 3,
+      "errors_without_warning": 2,
+      "warned_correct": 0
+    },
+    "later": {
+      "samples": 2,
+      "exact": 1,
+      "errors_without_warning": 0,
+      "warned_correct": 1
+    },
+    "nonvoice": {
+      "samples": 8,
+      "exact": 8,
+      "errors_without_warning": 0,
+      "warned_correct": 0
+    },
+    "plural": {
+      "samples": 8,
+      "exact": 2,
+      "errors_without_warning": 0,
+      "warned_correct": 1
+    },
+    "prefix": {
+      "samples": 6,
+      "exact": 4,
+      "errors_without_warning": 1,
+      "warned_correct": 1
+    },
+    "release": {
+      "samples": 8,
+      "exact": 4,
+      "errors_without_warning": 0,
+      "warned_correct": 4
+    },
+    "right": {
+      "samples": 36,
+      "exact": 21,
+      "errors_without_warning": 0,
+      "warned_correct": 12
+    },
+    "transient": {
+      "samples": 4,
+      "exact": 4,
+      "errors_without_warning": 0,
+      "warned_correct": 0
+    },
+    "turns": {
+      "samples": 12,
+      "exact": 3,
+      "errors_without_warning": 2,
+      "warned_correct": 3
+    },
+    "vowel": {
+      "samples": 12,
+      "exact": 4,
+      "errors_without_warning": 0,
+      "warned_correct": 4
+    }
+  },
+  "incremental_comparisons": 27914,
+  "mask_examples": 82,
+  "score_examples": 140,
+  "status": {
+    "Implemented": 244,
+    "Measured": 17
+  }
+}

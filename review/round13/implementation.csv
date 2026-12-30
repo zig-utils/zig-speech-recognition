@@ -1,0 +1,262 @@
+Rank,Priority,Area,Finding,Status,Outcome,Evidence
+1,P1,Bindings,Reject Map and Date as option containers,Implemented,Only plain records pass validation. Map and Date now raise InvalidOptions.,after/client.jsonl
+2,P1,Bindings,Make inherited masking intent explicit,Implemented,Custom prototypes are rejected before cloning or transfer.,after/client.jsonl
+3,P1,Bindings,Detect non-enumerable option aliases,Implemented,Non-enumerable keys and accessor properties fail before values are read.,after/client.jsonl
+4,P1,Redaction,Handle letter O in phone groups,Implemented,Combined policy output — Reach me at [REDACTED:PHONE],after/probe.txt#L269
+5,P1,Redaction,Protect a dial-in PIN after a phone,Implemented,Combined policy output — Call [REDACTED:PHONE] PIN: [REDACTED:PHONE],after/probe.txt#L272
+6,P1,Redaction,Catch spoken access codes after a comma,Implemented,"Combined policy output — Dial [REDACTED:PHONE], access code is [REDACTED:PHONE]",after/probe.txt#L273
+7,P1,Redaction,Carry a fax prefix to its alternate line,Implemented,Combined policy output — Fax [REDACTED:PHONE] or [REDACTED:PHONE],after/probe.txt#L277
+8,P1,Redaction,Cover a chain of abbreviated alternatives,Implemented,Combined policy output — Phone [REDACTED:PHONE] or [REDACTED:PHONE] or [REDACTED:PHONE],after/probe.txt#L278
+9,P1,Redaction,Handle alternate UK line endings,Implemented,Combined policy output — Phone: [REDACTED:PHONE] and [REDACTED:PHONE],after/probe.txt#L279
+10,P1,Redaction,Parse dictated toll-free prefixes,Implemented,Combined policy output — Call [REDACTED:PHONE],after/probe.txt#L285
+11,P1,Redaction,Allow dictated telephone separators,Implemented,Combined policy output — Contact:[REDACTED:PHONE],after/probe.txt#L287
+12,P1,Redaction,Protect exposed pieces of a starred phone,Implemented,Combined policy output — Call [REDACTED:PHONE],after/probe.txt#L288
+13,P1,Redaction,Consume the full international dial string,Implemented,Combined policy output — Call [REDACTED:PHONE],after/probe.txt#L292
+14,P1,Redaction,Mask noisy SSN placeholder groups,Implemented,Combined policy output — SSN [REDACTED:SSN],after/probe.txt#L305
+15,P1,Redaction,Recognize the long Social Security label with a number sign,Implemented,Combined policy output — Social Security #:[REDACTED:SSN],after/probe.txt#L306
+16,P1,Redaction,Combine obfuscated and dictated SSN pieces,Implemented,Combined policy output — SSN [REDACTED:SSN],after/probe.txt#L309
+17,P1,Redaction,Handle possessive last-four requests,Implemented,Combined policy output — Last 4 of my SSN: [REDACTED:SSN],after/probe.txt#L313
+18,P1,Redaction,Recognize an SSN suffix label,Implemented,Combined policy output — SSN suffix [REDACTED:SSN],after/probe.txt#L314
+19,P1,Redaction,Handle an inverted Social Security question,Implemented,Combined policy output — The last four digits of Social Security are [REDACTED:SSN],after/probe.txt#L315
+20,P1,Redaction,Mask “valid thru” card expirations,Implemented,Combined policy output — Card [REDACTED:CARD] valid thru [REDACTED:CARD] CVV [REDACTED:CARD],after/probe.txt#L323
+21,P1,Redaction,Match “ending with” and a named expiration,Implemented,Combined policy output — Card ending with [REDACTED:CARD] expires [REDACTED:CARD],after/probe.txt#L324
+22,P1,Redaction,Accept dictated card suffixes after a verb,Implemented,Combined policy output — My credit card ends with [REDACTED:CARD],after/probe.txt#L326
+23,P1,Redaction,Support disclosed issuer prefixes,Implemented,Combined policy output — Card number starts with [REDACTED:CARD],after/probe.txt#L327
+24,P1,Redaction,Recognize slash-separated card groups,Implemented,Combined policy output — Card no. [REDACTED:CARD],after/probe.txt#L328
+25,P1,Redaction,Handle standalone CVV2 codes,Implemented,Combined policy output — CVV2: [REDACTED:CARD],after/probe.txt#L330
+26,P1,Redaction,Include CSC verification codes,Implemented,Combined policy output — CSC is [REDACTED:CARD],after/probe.txt#L331
+27,P1,Redaction,Bridge a short location phrase before a code,Implemented,Combined policy output — Security code on the back is [REDACTED:CARD],after/probe.txt#L332
+28,P1,Redaction,Recognize a description of the card back,Implemented,Combined policy output — The three digits on the back of my card are [REDACTED:CARD],after/probe.txt#L333
+29,P1,Redaction,Support the expanded verification term,Implemented,Combined policy output — Card verification value: [REDACTED:CARD],after/probe.txt#L334
+30,P1,Redaction,Protect corrected verification values,Implemented,Combined policy output — CVV [REDACTED:CARD] or [REDACTED:CARD],after/probe.txt#L335
+31,P1,Redaction,Cover explicitly identified payment PINs,Implemented,Combined policy output — Card PIN [REDACTED:CARD],after/probe.txt#L336
+32,P1,Redaction,Handle year-first card expirations,Implemented,Combined policy output — Card no [REDACTED:CARD] exp. [REDACTED:CARD],after/probe.txt#L340
+33,P1,Redaction,Protect the mailbox before a literal IPv6 host,Implemented,Combined policy output — Send to [REDACTED:EMAIL],after/probe.txt#L346
+34,P1,Redaction,Recognize parenthesized email separators,Implemented,Combined policy output — Send to [REDACTED:EMAIL],after/probe.txt#L358
+35,P1,Redaction,Recognize compact bracketed mailboxes,Implemented,Combined policy output — Email: [REDACTED:EMAIL],after/probe.txt#L359
+36,P1,Redaction,Parse multiword mailbox separators,Implemented,Combined policy output — Email [REDACTED:EMAIL],after/probe.txt#L360
+37,P1,Redaction,Normalize fullwidth scheme punctuation,Implemented,Combined policy output — Go to [REDACTED:URL],after/probe.txt#L377
+38,P1,Redaction,Protect fragment routes on bare domains,Implemented,Combined policy output — My profile is [REDACTED:URL],after/probe.txt#L386
+39,P1,Redaction,Recognize a port before a bare URL path,Implemented,Combined policy output — URL [REDACTED:URL],after/probe.txt#L388
+40,P1,Redaction,Combine digit words and hex letters in IPv6,Implemented,Combined policy output — IP [REDACTED:IP],after/probe.txt#L403
+41,P1,Redaction,Support ideographic full stops in IPv4,Implemented,Combined policy output — Host [REDACTED:IP],after/probe.txt#L406
+42,P1,Redaction,Handle month plus article plus ordinal,Implemented,Combined policy output — Born [REDACTED:DOB],after/probe.txt#L419
+43,P1,Redaction,Accept dotted short birth dates under a cue,Implemented,Combined policy output — DOB: [REDACTED:DOB],after/probe.txt#L423
+44,P1,Redaction,Normalize nonbreaking hyphens in birth dates,Implemented,Combined policy output — DOB: [REDACTED:DOB],after/probe.txt#L440
+45,P1,Redaction,Support an apostrophe before a birth year,Implemented,Combined policy output — Birth date: [REDACTED:DOB],after/probe.txt#L441
+46,P1,Redaction,Recognize compound birth labels,Implemented,Combined policy output — Date-of-birth: [REDACTED:DOB],after/probe.txt#L442
+47,P1,Redaction,Check leap days with spoken years,Implemented,Combined policy output — Born [REDACTED:DOB],after/probe.txt#L445
+48,P2,Bindings,Catch strict WAV validation on raw PCM,Implemented,Raw PCM with strictWave fails locally and on workers before transferring the buffer.,after/client.jsonl
+49,P2,Bindings,Validate draft models before packing handles,Implemented,Draft models must be live SpeechModel instances before packing.,after/client.jsonl
+50,P2,Bindings,Keep the failing hotword index across workers,Implemented,A failing hotword is identified by zero-based index on either thread.,after/client.jsonl
+51,P2,Bindings,Identify prompt encoding failures,Implemented,Unencodable model prompts now have a dedicated InvalidPrompt error.,after/client.jsonl
+52,P2,Bindings,Distinguish unpaired surrogates from missing vocabulary,Implemented,InvalidUtf16 identifies a lone surrogate before conversion to UTF-8.,after/client.jsonl
+53,P2,Streaming,Avoid declaring agreement below the decode cadence,Implemented,An accepted packet without a comparison now returns buffering.,after/client.jsonl
+54,P2,CLI,Emit parseable per-file errors in JSON batch mode,Implemented,Parallel failures are indexed JSON events followed by one summary. The two-failure test parses every line.,after/contracts.json
+55,P2,CLI,Report indexed failure when a JSONL output rolls back,Implemented,File rollback reports failed input and applied counts on stderr. Existing content survives.,after/contracts.json
+56,P2,Export,Distinguish continuation rows in tabular exports,Implemented,--table-display-bounds retains the 100–500 ms visible mask and labels the continuation.,after/profile.txt
+57,P2,Export,Offer a strict speaker boundary on ASS time collisions,Implemented,CueStats.speaker_collisions records the mixed centisecond while preserving both labels.,after/profile.txt
+58,P2,Redaction,Support meeting identifiers separately from extensions,Implemented,"Combined policy output — Reach us on [REDACTED:PHONE], meeting ID [REDACTED:PHONE]",after/probe.txt#L274
+59,P2,Redaction,Add Spanish spoken phone recognition,Implemented,Combined policy output — Teléfono [REDACTED:PHONE],after/probe.txt#L282
+60,P2,Redaction,Parse French two-digit phone groups,Implemented,Combined policy output — Appelle le [REDACTED:PHONE],after/probe.txt#L283
+61,P2,Redaction,Offer callback suffix masking,Implemented,Combined policy output — Callback number ends in [REDACTED:PHONE],after/probe.txt#L289
+62,P2,Redaction,Keep phone-only rules off IPv4 networks,Implemented,Combined policy output — IP [REDACTED:IP],after/probe.txt#L304
+63,P2,Redaction,Distinguish employee numbers from SSNs,Implemented,Combined policy output — Employee ID: [REDACTED:ID],after/probe.txt#L320
+64,P2,Redaction,Include payment method references,Implemented,Combined policy output — Payment method ending in [REDACTED:CARD],after/probe.txt#L325
+65,P2,Redaction,Preserve the version in CVC2 labels,Implemented,"Combined policy output — Card [REDACTED:CARD], CVC2 [REDACTED:CARD]",after/probe.txt#L329
+66,P2,Redaction,Handle network labels on a list of card endings,Implemented,"Combined policy output — Visa [REDACTED:CARD], Mastercard [REDACTED:CARD]",after/probe.txt#L337
+67,P2,Redaction,Recognize dictated French addresses,Implemented,"Combined policy output — Pour écrire, [REDACTED:EMAIL]",after/probe.txt#L354
+68,P2,Redaction,Support Spanish mailbox dictation,Implemented,Combined policy output — Escribe a [REDACTED:EMAIL],after/probe.txt#L355
+69,P2,Redaction,Avoid consuming the verb before a spoken domain,Implemented,Combined policy output — I was at example dot com yesterday.,after/probe.txt#L371
+70,P2,Redaction,Cover bare international hostnames with paths,Implemented,Combined policy output — Visit [REDACTED:URL],after/probe.txt#L381
+71,P2,Redaction,Retain spoken path punctuation inside URL matches,Implemented,Combined policy output — [REDACTED:URL],after/probe.txt#L383
+72,P2,Redaction,Offer local file URI masking,Implemented,Combined policy output — File [REDACTED:URL],after/probe.txt#L387
+73,P2,Redaction,Add secure FTP schemes,Implemented,Combined policy output — [REDACTED:URL],after/probe.txt#L389
+74,P2,Redaction,Handle bracketed dots in shared links,Implemented,Combined policy output — Visit [REDACTED:URL],after/probe.txt#L394
+75,P2,Redaction,Support private hostnames with ports,Implemented,Combined policy output — Host [REDACTED:URL],after/probe.txt#L395
+76,P2,Redaction,Retain the IP category for dotted netmasks,Implemented,Combined policy output — From [REDACTED:IP]/[REDACTED:IP],after/probe.txt#L396
+77,P2,Redaction,Consume a scoped IPv6 prefix length,Implemented,Combined policy output — Address [REDACTED:IP],after/probe.txt#L399
+78,P2,Redaction,Protect dictated network lengths,Implemented,Combined policy output — IP [REDACTED:IP],after/probe.txt#L404
+79,P2,Redaction,Protect abbreviated addresses in a subnet list,Implemented,"Combined policy output — Addresses [REDACTED:IP], [REDACTED:IP] and [REDACTED:IP]",after/probe.txt#L408
+80,P2,Redaction,Preserve separate IP ranges under combined masking,Implemented,Combined policy output — IP is [REDACTED:IP]–[REDACTED:IP],after/probe.txt#L409
+81,P2,Redaction,Handle Japanese era birth dates,Implemented,Combined policy output — 生年月日：[REDACTED:DOB],after/probe.txt#L425
+82,P2,Redaction,Add German annotated birth dates,Implemented,Combined policy output — Geboren am [REDACTED:DOB],after/probe.txt#L427
+83,P2,Redaction,Recognize Spanish birth cues and date connectors,Implemented,Combined policy output — Nació el [REDACTED:DOB],after/probe.txt#L428
+84,P2,Redaction,Match Italian month names after a birth cue,Implemented,Combined policy output — Nato il [REDACTED:DOB],after/probe.txt#L429
+85,P2,Redaction,Handle Portuguese birth-date labels,Implemented,Combined policy output — Data de nascimento [REDACTED:DOB],after/probe.txt#L430
+86,P2,Redaction,Offer month and year birth masking,Implemented,Combined policy output — Date of birth is [REDACTED:DOB],after/probe.txt#L433
+87,P2,Redaction,Offer birth-year-only protection,Implemented,Combined policy output — My birth year is [REDACTED:DOB] · I was born in [REDACTED:DOB].,after/probe.txt#L434
+88,P2,Redaction,Cover partial ISO birth dates,Implemented,Combined policy output — DOB [REDACTED:DOB],after/probe.txt#L446
+89,P2,Speech,Audit confident substitutions after splitting a turn,Measured,The previously silent Stock substitution now carries a retry warning. Unsplit and split word timings remain available. Group turns matched 3/12 normalized targets.,after/controls.jsonl
+90,P2,Speech,Measure reciprocal onset confusions,Measured,Both directions remain confusable. The paired releases include ten 10 ms energy and crossing measurements. Group release matched 4/8 normalized targets.,after/controls.jsonl
+91,P2,Speech,Verify excess repetition before publishing a corrected count,Measured,Only a second complete decode with the same word and unchanged suffix can reduce a count. Five-word readings still fail independently. Group interval matched 3/6 normalized targets.,after/controls.jsonl
+92,P2,Speech,Investigate substitutions after a repetition retry,Measured,Compared shortened and complete openings against Ways and Wakes. Daniel still substitutes both. Group prefix matched 4/6 normalized targets.,after/controls.jsonl
+93,P2,Speech,Distinguish successful repetition recovery from remaining uncertainty,Measured,Independent split agreement distinguishes eight recovered openings from four unresolved ones. Warnings remain visible.,after/speech.jsonl
+94,P2,Speech,Separate onset substitutions from prompt disagreements,Measured,Prompted and unprompted commands are scored separately. A context warning does not identify the correct homophone. Group cue matched 7/12 normalized targets.,after/controls.jsonl
+95,P2,Speech,Measure how the end of a short command is retained,Measured,"Compared 0, 120 and 320 ms releases for Lift, List and Left across four voices. Group right matched 21/36 normalized targets.",after/controls.jsonl
+96,P2,Speech,Check vowel drift on acoustic-only warnings,Measured,"Measured Call, Cool and Cull with VAD on and off. The acoustic threshold was retained. Group vowel matched 4/12 normalized targets.",after/controls.jsonl
+97,P2,Speech,Test intrusive plural endings,Measured,"Singular and plural references include final active sample positions and timed words, with and without VAD. Group plural matched 2/8 normalized targets.",after/controls.jsonl
+98,P2,Speech,Catch abrupt partial-word outputs,Measured,"Compared End, Send, letters and abbreviations with 300 ms of extra right context. Errors remain. Group fragment matched 4/20 normalized targets.",after/controls.jsonl
+99,P2,Speech,Compare expansion length during short command recovery,Measured,"Captured duration, lexical token count and word count for short and two-word candidates without retaining candidate text. Group fragment matched 4/20 normalized targets.",after/controls.jsonl
+100,P2,Speech,Localize a capped search failure within the phrase,Measured,Both failed greedy prefixes have a measured boundary and first-token probability. All beam caps held.,after/beats.jsonl
+101,P2,C API,Make stream reconfiguration resets observable,Implemented,"The configuration snapshot exposes current mask modifiers, including the intentional reset on successful reconfiguration.",../../tests/c/smoke.c
+102,P2,Audio,Separate a short opening word from a transient,Measured,Checked the intervening 100 ms and sustained attacks before trimming. Click and spoken lead-ins were synthesized. Group transient matched 4/4 normalized targets.,after/controls.jsonl
+103,P2,Audio,Check opening detection against room noise,Measured,The detector shares the rhythm amplitude bounds. Gain and seeded additive noise controls still expose missed cuts. Group floor matched 8/12 normalized targets.,after/controls.jsonl
+104,P2,Models,Explain malformed alignment metadata,Implemented,Strict alignment is opt-in and validates declared alignment and offsets. Omitted metadata defaults to 32.,../../src/model/gguf.zig
+105,P2,Models,Check overlapping tensor ranges before transferring ownership,Implemented,Sorted byte ranges reject exact aliases and partial overlaps before ownership transfer.,../../src/model/gguf.zig
+106,P2,Technical scoring,Preserve inequality in expressions,Implemented,Opt-in technical profile scores the recorded pair(s) as distinct. Default comparisons are unchanged.,after/profile.txt#L1
+107,P2,Technical scoring,Distinguish logical and bitwise OR,Implemented,Opt-in technical profile scores the recorded pair(s) as distinct. Default comparisons are unchanged.,after/profile.txt#L4
+108,P2,Technical scoring,Keep optional property access,Implemented,Opt-in technical profile scores the recorded pair(s) as distinct. Default comparisons are unchanged.,after/profile.txt#L6
+109,P2,Technical scoring,Retain null-coalescing operators,Implemented,Opt-in technical profile scores the recorded pair(s) as distinct. Default comparisons are unchanged.,after/profile.txt#L7
+110,P2,Technical scoring,Protect prefix negation,Implemented,Opt-in technical profile scores the recorded pair(s) as distinct. Default comparisons are unchanged.,after/profile.txt#L9
+111,P2,Technical scoring,Preserve the direction of set membership,Implemented,Opt-in technical profile scores the recorded pair(s) as distinct. Default comparisons are unchanged.,after/profile.txt#L15
+112,P2,Technical scoring,Preserve absolute-value bars,Implemented,Opt-in technical profile scores the recorded pair(s) as distinct. Default comparisons are unchanged.,after/profile.txt#L21
+113,P2,Technical scoring,Keep mention markers on handles,Implemented,Opt-in technical profile scores the recorded pair(s) as distinct. Default comparisons are unchanged.,after/profile.txt#L30
+114,P2,Technical scoring,Distinguish filename suffixes from hyphenated names,Implemented,Opt-in technical profile scores the recorded pair(s) as distinct. Default comparisons are unchanged.,after/profile.txt#L33
+115,P2,Technical scoring,Offer a version field for bare numeric strings,Implemented,Opt-in technical profile scores the recorded pair(s) as distinct. Default comparisons are unchanged.,after/profile.txt#L36
+116,P2,Technical scoring,Keep relative path depth,Implemented,Opt-in technical profile scores the recorded pair(s) as distinct. Default comparisons are unchanged.,after/profile.txt#L38
+117,P2,Technical scoring,Protect a leading query delimiter,Implemented,Opt-in technical profile scores the recorded pair(s) as distinct. Default comparisons are unchanged.,after/profile.txt#L42
+118,P2,Technical scoring,Retain command option prefixes,Implemented,Opt-in technical profile scores the recorded pair(s) as distinct. Default comparisons are unchanged.,after/profile.txt#L44
+119,P2,Technical scoring,Retain colon-qualified names,Implemented,Opt-in technical profile scores the recorded pair(s) as distinct. Default comparisons are unchanged.,after/profile.txt#L48
+120,P2,Technical scoring,Preserve milli and mega across physical units,Implemented,Opt-in technical profile scores the recorded pair(s) as distinct. Default comparisons are unchanged.,after/profile.txt#L65
+121,P2,Technical scoring,Differentiate pressure and current symbols,Implemented,Opt-in technical profile scores the recorded pair(s) as distinct. Default comparisons are unchanged.,after/profile.txt#L70
+122,P2,Technical scoring,Keep bits and bytes distinct across rate forms,Implemented,Opt-in technical profile scores the recorded pair(s) as distinct. Default comparisons are unchanged.,after/profile.txt#L71
+123,P2,Technical scoring,Separate length and torque notation,Implemented,Opt-in technical profile scores the recorded pair(s) as distinct. Default comparisons are unchanged.,after/profile.txt#L72
+124,P2,Technical scoring,Offer case-sensitive calorie scoring,Implemented,Opt-in technical profile scores the recorded pair(s) as distinct. Default comparisons are unchanged.,after/profile.txt#L73
+125,P2,Technical scoring,Protect grams from uppercase G in measured fields,Implemented,Opt-in technical profile scores the recorded pair(s) as distinct. Default comparisons are unchanged.,after/profile.txt#L75
+126,P2,Technical scoring,Preserve chemical element boundaries,Implemented,Opt-in technical profile scores the recorded pair(s) as distinct. Default comparisons are unchanged.,after/profile.txt#L79
+127,P3,Bindings,Explain seed representation in JavaScript,Implemented,InvalidSeed reports the bigint range through the unsigned 64-bit maximum.,after/client.jsonl
+128,P3,Bindings,Scope transfer options to worker calls,Implemented,Local calls reject ownership flags. Workers validate transfer intent before dispatch.,after/client.jsonl
+129,P3,Bindings,Explain word alignment with timestamp suppression,Implemented,The four decoder timing and alignment combinations retain segment bounds. Only alignment adds words.,after/contracts.json
+130,P3,Bindings,Give endpoint failures stable error codes,Implemented,InvalidEndpoint lists both supported policies.,after/client.jsonl
+131,P3,Bindings,Show requested and effective silence durations together,Implemented,"The stream snapshot records the requested interval, applied interval, clamp and disable state.",after/client.jsonl
+132,P3,Bindings,Keep invalid numeric inputs distinct in diagnostics,Implemented,The trace labels nonfinite values explicitly and integer errors include the received value.,after/client.jsonl
+133,P3,Streaming,Document cursor restart after flush,Implemented,Flush closes the current generation. A fresh cursor and incremented generation follow it.,after/client.jsonl
+134,P3,Streaming,Distinguish pending stages at sub-millisecond resolution,Implemented,"A snapshot separates frame, resampler, recognizer and redaction state and reports buffered counts.",after/client.jsonl
+135,P3,CLI,Expose skipped identities for a failed batch,Implemented,"Skipped events carry each input path and index, including repeated names.",after/contracts.json
+136,P3,CLI,Name the seed in negative-value errors,Implemented,Text and JSON diagnostics name --seed at both invalid boundaries. The maximum succeeds.,after/contracts.json
+137,P3,CLI,Define the cross-language track ID limit,Implemented,The shared positive track ID range ends at 4294967295.,after/cli.jsonl
+138,P3,CLI,Explain clamped file concurrency,Implemented,--stats reports requested and active workers and the limiting factor.,after/contracts.json
+139,P3,CLI,Explain the CLI streaming cadence floor,Implemented,"A positive millisecond step is accepted up to the model limit. Integration covers 1, 50, 199, 200 and 201 ms.",after/cli.jsonl
+140,P3,CLI,Make endpoint disabling discoverable,Implemented,Both endpoint modes report zero as an explicit disable switch.,after/contracts.json
+141,P3,CLI,Expose silence RMS control in raw streaming,Implemented,--silence-rms-threshold distinguishes the same quiet PCM at two finite thresholds.,after/contracts.json
+142,P3,CLI,Provide structured timing diagnostics,Implemented,Structured statistics separate run concurrency and indexed input timings from transcript data.,after/cli.jsonl
+143,P3,Export,Specify timing units consistently in TSV,Implemented,--explicit-tsv-units names both millisecond columns in both TSV formats.,after/profile.txt
+144,P3,Export,Improve long recording navigation in Markdown,Implemented,--markdown-hours preserves hour navigation beyond a day.,after/profile.txt
+145,P3,Export,Document reversible lyric escaping,Implemented,unescapeLyric strips one generated prefix. Literal leading joiners are doubled.,../../src/export/formats.zig
+146,P3,Export,Flag captions too short to read,Implemented,CueStats counts short display spans and reports peak characters per second without editing timing.,after/profile.txt
+147,P3,Export,Check aggregate text and segment consistency for custom transcripts,Implemented,validate_text rejects aggregate mismatches after skipping whitespace and empty continuation text.,../../src/export/formats.zig
+148,P3,Redaction,Preserve explicit epoch values,Implemented,Combined policy output — UTC timestamp 1700000000,after/probe.txt#L301
+149,P3,Redaction,Handle labeled build identifiers,Implemented,Combined policy output — Our build number is 2026122801,after/probe.txt#L302
+150,P3,Redaction,Separate tracking labels from SSN cues,Implemented,Combined policy output — Tracking number 123456789,after/probe.txt#L319
+151,P3,Redaction,Allow a copula in ISBN exceptions,Implemented,"Combined policy output — The ISBN is 9780306406157, thanks.",after/probe.txt#L342
+152,P3,Redaction,Count slash-delimited recipients separately,Implemented,Combined policy output — Contact [REDACTED:EMAIL]/[REDACTED:EMAIL],after/probe.txt#L363
+153,P3,Redaction,Distinguish mailto recipients and cc fields,Implemented,Combined policy output — mailto:[REDACTED:EMAIL]?cc=[REDACTED:EMAIL],after/probe.txt#L365
+154,P3,Speech,Validate empty-result recovery against non-speech,Measured,"Both engines stay empty on digital silence, click, pop and chord. The recovered May clip still succeeds. Group nonvoice matched 8/8 normalized targets.",after/controls.jsonl
+155,P3,Speech,Measure punctuation drift independently of normalized matches,Measured,Sentence-boundary positions are scored separately. Raw text changes retain the original and current segment times.,after/changes.json
+156,P3,Audio,Measure the memory cost of deferred compaction,Implemented,Capacity and estimated relocated PCM bytes are reported for four packet sizes. Output hashes agree within each detector.,after/signals.txt
+157,P3,C API,Identify frozen settings separately from invalid values,Implemented,Started streams return StreamStarted with the existing numeric status. Reset unlocks configuration.,../../tests/c/smoke.c
+158,P3,C API,Expose an atomic stream diagnostics snapshot,Implemented,"The size-checked diagnostics getter returns pending stage, frame deficit, counts, interval and generation in one call.",../../tests/c/smoke.c
+159,P3,Streaming,Describe conservative replay relative to emitted audio,Implemented,Stream JSON reports private_context when retained redaction context blocks replay progress.,../../src/decode/stream.zig
+160,P3,Streaming,Report why an earlier commit was eligible,Implemented,verified_boundary describes an actual early commitment using the current reused boundary and at least 8000 samples.,../../src/decode/stream.zig
+161,P3,Audio,Expose trace truncation directly,Implemented,"Discard traces keep the first eight entries, an omitted count and the last interval.",../../src/decode/Transcriber.zig
+162,P3,Audio,Make warning-event grouping explicit,Implemented,Warnings up to 250 ms apart share an event. warned_ms excludes gaps and double-counted overlap.,../../src/decode/Transcriber.zig
+163,P3,Audio,Exercise a rhythmic request after the first turn,Measured,Opening detection now runs after the first turn too. One of two later requests still changes words. Group later matched 1/2 normalized targets.,after/controls.jsonl
+164,P3,Audio,Account for VAD metadata copies,Implemented,Score and flag shifts are counted separately over one minute of audio. Neural scores use synthetic weights.,after/signals.txt
+165,P3,Models,Track tokenizer allocation peaks on failed model loads,Implemented,Both vocabulary key orders reject mismatches with zero owned token-slab bytes.,../../src/model/gguf.zig
+166,P3,Models,Report the failed tensor descriptor,Implemented,A truncated tensor reports its descriptor and required and available bytes without payload data.,../../src/model/gguf.zig
+167,P3,Training,Expose incomplete legacy resume comparisons,Implemented,Legacy resume reports unverified_settings. --strict-resume rejects incomplete comparisons.,../../src/train/Trainer.zig
+168,P3,Training,Keep checkpoint field order and value order together,Implemented,A shared ordered field list drives checkpoint serialization and mismatch reporting.,../../src/train/Trainer.zig
+169,P3,Training,Reduce ranking memory for small encoder caches,Implemented,Bounded selection keeps a heap of retained indices and reuses frequency storage for inverse lookup.,../../src/train/Trainer.zig
+170,P3,Training,Report cache planning overhead separately,Implemented,"Capacity, slot and ranking bytes and resident cache use are reported separately.",../../src/train/Trainer.zig
+171,P3,Server,Measure unnecessary wakeups among compute waiters,Implemented,Per-stream conditions wake only the eligible head on slot release. Four waiting threads exercise four distinct exits.,../../src/server.zig
+172,P3,Server,Separate shutdown waits from client cancellations,Implemented,"Separate counters attribute deadline, client cancellation and shutdown once. Shutdown has priority.",../../src/server.zig
+173,P3,Server,Unify quoted header parameter handling,Implemented,PCM parameters share the quote-aware tokenizer and reject malformed quotes.,../../src/server.zig
+174,P3,Server,Explain conflicts between option sources,Implemented,"Duplicate errors identify the canonical key and both sources, without including values.",../../src/server.zig
+175,P3,Benchmarks,Preserve original latency order,Implemented,"Latency quantiles sort a copy, preserving a frozen timeline.",../../tests/contention.test.ts
+176,P3,Benchmarks,Distinguish a zero-duration reference from an absent target,Implemented,Zero-second expectations and zero baselines are distinct from an unspecified target.,../../tests/contention.test.ts
+177,P3,Packaging,Explain payload drift between archives,Implemented,"Structured archive changes include both SHA-256 digests, even for equal sizes.",../../tests/distribution.py
+178,P3,Build,Exercise all three Apple-specific checks in the parity job,Implemented,"All three named Apple checks ran with the root test, including Accelerate and Metal.",../../review/round13/after/verification.txt
+179,P3,Build,Reduce the cost of focused testing,Implemented,-Dtest-suite selects one root. The default still includes all four and the C smoke test.,../../review/round13/after/verification.txt
+180,P3,Release,Run a FreeBSD native smoke test,Implemented,"The CLI, half-second silence transcription and dynamic C smoke passed on FreeBSD 14.4 amd64 under QEMU. The staged release has a separate CI gate.",after/freebsd.txt
+181,P3,Spoken forms,Compose dozen quantities,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L87
+182,P3,Spoken forms,Support historical score multipliers,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L90
+183,P3,Spoken forms,Normalize multiplicative adverbs,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L91
+184,P3,Spoken forms,Read country-qualified currency symbols,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L103
+185,P3,Spoken forms,Expand English month abbreviations in dates,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L105
+186,P3,Spoken forms,Offer explicit numeric date order,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L107
+187,P3,Spoken forms,Recognize abbreviated decades,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L109
+188,P3,Spoken forms,Expand weekday abbreviations,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L112
+189,P3,Spoken forms,Map clock periods to day parts,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L113
+190,P3,Spoken forms,Read time zones after clock values,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L119
+191,P3,Spoken forms,Preserve seconds in dictated times,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L120
+192,P3,Spoken forms,Offer duration equivalence across scales,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L121
+193,P3,Spoken forms,Expand compound duration abbreviations,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L122
+194,P3,Spoken forms,Add nanosecond readings,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L125
+195,P3,Spoken forms,Disambiguate inch abbreviations,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L130
+196,P3,Spoken forms,Resolve fluid ounces before abbreviated ounces,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L132
+197,P3,Spoken forms,Read gallons in quantity expressions,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L136
+198,P3,Spoken forms,Expand recipe measures,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L137
+199,P3,Spoken forms,Preserve numerator units in per-minute rates,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L142
+200,P3,Spoken forms,Read data rates aloud,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L144
+201,P3,Spoken forms,Read prefixed ohm symbols,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L147
+202,P3,Spoken forms,Read microfarads,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L148
+203,P3,Spoken forms,Read battery-capacity units,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L149
+204,P3,Spoken forms,Expand pressure prefixes,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L152
+205,P3,Spoken forms,Resolve amount-of-substance units,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L153
+206,P3,Spoken forms,Read subscript counts in formulas,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L154
+207,P3,Spoken forms,Offer an explicit formula-name glossary,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L156
+208,P3,Spoken forms,Read named mathematical constants and symbols,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L157
+209,P3,Spoken forms,Retain the scope of a radical,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L159
+210,P3,Spoken forms,Read superscript powers,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L160
+211,P3,Spoken forms,Expand scientific notation without losing exponent sign,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L161
+212,P3,Spoken forms,Distinguish ratio readings from time,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L163
+213,P3,Spoken forms,Read inclusive inequalities,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L165
+214,P3,Spoken forms,Recognize factorials after numeric operands,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L167
+215,P3,Spoken forms,Add title expansions before names,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L172
+216,P3,Spoken forms,Read house numbers digit by digit,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L177
+217,P3,Spoken forms,Expand company suffixes,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L179
+218,P3,Spoken forms,Read approximation markers,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L182
+219,P3,Spoken forms,Support conventional prose abbreviations,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L184
+220,P3,Spoken forms,Handle slash shorthand in notes,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L187
+221,P3,Spoken forms,Join established hyphenated technology terms,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L190
+222,P3,Spoken forms,Handle final punctuation in mixed initials,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L192
+223,P3,Spoken forms,Offer informal speech expansions,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L201
+224,P3,Locale scoring,Handle French tens with conjunctions,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L206
+225,P3,Locale scoring,Compose French hundreds and thousands,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L207
+226,P3,Locale scoring,Read French decimal measures,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L210
+227,P3,Locale scoring,Read first-of-month ordinals in French,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L211
+228,P3,Locale scoring,Expand French honorifics,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L212
+229,P3,Locale scoring,Decompose German number compounds,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L215
+230,P3,Locale scoring,Localize euro amounts in German,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L218
+231,P3,Locale scoring,Handle separated German initials in prose,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L219
+232,P3,Locale scoring,Compose Spanish compound numbers,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L220
+233,P3,Locale scoring,Preserve gender in Spanish ordinal markers,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L225
+234,P3,Locale scoring,Resolve Spanish abbreviated honorifics,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L226
+235,P3,Locale scoring,Parse Portuguese conjunctions and scales,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L227
+236,P3,Locale scoring,Parse joined Italian number words,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L230
+237,P3,Locale scoring,Handle Dutch hundred compounds,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L234
+238,P3,Locale scoring,Combine Polish tens and units,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L235
+239,P3,Locale scoring,Compose Russian cardinal sequences,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L236
+240,P3,Locale scoring,Canonicalize Ukrainian apostrophes in numerals,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L238
+241,P3,Locale scoring,Compose Greek tens with accented units,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L239
+242,P3,Locale scoring,Combine Turkish tens and units,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L240
+243,P3,Locale scoring,Support Arabic unit-first tens,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L242
+244,P3,Locale scoring,Combine Persian tens across a conjunction,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L245
+245,P3,Locale scoring,Handle Hebrew gendered cardinals,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L246
+246,P3,Locale scoring,Handle Hindi irregular tens and lakh,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L247
+247,P3,Locale scoring,Add Bengali cardinal readings,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L249
+248,P3,Locale scoring,Support Tamil tens words,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L250
+249,P3,Locale scoring,Compose high-order East Asian groups,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L251
+250,P3,Locale scoring,Read Chinese percentage phrases,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L254
+251,P3,Locale scoring,Recognize Chinese denominator-first fractions,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L255
+252,P3,Locale scoring,Read Chinese half-hour expressions,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L257
+253,P3,Locale scoring,Add Japanese era year readings,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L258
+254,P3,Locale scoring,Offer Japanese kana script equivalence,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L261
+255,P3,Locale scoring,Compose Sino-Korean magnitudes,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L262
+256,P3,Locale scoring,Handle native Korean counter forms,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L263
+257,P3,Locale scoring,Interpret Korean morning clock expressions,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L264
+258,P3,Locale scoring,Read Thai number compounds,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L265
+259,P3,Locale scoring,Handle Vietnamese final-unit alternations,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L266
+260,P3,Locale scoring,Compose Indonesian cardinal phrases,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L267
+261,P3,Locale scoring,Handle Swahili hundred phrases,Implemented,Opt-in spoken profile scores the recorded pair(s) as equivalent. Default comparisons are unchanged.,after/profile.txt#L268

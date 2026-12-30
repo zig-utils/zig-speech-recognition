@@ -1,0 +1,268 @@
+en	x != y	x = y
+en	x === y	x == y
+en	x += y	x + y
+en	a || b	a | b
+en	a XOR b	a OR b
+en	foo?.bar	foo.bar
+en	a ?? b	a b
+en	Q&A	Q A
+en	!ready	ready
+en	cmd > log	cmd log
+en	a >> b	a > b
+en	request → response	request ← response
+en	p ⇒ q	p q
+en	x ≠ y	x = y
+en	a ∈ b	a ∉ b
+en	x ≈ 3	x 3
+en	∑ x	x
+en	√16	16
+en	A ∩ B	A ∪ B
+en	∂x	x
+en	|x|	x
+en	x₀	x⁰
+en	x²	x2
+en	m²	m³
+en	C++17	C17
+en	C#8	C8
+en	F#	F
+en	#123	123
+en	$HOME	HOME
+en	@alex	alex
+en	example.com	example com
+en	test@example.com	test example.com
+en	file.a	file-a
+en	a_b	a b
+en	1.0.0-rc1	1.0.0rc1
+en	1.10	1.1
+en	foo/bar	foo bar
+en	../foo	./foo
+en	/var/tmp	var/tmp
+en	~/Documents	Documents
+en	https://example.org	http://example.org
+en	?x=1&y=2	x=1&y=2
+en	#section	section
+en	-t	--t
+en	--no-color	no color
+en	git commit -a	git commit a
+en	read-only	read only
+en	foo:bar	foo bar
+en	A+	A-
+en	B−	B
+en	O+ blood	O blood
+en	±5%	5%
+en	95%	95‰
+en	+44 20	44 20
+en	£10	$10
+en	₿5	5
+en	₩500	500
+en	¥500	500
+en	5¢	5
+en	5°	5
+en	20°C	20 C
+en	20°F	20 F
+en	60′	60″
+en	50 μs	50 ms
+en	2 mA	2 MA
+en	3 mV	3 MV
+en	4 kB	4 kb
+en	80 MB/s	80 Mb/s
+en	10 kW	10 kWh
+en	5 Pa	5 pA
+en	32 TB	32 Tb
+en	3 nm	3 Nm
+en	1 cal	1 Cal
+en	50 mL	50 ML
+en	2 g	2 G
+en	32 MiB/s	32 Mib/s
+en	3 bps	3 Bps
+en	NaCl	nacl
+en	CO	Co
+en	30-45 years	30 45 years
+en	5:30	530
+en	1/2	12
+en	2025-03-01	20250301
+en	one hundred and five	105
+en	three hundred thousand	300000
+en	one point oh five	1.05
+en	half a dozen	6
+en	three dozen	36
+en	twenty-one hundred	2100
+en	four score	80
+en	twice	2 times
+en	one and three quarters	1¾
+en	⅔	two thirds
+en	⅞	seven eighths
+en	1⁄3	one third
+en	50‰	fifty per mille
+en	0.25%	zero point two five percent
+en	$0.99	ninety nine cents
+en	£1.20	one pound twenty pence
+en	€2.01	two euros and one cent
+en	¥300	three hundred yen
+en	₹50	fifty rupees
+en	US$5	five US dollars
+en	USD 1.50	one dollar fifty cents
+en	1st Jan 2024	January first twenty twenty four
+en	2024-02-29	February twenty ninth twenty twenty four
+en	3/4/2025	March fourth twenty twenty five
+en	1990s	nineteen nineties
+en	’80s	eighties
+en	4th	fourth
+en	Feb.	February
+en	Wed.	Wednesday
+en	3 p.m.	three in the afternoon
+en	00:00	midnight
+en	12:00 pm	noon
+en	11:45	quarter to twelve
+en	7:30	half past seven
+en	9:05	nine oh five
+en	10:00 UTC	ten universal time
+en	10:45:03	ten forty five and three seconds
+en	60 min	one hour
+en	1 hr 30 min	one hour thirty minutes
+en	4 min 3 sec	four minutes three seconds
+en	10 ms	ten milliseconds
+en	42 ns	forty two nanoseconds
+en	10 km/h	ten kilometers per hour
+en	20 mph	twenty miles per hour
+en	5 m/s²	five meters per second squared
+en	3 sq ft	three square feet
+en	2 in	two inches
+en	5' 8"	five feet eight inches
+en	4 oz	four ounces
+en	1 lb	one pound
+en	2 lbs	two pounds
+en	12 fl oz	twelve fluid ounces
+en	1 gal	one gallon
+en	5 tbsp	five tablespoons
+en	2 tsp	two teaspoons
+en	350°F	three hundred fifty degrees Fahrenheit
+en	-5 °C	minus five degrees Celsius
+en	37.5°C	thirty seven point five degrees Celsius
+en	100 bpm	one hundred beats per minute
+en	500 rpm	five hundred revolutions per minute
+en	2 GB/s	two gigabytes per second
+en	1 Gbps	one gigabit per second
+en	50 dB	fifty decibels
+en	2 kΩ	two kiloohms
+en	3 μF	three microfarads
+en	5 mAh	five milliamp hours
+en	50 Hz	fifty hertz
+en	1 kHz	one kilohertz
+en	100 kPa	one hundred kilopascals
+en	2 mol	two moles
+en	H₂O	H two O
+en	CO₂	C O two
+en	NaCl	sodium chloride
+en	π	pi
+en	∞	infinity
+en	√9	square root of nine
+en	3³	three cubed
+en	1e-3	one times ten to the minus three
+en	1.5 × 10³	one point five times ten cubed
+en	2:1	two to one
+en	4 × 6	four by six
+en	x ≥ 5	x greater than or equal to five
+en	1 + 2 = 3	one plus two equals three
+en	5!	five factorial
+en	1–3	one to three
+en	Drs.	Doctors
+en	Mx.	Mix
+en	Prof.	Professor
+en	Rev.	Reverend
+en	Sen.	Senator
+en	Gen.	General
+en	St. Peter	Saint Peter
+en	Main St.	Main Street
+en	123 Maple Rd.	one two three Maple Road
+en	Dept.	Department
+en	Inc.	Incorporated
+en	Co.	Company
+en	Ltd.	Limited
+en	approx.	approximately
+en	vs.	versus
+en	etc.	et cetera
+en	P.S.	postscript
+en	R&D	research and development
+en	w/o	without
+en	b/c	because
+en	ASAP	as soon as possible
+en	e-mail	email
+en	Wi-Fi	wifi
+en	U.S.A.	U S A
+en	Ph.D.	Ph D
+en	would've	would have
+en	you'll	you will
+en	y'all	you all
+en	mightn't	might not
+en	he'd have	he would have
+en	couldn’t’ve	could not have
+en	gonna	going to
+en	gotcha	got you
+en	lemme	let me
+en	I'mma	I am going to
+en	rock ’n’ roll	rock and roll
+fr	quatre-vingt-dix-neuf	99
+fr	soixante et onze	71
+fr	deux cents	200
+fr	mille neuf cent quatre-vingt-dix	1990
+fr	vingt et une	21
+fr	2,5 kg	deux virgule cinq kilogrammes
+fr	1er mai	premier mai
+fr	Mme Dupont	madame Dupont
+fr	M. Martin	monsieur Martin
+de	dreiundvierzig	43
+de	einhundertfünf	105
+de	zweitausend	2000
+de	1.234	1234
+de	5 €	fünf Euro
+de	z. B.	zum Beispiel
+es	treinta y dos	32
+es	ciento uno	101
+es	dos mil	2000
+es	veintiún días	21 días
+es	1.234,50	1234,50
+es	primera	1.ª
+es	Sr. Pérez	señor Pérez
+pt	vinte e três	23
+pt	duzentos	200
+pt	um milhão	1000000
+it	centoventitré	123
+it	duecento	200
+it	ventitré	23
+nl	vijfentwintig	25
+nl	honderdtwee	102
+pl	dwadzieścia jeden	21
+ru	двадцать пять	25
+ru	сто один	101
+uk	п’ять	5
+el	είκοσι ένα	21
+tr	yirmi üç	23
+tr	İSTANBUL	istanbul
+ar	خمسة وعشرون	25
+ar	١٢٫٥	12.5
+ar	١٬٠٠٠	1000
+fa	بیست و سه	23
+he	עשרים ואחת	21
+hi	पच्चीस	25
+hi	एक लाख	100000
+bn	পঁচিশ	25
+ta	இருபது	20
+zh	一亿二千万	120000000
+zh	一百零五	105
+zh	兩千	2000
+zh	百分之三十	30%
+zh	三分之一	1/3
+zh	二〇二四年	2024年
+zh	三点半	3:30
+ja	令和六年	2024年
+ja	一億二千万	120000000
+ja	二十日	20日
+ja	きょう	キョウ
+ko	삼백이십일	321
+ko	스물한 명	21명
+ko	오전 아홉 시	오전 9시
+th	หนึ่งร้อย	100
+vi	hai mươi lăm	25
+id	dua puluh lima	25
+sw	mia moja	100

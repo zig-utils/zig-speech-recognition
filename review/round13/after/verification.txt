@@ -1,0 +1,32 @@
+Local verification on macOS arm64
+0.17.1
+1.4.4
+Library test root
+Build Summary: 5/5 steps succeeded; 205/208 tests passed (3 skipped)
+Full graph including cached library and C smoke
+Build Summary: 17/17 steps succeeded; 19/19 tests passed
+|  +- run test cached
+|  +- run test 4 pass (4 total) 154ms MaxRSS:7M
+|  +- run test 7 pass (7 total) 220ms MaxRSS:2M
+|  +- run test 8 pass (8 total) 950ms MaxRSS:3M
+   +- run exe c-smoke success 17ms
++- run exe c-smoke success 786ms
+Apple-specific run
+Accelerate SGEMM parity passed
+Metal F32 parity passed
+Build Summary: 5/5 steps succeeded; 4/4 tests passed
+Fuzz run
+seed=1 iterations=20000 constructed_and_freed=2964 headers=1482 attached=1482
+Build Summary: 5/5 steps succeeded
+Bun bindings and contention
+
+ 26 pass
+ 0 fail
+ 367 expect() calls
+Ran 26 tests across 2 files. [258.00ms]
+CLI, PCM uploads, multipart validation and SSE passed
+Distribution guards passed
+FreeBSD 14.4 amd64 QEMU guest
+PASSED_C_SMOKE
+Optional rhythm controls, 57 trials
+{"misses":{"ordinary":2,"stress":1},"limits":{"ordinary":0,"stress":0},"strict":false}

@@ -1,0 +1,1096 @@
+[
+  {
+    "row": 3,
+    "target": "Wait, wait, wait, wait. Wait for me. No.",
+    "prior": "Ways. Ways. Wakes. Wakes. Wait for me. No.",
+    "before": "Ways, Ways. Wakes. Wakes. Wait for me. No.",
+    "after": "Ways, Wakes, wakes, wakes, wait for me. No.",
+    "before_spans": [
+      [
+        0.0,
+        0.6
+      ],
+      [
+        0.6,
+        1.2
+      ],
+      [
+        1.2,
+        1.81
+      ],
+      [
+        1.81,
+        2.44
+      ],
+      [
+        2.44,
+        4.524
+      ]
+    ],
+    "after_spans": [
+      [
+        0.0,
+        0.6
+      ],
+      [
+        0.6,
+        3.5
+      ],
+      [
+        3.89,
+        4.524
+      ]
+    ],
+    "same_words": false,
+    "sentence_positions": [
+      [
+        4,
+        7,
+        8
+      ],
+      [
+        2,
+        3,
+        4,
+        7,
+        8
+      ],
+      [
+        7,
+        8
+      ]
+    ]
+  },
+  {
+    "row": 4,
+    "target": "Wait, wait, wait, wait. Wait for me. No.",
+    "prior": "Ways. Ways. Wakes. Wakes. Wait for me. No.",
+    "before": "Ways, Ways. Wakes. Wakes. Wait for me. No.",
+    "after": "Ways, Wakes, wakes, wakes, wait for me. No.",
+    "before_spans": [
+      [
+        0.0,
+        0.6
+      ],
+      [
+        0.6,
+        1.2
+      ],
+      [
+        1.2,
+        1.81
+      ],
+      [
+        1.81,
+        2.44
+      ],
+      [
+        2.44,
+        4.525
+      ]
+    ],
+    "after_spans": [
+      [
+        0.0,
+        0.6
+      ],
+      [
+        0.6,
+        3.5
+      ],
+      [
+        3.89,
+        4.525
+      ]
+    ],
+    "same_words": false,
+    "sentence_positions": [
+      [
+        4,
+        7,
+        8
+      ],
+      [
+        2,
+        3,
+        4,
+        7,
+        8
+      ],
+      [
+        7,
+        8
+      ]
+    ]
+  },
+  {
+    "row": 5,
+    "target": "Wait, wait, wait, wait. Wait for me. No.",
+    "prior": "Ways. Ways. Wakes. Wakes. Wait for me. No.",
+    "before": "Ways, Ways. Wakes. Wakes. Wait for me. No.",
+    "after": "Ways, Wakes, wakes, wakes, wait for me. No.",
+    "before_spans": [
+      [
+        0.0,
+        0.6
+      ],
+      [
+        0.6,
+        1.2
+      ],
+      [
+        1.2,
+        1.81
+      ],
+      [
+        1.81,
+        2.44
+      ],
+      [
+        2.44,
+        4.526
+      ]
+    ],
+    "after_spans": [
+      [
+        0.0,
+        0.6
+      ],
+      [
+        0.6,
+        3.5
+      ],
+      [
+        3.89,
+        4.526
+      ]
+    ],
+    "same_words": false,
+    "sentence_positions": [
+      [
+        4,
+        7,
+        8
+      ],
+      [
+        2,
+        3,
+        4,
+        7,
+        8
+      ],
+      [
+        7,
+        8
+      ]
+    ]
+  },
+  {
+    "row": 7,
+    "target": "Wait, wait, wait, wait. Wait for me. No.",
+    "prior": "Wait. Wake. Wade. Wade. Wait for me. No.",
+    "before": "Wait, wait, wait, wait. Wait for me. No.",
+    "after": "Wait, wait, wait, wait. Wait for me. No.",
+    "before_spans": [
+      [
+        0.0,
+        3.41
+      ],
+      [
+        3.73,
+        4.373
+      ]
+    ],
+    "after_spans": [
+      [
+        0.0,
+        3.41
+      ],
+      [
+        3.73,
+        4.373
+      ]
+    ],
+    "same_words": true,
+    "sentence_positions": [
+      [
+        4,
+        7,
+        8
+      ],
+      [
+        4,
+        7,
+        8
+      ],
+      [
+        4,
+        7,
+        8
+      ]
+    ]
+  },
+  {
+    "row": 8,
+    "target": "Wait, wait, wait, wait. Wait for me. No.",
+    "prior": "Wait. Wake. Wade. Wade. Wait for me. No.",
+    "before": "Wait, wait, wait, wait. Wait for me. No.",
+    "after": "Wait, wait, wait, wait. Wait for me. No.",
+    "before_spans": [
+      [
+        0.0,
+        3.41
+      ],
+      [
+        3.73,
+        4.374
+      ]
+    ],
+    "after_spans": [
+      [
+        0.0,
+        3.41
+      ],
+      [
+        3.74,
+        4.374
+      ]
+    ],
+    "same_words": true,
+    "sentence_positions": [
+      [
+        4,
+        7,
+        8
+      ],
+      [
+        4,
+        7,
+        8
+      ],
+      [
+        4,
+        7,
+        8
+      ]
+    ]
+  },
+  {
+    "row": 9,
+    "target": "Wait, wait, wait, wait. Wait for me. No.",
+    "prior": "Wait. Wake. Wade. Wade. Wait for me. No.",
+    "before": "Wait, wait, wait, wait. Wait for me. No.",
+    "after": "Wait, wait, wait, wait. Wait for me. No.",
+    "before_spans": [
+      [
+        0.0,
+        3.41
+      ],
+      [
+        3.73,
+        4.375
+      ]
+    ],
+    "after_spans": [
+      [
+        0.0,
+        3.41
+      ],
+      [
+        3.74,
+        4.375
+      ]
+    ],
+    "same_words": true,
+    "sentence_positions": [
+      [
+        4,
+        7,
+        8
+      ],
+      [
+        4,
+        7,
+        8
+      ],
+      [
+        4,
+        7,
+        8
+      ]
+    ]
+  },
+  {
+    "row": 11,
+    "target": "Wait, wait, wait, wait. Wait for me. No.",
+    "prior": "Wait. Wait. Wait. Wade. Layed the me. No.",
+    "before": "Wait, wait, wait, wait. Wait for me. No.",
+    "after": "Wait, wait, wait, wait. Wait for me. No.",
+    "before_spans": [
+      [
+        0.0,
+        3.56
+      ],
+      [
+        3.94,
+        4.587
+      ]
+    ],
+    "after_spans": [
+      [
+        0.0,
+        3.56
+      ],
+      [
+        3.95,
+        4.587
+      ]
+    ],
+    "same_words": true,
+    "sentence_positions": [
+      [
+        4,
+        7,
+        8
+      ],
+      [
+        4,
+        7,
+        8
+      ],
+      [
+        4,
+        7,
+        8
+      ]
+    ]
+  },
+  {
+    "row": 12,
+    "target": "Wait, wait, wait, wait. Wait for me. No.",
+    "prior": "Wait. Wait. Wait. Wade. Layed the me. No.",
+    "before": "Wait, wait, wait, wait. Wait for me. No.",
+    "after": "Wait, wait, wait, wait. Wait for me. No.",
+    "before_spans": [
+      [
+        0.0,
+        3.56
+      ],
+      [
+        3.95,
+        4.588
+      ]
+    ],
+    "after_spans": [
+      [
+        0.0,
+        3.56
+      ],
+      [
+        3.95,
+        4.588
+      ]
+    ],
+    "same_words": true,
+    "sentence_positions": [
+      [
+        4,
+        7,
+        8
+      ],
+      [
+        4,
+        7,
+        8
+      ],
+      [
+        4,
+        7,
+        8
+      ]
+    ]
+  },
+  {
+    "row": 13,
+    "target": "Wait, wait, wait, wait. Wait for me. No.",
+    "prior": "Wait. Wait. Wait. Wade. Layed the me. No.",
+    "before": "Wait, wait, wait, wait. Wait for me. No.",
+    "after": "Wait, wait, wait, wait. Wait for me. No.",
+    "before_spans": [
+      [
+        0.0,
+        3.56
+      ],
+      [
+        3.95,
+        4.589
+      ]
+    ],
+    "after_spans": [
+      [
+        0.0,
+        3.56
+      ],
+      [
+        3.95,
+        4.589
+      ]
+    ],
+    "same_words": true,
+    "sentence_positions": [
+      [
+        4,
+        7,
+        8
+      ],
+      [
+        4,
+        7,
+        8
+      ],
+      [
+        4,
+        7,
+        8
+      ]
+    ]
+  },
+  {
+    "row": 141,
+    "target": "Wait, wait, wait, wait, wait. Wait for me.",
+    "prior": "Ways, Ways. Wakes, wakes, wakes, wait for me.",
+    "before": "Ways, Ways. Wakes, wakes, wakes, wait for me.",
+    "after": "Ways, Ways, Wakes, wakes, wakes, wait for me.",
+    "before_spans": [
+      [
+        0.0,
+        0.6
+      ],
+      [
+        0.6,
+        1.2
+      ],
+      [
+        1.2,
+        4.1
+      ]
+    ],
+    "after_spans": [
+      [
+        0.0,
+        0.6
+      ],
+      [
+        0.6,
+        1.2
+      ],
+      [
+        1.2,
+        4.1
+      ]
+    ],
+    "same_words": true,
+    "sentence_positions": [
+      [
+        5,
+        8
+      ],
+      [
+        2,
+        8
+      ],
+      [
+        8
+      ]
+    ]
+  },
+  {
+    "row": 144,
+    "target": "Don't, Don't, Don't, Don't. Please listen.",
+    "prior": "Don't. Dont. Dont, dont, please listen.",
+    "before": "Don't. Dont. Dont, dont, please listen.",
+    "after": "Don't. Don't, don't, don't, please listen",
+    "before_spans": [
+      [
+        0.0,
+        0.59
+      ],
+      [
+        0.59,
+        1.2
+      ],
+      [
+        1.2,
+        3.372
+      ]
+    ],
+    "after_spans": [
+      [
+        0.0,
+        0.59
+      ],
+      [
+        0.59,
+        3.372
+      ]
+    ],
+    "same_words": true,
+    "sentence_positions": [
+      [
+        4,
+        6
+      ],
+      [
+        1,
+        2,
+        6
+      ],
+      [
+        1
+      ]
+    ]
+  },
+  {
+    "row": 145,
+    "target": "Don't, Don't, Don't, Don't. Please listen.",
+    "prior": "Don't. Dont. Dong, Dong, please listen.",
+    "before": "Don't. Dont. Dong, Dong, please listen.",
+    "after": "Don't. Don't, don't, don't, please listen",
+    "before_spans": [
+      [
+        0.05,
+        0.74
+      ],
+      [
+        0.74,
+        1.35
+      ],
+      [
+        1.35,
+        3.57
+      ]
+    ],
+    "after_spans": [
+      [
+        0.05,
+        0.74
+      ],
+      [
+        0.74,
+        3.52
+      ]
+    ],
+    "same_words": false,
+    "sentence_positions": [
+      [
+        4,
+        6
+      ],
+      [
+        1,
+        2,
+        6
+      ],
+      [
+        1
+      ]
+    ]
+  },
+  {
+    "row": 146,
+    "target": "Don't, Don't, Don't, Don't. Please listen.",
+    "prior": "Don't. Dont. Dont, dont, please listen.",
+    "before": "Don't. Dont. Dont, dont, please listen.",
+    "after": "Don't. Don't, don't, don't, please listen",
+    "before_spans": [
+      [
+        0.0,
+        0.59
+      ],
+      [
+        0.59,
+        1.2
+      ],
+      [
+        1.2,
+        3.372
+      ]
+    ],
+    "after_spans": [
+      [
+        0.0,
+        0.59
+      ],
+      [
+        0.59,
+        3.372
+      ]
+    ],
+    "same_words": true,
+    "sentence_positions": [
+      [
+        4,
+        6
+      ],
+      [
+        1,
+        2,
+        6
+      ],
+      [
+        1
+      ]
+    ]
+  },
+  {
+    "row": 147,
+    "target": "Don't, Don't, Don't, Don't. Please listen.",
+    "prior": "Don't. Dont. Dong, Dong, please listen.",
+    "before": "Don't. Dont. Dong, Dong, please listen.",
+    "after": "Don't. Don't, don't, don't, please listen",
+    "before_spans": [
+      [
+        0.05,
+        0.74
+      ],
+      [
+        0.74,
+        1.35
+      ],
+      [
+        1.35,
+        3.57
+      ]
+    ],
+    "after_spans": [
+      [
+        0.05,
+        0.74
+      ],
+      [
+        0.74,
+        3.52
+      ]
+    ],
+    "same_words": false,
+    "sentence_positions": [
+      [
+        4,
+        6
+      ],
+      [
+        1,
+        2,
+        6
+      ],
+      [
+        1
+      ]
+    ]
+  },
+  {
+    "row": 148,
+    "target": "Don't, Don't, Don't, Don't. Please listen.",
+    "prior": "Don't. Dand, dand, dand, please listen.",
+    "before": "Don't. Dand, dand, dand, please listen.",
+    "after": "Don't. Don't, don't, don't, please listen",
+    "before_spans": [
+      [
+        0.0,
+        0.55
+      ],
+      [
+        0.55,
+        3.122
+      ]
+    ],
+    "after_spans": [
+      [
+        0.0,
+        0.55
+      ],
+      [
+        0.55,
+        3.122
+      ]
+    ],
+    "same_words": false,
+    "sentence_positions": [
+      [
+        4,
+        6
+      ],
+      [
+        1,
+        6
+      ],
+      [
+        1
+      ]
+    ]
+  },
+  {
+    "row": 149,
+    "target": "Don't, Don't, Don't, Don't. Please listen.",
+    "prior": "Don't. Dong, dong, dong, please listen.",
+    "before": "Don't. Dong, dong, dong, please listen.",
+    "after": "Don't. Don't, don't, don't, please listen",
+    "before_spans": [
+      [
+        0.05,
+        0.7
+      ],
+      [
+        0.7,
+        3.34
+      ]
+    ],
+    "after_spans": [
+      [
+        0.05,
+        0.7
+      ],
+      [
+        0.7,
+        3.29
+      ]
+    ],
+    "same_words": false,
+    "sentence_positions": [
+      [
+        4,
+        6
+      ],
+      [
+        1,
+        6
+      ],
+      [
+        1
+      ]
+    ]
+  },
+  {
+    "row": 163,
+    "target": "Do, Do, Do, Do. Please listen.",
+    "prior": "Do, do, do, do, please listen.",
+    "before": "Do, do, do, do. Please listen.",
+    "after": "Do, do, do, do. Please listen.",
+    "before_spans": [
+      [
+        0.05,
+        3.73
+      ]
+    ],
+    "after_spans": [
+      [
+        0.05,
+        3.73
+      ]
+    ],
+    "same_words": true,
+    "sentence_positions": [
+      [
+        4,
+        6
+      ],
+      [
+        4,
+        6
+      ],
+      [
+        4,
+        6
+      ]
+    ]
+  },
+  {
+    "row": 165,
+    "target": "Do, Do, Do, Do. Please listen.",
+    "prior": "Do, do, do, do, please listen.",
+    "before": "Do, do, do, do. Please listen.",
+    "after": "Do, do, do, do. Please listen.",
+    "before_spans": [
+      [
+        0.05,
+        3.73
+      ]
+    ],
+    "after_spans": [
+      [
+        0.05,
+        3.73
+      ]
+    ],
+    "same_words": true,
+    "sentence_positions": [
+      [
+        4,
+        6
+      ],
+      [
+        4,
+        6
+      ],
+      [
+        4,
+        6
+      ]
+    ]
+  },
+  {
+    "row": 180,
+    "target": "Don't, Don't, Don't, Don't. Please listen.",
+    "prior": "Don't. Don't, don't, don't, please listen.",
+    "before": "Don't. Don't, don't, don't, please listen.",
+    "after": "Don't. Don't, don't, don't. Please listen.",
+    "before_spans": [
+      [
+        0.0,
+        0.69
+      ],
+      [
+        0.69,
+        3.771
+      ]
+    ],
+    "after_spans": [
+      [
+        0.0,
+        0.69
+      ],
+      [
+        0.69,
+        3.771
+      ]
+    ],
+    "same_words": true,
+    "sentence_positions": [
+      [
+        4,
+        6
+      ],
+      [
+        1,
+        6
+      ],
+      [
+        1,
+        4,
+        6
+      ]
+    ]
+  },
+  {
+    "row": 181,
+    "target": "Don't, Don't, Don't, Don't. Please listen.",
+    "prior": "Don't. Don't, don't, don't, please listen.",
+    "before": "Don't. Don't, don't, don't, please listen.",
+    "after": "Don't. Don't, don't, don't. Please listen.",
+    "before_spans": [
+      [
+        0.05,
+        0.84
+      ],
+      [
+        0.84,
+        3.97
+      ]
+    ],
+    "after_spans": [
+      [
+        0.05,
+        0.84
+      ],
+      [
+        0.84,
+        3.92
+      ]
+    ],
+    "same_words": true,
+    "sentence_positions": [
+      [
+        4,
+        6
+      ],
+      [
+        1,
+        6
+      ],
+      [
+        1,
+        4,
+        6
+      ]
+    ]
+  },
+  {
+    "row": 182,
+    "target": "Don't, Don't, Don't, Don't. Please listen.",
+    "prior": "Don't. Don't, don't, don't, please listen.",
+    "before": "Don't. Don't, don't, don't, please listen.",
+    "after": "Don't. Don't, don't, don't. Please listen.",
+    "before_spans": [
+      [
+        0.0,
+        0.69
+      ],
+      [
+        0.69,
+        3.771
+      ]
+    ],
+    "after_spans": [
+      [
+        0.0,
+        0.69
+      ],
+      [
+        0.69,
+        3.771
+      ]
+    ],
+    "same_words": true,
+    "sentence_positions": [
+      [
+        4,
+        6
+      ],
+      [
+        1,
+        6
+      ],
+      [
+        1,
+        4,
+        6
+      ]
+    ]
+  },
+  {
+    "row": 183,
+    "target": "Don't, Don't, Don't, Don't. Please listen.",
+    "prior": "Don't. Don't, don't, don't, please listen.",
+    "before": "Don't. Don't, don't, don't, please listen.",
+    "after": "Don't. Don't, don't, don't. Please listen.",
+    "before_spans": [
+      [
+        0.05,
+        0.84
+      ],
+      [
+        0.84,
+        3.97
+      ]
+    ],
+    "after_spans": [
+      [
+        0.05,
+        0.84
+      ],
+      [
+        0.84,
+        3.92
+      ]
+    ],
+    "same_words": true,
+    "sentence_positions": [
+      [
+        4,
+        6
+      ],
+      [
+        1,
+        6
+      ],
+      [
+        1,
+        4,
+        6
+      ]
+    ]
+  },
+  {
+    "row": 200,
+    "target": "Do, Do, Do, Do. Please listen.",
+    "prior": "Do do do do do please listen",
+    "before": "Do do do do do please listen",
+    "after": "Do do do do please listen",
+    "before_spans": [
+      [
+        0.0,
+        2.253
+      ]
+    ],
+    "after_spans": [
+      [
+        0.0,
+        2.253
+      ]
+    ],
+    "same_words": false,
+    "sentence_positions": [
+      [
+        4,
+        6
+      ],
+      [],
+      []
+    ]
+  },
+  {
+    "row": 202,
+    "target": "Do, Do, Do, Do. Please listen.",
+    "prior": "Do do do do do please listen",
+    "before": "Do do do do do please listen",
+    "after": "Do do do do please listen",
+    "before_spans": [
+      [
+        0.0,
+        2.089
+      ]
+    ],
+    "after_spans": [
+      [
+        0.0,
+        2.089
+      ]
+    ],
+    "same_words": false,
+    "sentence_positions": [
+      [
+        4,
+        6
+      ],
+      [],
+      []
+    ]
+  },
+  {
+    "row": 260,
+    "target": "May.",
+    "prior": "",
+    "before": "may",
+    "after": "may",
+    "before_spans": [
+      [
+        0.0,
+        0.253
+      ]
+    ],
+    "after_spans": [
+      [
+        0.0,
+        0.253
+      ]
+    ],
+    "same_words": true,
+    "sentence_positions": [
+      [
+        1
+      ],
+      [],
+      []
+    ]
+  }
+]

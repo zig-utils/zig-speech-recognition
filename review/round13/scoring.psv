@@ -1,0 +1,102 @@
+1|Preserve inequality in expressions|Tokenize != before stripping punctuation. Compare against equality, assignment and a spoken “not equal” control.
+4|Distinguish logical and bitwise OR|Use longest-match operator recognition between operands. Keep a lone table separator out of ordinary speech.
+6|Keep optional property access|Match the question-dot sequence before member names. Contrast with a question ending a sentence.
+7|Retain null-coalescing operators|Preserve paired question marks between identifiers. Test doubled punctuation at sentence end separately.
+9|Protect prefix negation|Keep an attached bang before identifiers in code mode. Leave emphatic trailing punctuation optional.
+15|Preserve the direction of set membership|Map membership and non-membership to distinct tokens. Reverse the operands as a negative control.
+21|Preserve absolute-value bars|Recognize paired bars around a single operand. Compare nested expressions and a Markdown column.
+30|Keep mention markers on handles|Require an attached leading at sign in identifier mode. Test a standalone name and a complete mailbox.
+33|Distinguish filename suffixes from hyphenated names|Retain a terminal extension separator in file mode. Keep ordinary hyphen equivalence available in prose.
+36|Offer a version field for bare numeric strings|Compare dot-separated components literally only in a version field. Keep decimal equality in numeric mode.
+38|Keep relative path depth|Tokenize dot segments before removing punctuation. Check parent, current and repeated parent paths.
+42|Protect a leading query delimiter|Preserve the question mark before a parameter list. Test the same text at the end of a question.
+44,45,46|Retain command option prefixes|Tokenize options before word splitting, including embedded hyphens. Distinguish a single dash, double dash and a positional value.
+48|Retain colon-qualified names|Recognize a colon inside a qualified identifier in technical mode. Leave grammatical colons alone.
+65,66,74|Preserve milli and mega across physical units|Read case-sensitive prefixes before folding. Test current, voltage and volume with a common magnitude and the matching expanded words.
+70|Differentiate pressure and current symbols|Resolve pascals and picoamperes from complete unit spellings before case folding. Check both against the spelled-out forms.
+71,76,77|Keep bits and bytes distinct across rate forms|Resolve the case of the information unit before consuming binary prefixes and rate suffixes. Check every recorded pair and a bare byte count.
+72|Separate length and torque notation|Resolve nanometres and newton metres in a units profile. Check an explicit multiplication dot.
+73|Offer case-sensitive calorie scoring|Differentiate small and large calories when a nutrition profile requests it. Test equivalence to the corresponding kilocalorie.
+75|Protect grams from uppercase G in measured fields|Resolve only in a configured measurement context with a recognized uppercase quantity. Preserve ordinary capitalization elsewhere.
+79|Preserve chemical element boundaries|Parse valid element symbols case-sensitively. Check carbon monoxide against cobalt and keep ordinary words out of formula mode.
+87,88|Compose dozen quantities|Handle fractional and integral multipliers before dozen. Test a baker’s dozen separately.
+90|Support historical score multipliers|Resolve an integral multiplier followed by score in historical dictation. Preserve the noun in a sports score.
+91|Normalize multiplicative adverbs|Map twice to two times in count expressions. Avoid a match to two without a multiplier.
+103|Read country-qualified currency symbols|Consume the US prefix with the dollar sign. Test a different dollar currency and retain the country distinction.
+105,111|Expand English month abbreviations in dates|Expand short months and ordinal days before reading the year. Check a personal name and an invalid day.
+107|Offer explicit numeric date order|Require an MDY or DMY profile. Check that the same ambiguous tuple gives different readings by profile.
+109|Recognize abbreviated decades|Treat a leading apostrophe and plural decade ending together. Keep an individual age distinct.
+112|Expand weekday abbreviations|Handle period-terminated days in calendar mode. Keep the past-tense verb “wed” literal in prose.
+113|Map clock periods to day parts|Use hour-aware afternoon readings. Test noon, midnight and six in the morning separately.
+119|Read time zones after clock values|Support a UTC reading in a clock context. Ensure a different zone still scores an edit.
+120|Preserve seconds in dictated times|Parse a third field bounded by 59 and read zero-padded seconds. Check a one-second substitution.
+121|Offer duration equivalence across scales|Reduce exact integral durations to a common unit. Check that 59 minutes differs from one hour.
+122,123|Expand compound duration abbreviations|Parse multiple quantity-unit pairs without losing the last unit. Swap two numbers as a negative control.
+125|Add nanosecond readings|Use the short time unit after a quantity and test singular and plural. Keep milliseconds distinct.
+130|Disambiguate inch abbreviations|Use a measurement context to distinguish inches from a preposition. Test “in two days” outside the profile.
+132,135|Resolve fluid ounces before abbreviated ounces|Prefer the full multiword unit and preserve the distinction between mass and volume.
+136|Read gallons in quantity expressions|Expand gal after a quantity. Preserve locale-specific volume without inferring a litre conversion.
+137,138|Expand recipe measures|Recognize teaspoon and tablespoon abbreviations separately in recipes. Verify a swapped measure still costs an edit.
+142,143|Preserve numerator units in per-minute rates|Expand beats and revolutions separately. Test the same number with an incorrect activity.
+144,145|Read data rates aloud|Expand slash and compact rate suffixes after resolving bit or byte case. Compare a transfer size without the rate.
+147|Read prefixed ohm symbols|Handle Greek omega after a prefix. Test the compatibility ohm character and distinguish kilo from mega.
+148|Read microfarads|Map both micro characters to the same prefix. Check millifarads as a negative.
+149|Read battery-capacity units|Treat amp-hour as a product in mAh. Distinguish a current with no time factor.
+152|Expand pressure prefixes|Expand kilopascals as a complete unit. Verify that unprefixed pressure at the same magnitude differs.
+153|Resolve amount-of-substance units|Expand mol under a chemistry profile. Test one mole and multiple moles.
+154,155|Read subscript counts in formulas|Tokenize element symbols with subscript numbers. Verify a changed atom count costs an edit.
+156|Offer an explicit formula-name glossary|Add reviewed chemical aliases in an optional glossary. Test a different salt and literal mode.
+157,158|Read named mathematical constants and symbols|Give pi and infinity distinct spoken forms. Check an ordinary Greek word without math mode.
+159|Retain the scope of a radical|Map a square root over a single operand. Avoid treating the operand alone as equivalent.
+160|Read superscript powers|Support a cubed reading after a base. Test a changed exponent and an adjacent plain digit.
+161,162|Expand scientific notation without losing exponent sign|Handle e notation and multiplication by powers of ten. Test a sign change, a changed mantissa and exponent limits.
+163|Distinguish ratio readings from time|Support a “to” reading only in ratio mode. Compare reversed terms and time mode.
+165|Read inclusive inequalities|Expand greater-than-or-equal as a unit and contrast strict greater-than and reversed comparisons.
+167|Recognize factorials after numeric operands|Restrict the reading to math input. Keep an exclamation in ordinary speech optional.
+172,173,174|Add title expansions before names|Expand civic, military and clerical titles in name context. Verify shortened nouns outside the title slot remain literal.
+177|Read house numbers digit by digit|Allow digit sequences before a street name. Check a missing digit and a street number with a leading zero.
+179,180,181|Expand company suffixes|Recognize legal designators at name boundaries. Check a different suffix and an ambiguous Co in a formula.
+182|Read approximation markers|Allow the abbreviated adverb before a measure. Preserve the distinction from an exact assertion.
+184,185|Support conventional prose abbreviations|Resolve etc. and postscript markers at their normal positions. Compare literal initials outside prose mode.
+187,188|Handle slash shorthand in notes|Expand bounded shorthand forms before stripping the slash. Leave path components and numeric fractions untouched.
+190,191|Join established hyphenated technology terms|Use a narrow spelling list. Check a general two-word hyphenation still follows the existing policy.
+192,193|Handle final punctuation in mixed initials|Resolve a trailing dot before joining initials. Distinguish a country initialism from an academic degree and an ordinary word.
+201,202,203|Offer informal speech expansions|Use a conversational English option for reductions. Compare literal scoring and retain differences in subject and intent.
+206,209|Handle French tens with conjunctions|Compose “et” in the 21 and 71 patterns with gender variants. Test a missing units word.
+207,208|Compose French hundreds and thousands|Consume singular and plural hundred forms before lower groups. Check a changed hundreds digit and the recorded year.
+210|Read French decimal measures|Combine comma decimals, virgule and a localized unit. Test a tenfold shift.
+211|Read first-of-month ordinals in French|Expand the masculine ordinal before a month. Keep a plain cardinal distinct outside dates.
+212,213|Expand French honorifics|Resolve abbreviations only before names. Check the corresponding surname remains part of scoring.
+215,216|Decompose German number compounds|Recognize joined hundreds and thousands with a bounded remainder. Require complete token consumption.
+218|Localize euro amounts in German|Accept a suffix symbol after the amount. Contrast a different currency and a fractional value.
+219|Handle separated German initials in prose|Expand z. B. with or without the inner space. Keep initials literal under a name profile.
+220,221,222|Compose Spanish compound numbers|Handle y after tens, ciento before remainders and mil as a multiplier. Check a changed remainder.
+225|Preserve gender in Spanish ordinal markers|Recognize the feminine ordinal indicator after a digit. Check cardinal and masculine forms separately.
+226|Resolve Spanish abbreviated honorifics|Recognize Sr. before a surname. Keep the surname and reject a different title.
+227,228,229|Parse Portuguese conjunctions and scales|Compose tens with e, inflected hundreds and singular million. Reject incomplete scales and changed magnitude.
+230,231|Parse joined Italian number words|Consume centinaia, elision and accented final units as one number. Fail on an unmatched suffix.
+234|Handle Dutch hundred compounds|Consume a hundred and a joined units tail. Test a different tail and a longer nonnumeric word.
+235|Combine Polish tens and units|Parse a decimal tens term with its immediate unit. Keep the second word when a conjunction breaks the number.
+236,237|Compose Russian cardinal sequences|Support tens and hundreds followed by units. Test a missing hundred and an inflected noun nearby.
+238|Canonicalize Ukrainian apostrophes in numerals|Compare straight and curly marks inside the numeral while preserving unrelated letters.
+239|Compose Greek tens with accented units|Normalize composed marks before lookup. Test a changed final digit.
+240|Combine Turkish tens and units|Use locale-aware matching for the unit after a multiple of ten. Include a neighboring noun.
+242|Support Arabic unit-first tens|Compose the attached conjunction with a following tens word. Test both Arabic and Latin digit references.
+245|Combine Persian tens across a conjunction|Handle a separate conjunction token and Persian digit forms. Reject an incomplete phrase.
+246|Handle Hebrew gendered cardinals|Compose attached conjunctions with gendered units. Verify a changed final unit scores an edit.
+247,248|Handle Hindi irregular tens and lakh|Add irregular forms and Indian scale grouping. Check lakh against both comma groupings and a tenfold change.
+249|Add Bengali cardinal readings|Match the recorded irregular numeral to both native and ASCII digits. Contrast its neighboring cardinal.
+250|Support Tamil tens words|Validate a localized tens entry against native digits. Compare a changed tens value.
+251,259|Compose high-order East Asian groups|Accumulate sections around the hundred-million marker in simplified and traditional forms. Check a missing lower group.
+254|Read Chinese percentage phrases|Handle the percent construction before generic fraction rules. Compare a plain number without the percent marker.
+255|Recognize Chinese denominator-first fractions|Parse the denominator before 分之. Reject zero denominators and test an inverted fraction.
+257|Read Chinese half-hour expressions|Apply a half-hour offset after a clock cue. Preserve a decimal-point reading in numeric context.
+258|Add Japanese era year readings|Use explicit era metadata for calendar mode. Check the year before the era began.
+261|Offer Japanese kana script equivalence|Compare hiragana and katakana after script normalization. Verify that a different syllable still incurs an edit.
+262|Compose Sino-Korean magnitudes|Combine hundreds, tens and units before digit comparison. Test a changed middle digit.
+263|Handle native Korean counter forms|Use the attributive form before a people counter. Preserve the counter and test an incorrect count.
+264|Interpret Korean morning clock expressions|Keep the day period while resolving the hour. Compare the same hour in the afternoon.
+265|Read Thai number compounds|Parse adjacent magnitude words as a complete number. Test a neighboring magnitude and an unmatched suffix.
+266|Handle Vietnamese final-unit alternations|Resolve the contextual form of five after tens. Compare the canonical form and a different final digit.
+267|Compose Indonesian cardinal phrases|Consume the tens multiplier with its remainder. Test an incorrect remainder and a separate noun.
+268|Handle Swahili hundred phrases|Respect the order of the multiplier and its count. Test one hundred against two hundred and ten.

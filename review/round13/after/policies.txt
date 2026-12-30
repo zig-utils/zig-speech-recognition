@@ -1,0 +1,360 @@
+phone	Reach me at (202) 555.O154	Reach me at [REDACTED:PHONE] and please call me next Thursday after lunch.	0/72	0	
+all	Reach me at (202) 555.O154	Reach me at [REDACTED:PHONE] and please call me next Thursday after lunch.	0/72	0	
+phone	My number is two oh two, five fifty five, zero one forty two	My number is [REDACTED:PHONE] and please call me next Thursday after lunch.	0/106	0	
+all	My number is two oh two, five fifty five, zero one forty two	My number is [REDACTED:PHONE] and please call me next Thursday after lunch.	0/106	0	
+phone	Dial 202-555-0138 then press 2 for English	Dial [REDACTED:PHONE] then press 2 for English and please call me next Thursday after lunch.	0/88	0	
+all	Dial 202-555-0138 then press 2 for English	Dial [REDACTED:PHONE] then press 2 for English and please call me next Thursday after lunch.	0/88	0	
+phone	Call 202-555-0181 PIN: 9241#	Call [REDACTED:PHONE] PIN: [REDACTED:PHONE] and please call me next Thursday after lunch.	0/74	0	
+all	Call 202-555-0181 PIN: 9241#	Call [REDACTED:PHONE] PIN: [REDACTED:PHONE] and please call me next Thursday after lunch.	0/74	0	
+phone	Dial 202-555-0181, access code is 9148	Dial [REDACTED:PHONE], access code is [REDACTED:PHONE] and please call me next Thursday after lunch.	0/84	0	
+all	Dial 202-555-0181, access code is 9148	Dial [REDACTED:PHONE], access code is [REDACTED:PHONE] and please call me next Thursday after lunch.	0/84	0	
+phone	Reach us on 202-555-0181, meeting ID 345 612 001	Reach us on [REDACTED:PHONE], meeting ID [REDACTED:PHONE] and please call me next Thursday after lunch.	0/94	0	
+all	Reach us on 202-555-0181, meeting ID 345 612 001	Reach us on [REDACTED:PHONE], meeting ID [REDACTED:PHONE] and please call me next Thursday after lunch.	0/94	0	
+phone	Phone 202-555-0101;ext=3298	Phone [REDACTED:PHONE] and please call me next Thursday after lunch.	0/73	0	
+all	Phone 202-555-0101;ext=3298	Phone [REDACTED:PHONE] and please call me next Thursday after lunch.	0/73	0	
+phone	Tel: +1-202-555-0162 x.3298	Tel: [REDACTED:PHONE] and please call me next Thursday after lunch.	0/73	0	
+all	Tel: +1-202-555-0162 x.3298	Tel: [REDACTED:PHONE] and please call me next Thursday after lunch.	0/73	0	
+phone	Fax +1 (202) 555-0180 or 0191	Fax [REDACTED:PHONE] or [REDACTED:PHONE] and please call me next Thursday after lunch.	0/75	0	
+all	Fax +1 (202) 555-0180 or 0191	Fax [REDACTED:PHONE] or [REDACTED:PHONE] and please call me next Thursday after lunch.	0/75	0	
+phone	Phone 202-555-0111 or 0122 or 0133	Phone [REDACTED:PHONE] or [REDACTED:PHONE] or [REDACTED:PHONE] and please call me next Thursday after lunch.	0/80	0	
+all	Phone 202-555-0111 or 0122 or 0133	Phone [REDACTED:PHONE] or [REDACTED:PHONE] or [REDACTED:PHONE] and please call me next Thursday after lunch.	0/80	0	
+phone	Phone: (020) 7946 0123 and 0456	Phone: [REDACTED:PHONE] and [REDACTED:PHONE] and please call me next Thursday after lunch.	0/77	0	
+all	Phone: (020) 7946 0123 and 0456	Phone: [REDACTED:PHONE] and [REDACTED:PHONE] and please call me next Thursday after lunch.	0/77	0	
+phone	Please call 202–555–0184	Please call [REDACTED:PHONE] and please call me next Thursday after lunch.	0/74	0	
+all	Please call 202–555–0184	Please call [REDACTED:PHONE] and please call me next Thursday after lunch.	0/74	0	
+phone	Call 202 555 0185	Call [REDACTED:PHONE] and please call me next Thursday after lunch.	0/67	0	
+all	Call 202 555 0185	Call [REDACTED:PHONE] and please call me next Thursday after lunch.	0/67	0	
+phone	Teléfono dos cero dos cinco cinco cinco cero uno cuatro tres	Teléfono [REDACTED:PHONE] and please call me next Thursday after lunch.	0/107	0	
+all	Teléfono dos cero dos cinco cinco cinco cero uno cuatro tres	Teléfono [REDACTED:PHONE] and please call me next Thursday after lunch.	0/107	0	
+phone	Appelle le zéro un vingt trois quarante cinq soixante sept quatre vingt neuf	Appelle le [REDACTED:PHONE] and please call me next Thursday after lunch.	0/123	0	
+all	Appelle le zéro un vingt trois quarante cinq soixante sept quatre vingt neuf	Appelle le [REDACTED:PHONE] and please call me next Thursday after lunch.	0/123	0	
+phone	It's +44 (0) 20 7946 0018 extension four two	It's [REDACTED:PHONE] and please call me next Thursday after lunch.	0/90	0	
+all	It's +44 (0) 20 7946 0018 extension four two	It's [REDACTED:PHONE] and please call me next Thursday after lunch.	0/90	0	
+phone	Call one (eight hundred) five five five zero one eight eight	Call [REDACTED:PHONE] and please call me next Thursday after lunch.	0/106	0	
+all	Call one (eight hundred) five five five zero one eight eight	Call [REDACTED:PHONE] and please call me next Thursday after lunch.	0/106	0	
+phone	Call +1 202 555 0108 (mobile) or +1 202 555 0112 (home)	Call [REDACTED:PHONE] (mobile) or [REDACTED:PHONE] (home) and please call me next Thursday after lunch.	0/101	0	
+all	Call +1 202 555 0108 (mobile) or +1 202 555 0112 (home)	Call [REDACTED:PHONE] (mobile) or [REDACTED:PHONE] (home) and please call me next Thursday after lunch.	0/101	0	
+phone	Contact: two zero two dash five five five dash zero one zero six	Contact:[REDACTED:PHONE] and please call me next Thursday after lunch.	0/110	0	
+all	Contact: two zero two dash five five five dash zero one zero six	Contact:[REDACTED:PHONE] and please call me next Thursday after lunch.	0/110	0	
+phone	Call 202***0173	Call [REDACTED:PHONE] and please call me next Thursday after lunch.	0/61	0	
+all	Call 202***0173	Call [REDACTED:PHONE] and please call me next Thursday after lunch.	0/61	0	
+phone	Callback number ends in 0133	Callback number ends in [REDACTED:PHONE] and please call me next Thursday after lunch.	0/74	0	
+all	Callback number ends in 0133	Callback number ends in [REDACTED:PHONE] and please call me next Thursday after lunch.	0/74	0	
+phone	Ring 0207 946 0362, extn. 777	Ring [REDACTED:PHONE] and please call me next Thursday after lunch.	0/75	0	
+all	Ring 0207 946 0362, extn. 777	Ring [REDACTED:PHONE] and please call me next Thursday after lunch.	0/75	0	
+phone	Ring 0207 946 0362, extension #777	Ring [REDACTED:PHONE] and please call me next Thursday after lunch.	0/80	0	
+all	Ring 0207 946 0362, extension #777	Ring [REDACTED:PHONE] and please call me next Thursday after lunch.	0/80	0	
+phone	Call 011 44 20 7946 0211	Call [REDACTED:PHONE] and please call me next Thursday after lunch.	0/70	0	
+all	Call 011 44 20 7946 0211	Call [REDACTED:PHONE] and please call me next Thursday after lunch.	0/70	0	
+phone	Call 202-555-0181 and text 202-555-0171	Call [REDACTED:PHONE] and text [REDACTED:PHONE] and please call me next Thursday after lunch.	0/85	0	
+all	Call 202-555-0181 and text 202-555-0171	Call [REDACTED:PHONE] and text [REDACTED:PHONE] and please call me next Thursday after lunch.	0/85	0	
+phone	Shipment tracking: 123456789012	Shipment tracking: 123456789012 and please call me next Thursday after lunch.	0/77	0	
+all	Shipment tracking: 123456789012	Shipment tracking: 123456789012 and please call me next Thursday after lunch.	0/77	0	
+phone	ISBN-10 0306406152	ISBN-10 0306406152 and please call me next Thursday after lunch.	0/64	0	
+all	ISBN-10 0306406152	ISBN-10 0306406152 and please call me next Thursday after lunch.	0/64	0	
+phone	ISBN 978-0-306-40615-7	ISBN 978-0-306-40615-7 and please call me next Thursday after lunch.	0/68	0	
+all	ISBN 978-0-306-40615-7	ISBN 978-0-306-40615-7 and please call me next Thursday after lunch.	0/68	0	
+phone	The year range is 2019-2024	The year range is 2019-2024 and please call me next Thursday after lunch.	0/73	0	
+all	The year range is 2019-2024	The year range is 2019-2024 and please call me next Thursday after lunch.	0/73	0	
+phone	The appointment is on 10/24/2026	The appointment is on 10/24/2026 and please call me next Thursday after lunch.	0/78	0	
+all	The appointment is on 10/24/2026	The appointment is on [REDACTED:DOB] and please call me next Thursday after lunch.	0/78	0	
+phone	The amount is $1234567.89	The amount is $1234567.89 and please call me next Thursday after lunch.	0/71	0	
+all	The amount is $1234567.89	The amount is $1234567.89 and please call me next Thursday after lunch.	0/71	0	
+phone	Distance 12345678 meters	Distance 12345678 meters and please call me next Thursday after lunch.	0/70	0	
+all	Distance 12345678 meters	Distance 12345678 meters and please call me next Thursday after lunch.	0/70	0	
+phone	UTC timestamp 1700000000	UTC timestamp 1700000000 and please call me next Thursday after lunch.	0/70	0	
+all	UTC timestamp 1700000000	UTC timestamp 1700000000 and please call me next Thursday after lunch.	0/70	0	
+phone	Our build number is 2026122801	Our build number is 2026122801 and please call me next Thursday after lunch.	0/76	0	
+all	Our build number is 2026122801	Our build number is 2026122801 and please call me next Thursday after lunch.	0/76	0	
+phone	ISBN-13: 9780306406157	ISBN-13: 9780306406157 and please call me next Thursday after lunch.	0/68	0	
+all	ISBN-13: 9780306406157	ISBN-13: 9780306406157 and please call me next Thursday after lunch.	0/68	0	
+phone	IP 192.168.100.23/24	IP 192.168.100.23/24 and please call me next Thursday after lunch.	0/66	0	
+all	IP 192.168.100.23/24	IP [REDACTED:IP] and please call me next Thursday after lunch.	0/66	0	
+ssn	SSN 123 45 ***** 6789	SSN [REDACTED:SSN] and please call me next Thursday after lunch.	0/67	0	
+all	SSN 123 45 ***** 6789	SSN [REDACTED:SSN] and please call me next Thursday after lunch.	0/67	0	
+ssn	Social Security #: XXX-XX-4321	Social Security #:[REDACTED:SSN] and please call me next Thursday after lunch.	0/76	0	
+all	Social Security #: XXX-XX-4321	Social Security #:[REDACTED:SSN] and please call me next Thursday after lunch.	0/76	0	
+ssn	SSN ••• •• 4321	SSN [REDACTED:SSN] and please call me next Thursday after lunch.	0/71	0	
+all	SSN ••• •• 4321	SSN [REDACTED:SSN] and please call me next Thursday after lunch.	0/71	0	
+ssn	SSN: 123-XX-6789	SSN:[REDACTED:SSN] and please call me next Thursday after lunch.	0/62	0	
+all	SSN: 123-XX-6789	SSN:[REDACTED:SSN] and please call me next Thursday after lunch.	0/62	0	
+ssn	SSN xxx xx one two three four	SSN [REDACTED:SSN] and please call me next Thursday after lunch.	0/75	0	
+all	SSN xxx xx one two three four	SSN [REDACTED:SSN] and please call me next Thursday after lunch.	0/75	0	
+ssn	SSN 123–45–6789	SSN [REDACTED:SSN] and please call me next Thursday after lunch.	0/65	0	
+all	SSN 123–45–6789	SSN [REDACTED:SSN] and please call me next Thursday after lunch.	0/65	0	
+ssn	Social security number is 123 dash 45 dash 6789	Social security number is [REDACTED:SSN] and please call me next Thursday after lunch.	0/93	0	
+all	Social security number is 123 dash 45 dash 6789	Social security number is [REDACTED:SSN] and please call me next Thursday after lunch.	0/93	0	
+ssn	My SSN is ١٢٣‑٤٥‑٦٧٨٩	My SSN is [REDACTED:SSN] and please call me next Thursday after lunch.	0/80	0	
+all	My SSN is ١٢٣‑٤٥‑٦٧٨٩	My SSN is [REDACTED:SSN] and please call me next Thursday after lunch.	0/80	0	
+ssn	Last 4 of my SSN: 9876	Last 4 of my SSN: [REDACTED:SSN] and please call me next Thursday after lunch.	0/68	0	
+all	Last 4 of my SSN: 9876	Last 4 of my SSN: [REDACTED:SSN] and please call me next Thursday after lunch.	0/68	0	
+ssn	SSN suffix 7654	SSN suffix [REDACTED:SSN] and please call me next Thursday after lunch.	0/61	0	
+all	SSN suffix 7654	SSN suffix [REDACTED:SSN] and please call me next Thursday after lunch.	0/61	0	
+ssn	The last four digits of Social Security are 1234	The last four digits of Social Security are [REDACTED:SSN] and please call me next Thursday after lunch.	0/94	0	
+all	The last four digits of Social Security are 1234	The last four digits of Social Security are [REDACTED:SSN] and please call me next Thursday after lunch.	0/94	0	
+ssn	SSN is one two three, four five, six seven eight nine	SSN is [REDACTED:SSN] and please call me next Thursday after lunch.	0/99	0	
+all	SSN is one two three, four five, six seven eight nine	SSN is [REDACTED:SSN] and please call me next Thursday after lunch.	0/99	0	
+ssn	Tax code 123.45.6789	Tax code [REDACTED:SSN] and please call me next Thursday after lunch.	0/66	0	
+all	Tax code 123.45.6789	Tax code [REDACTED:SSN] and please call me next Thursday after lunch.	0/66	0	
+ssn	123-45-6789 / 123-45-6788	[REDACTED:SSN] / [REDACTED:SSN] and please call me next Thursday after lunch.	0/71	0	
+all	123-45-6789 / 123-45-6788	[REDACTED:SSN] / [REDACTED:SSN] and please call me next Thursday after lunch.	0/71	0	
+ssn	Tracking number 123456789	Tracking number 123456789 and please call me next Thursday after lunch.	0/71	0	
+all	Tracking number 123456789	Tracking number 123456789 and please call me next Thursday after lunch.	0/71	0	
+ssn	Employee ID: 123456789	Employee ID: [REDACTED:ID] and please call me next Thursday after lunch.	0/68	0	
+all	Employee ID: 123456789	Employee ID: [REDACTED:ID] and please call me next Thursday after lunch.	0/68	0	
+card	Credit card number: 4111–1111–1111–1111	Credit card number:[REDACTED:CARD] and please call me next Thursday after lunch.	0/91	0	
+all	Credit card number: 4111–1111–1111–1111	Credit card number:[REDACTED:CARD] and please call me next Thursday after lunch.	0/91	0	
+card	Visa 4111 11xx xxxx 1111	Visa [REDACTED:CARD] and please call me next Thursday after lunch.	0/70	0	
+all	Visa 4111 11xx xxxx 1111	Visa [REDACTED:CARD] and please call me next Thursday after lunch.	0/70	0	
+card	Card 4111 **** **** 1111 valid thru 10/28 CVV 123	Card [REDACTED:CARD] valid thru [REDACTED:CARD] CVV [REDACTED:CARD] and please call me next Thursday after lunch.	0/95	0	
+all	Card 4111 **** **** 1111 valid thru 10/28 CVV 123	Card [REDACTED:CARD] valid thru [REDACTED:CARD] CVV [REDACTED:CARD] and please call me next Thursday after lunch.	0/95	0	
+card	Card ending with 4242 expires October of 2030	Card ending with [REDACTED:CARD] expires [REDACTED:CARD] and please call me next Thursday after lunch.	0/91	0	
+all	Card ending with 4242 expires October of 2030	Card ending with [REDACTED:CARD] expires [REDACTED:CARD] and please call me next Thursday after lunch.	0/91	0	
+card	Payment method ending in 1234	Payment method ending in [REDACTED:CARD] and please call me next Thursday after lunch.	0/75	0	
+all	Payment method ending in 1234	Payment method ending in [REDACTED:CARD] and please call me next Thursday after lunch.	0/75	0	
+card	My credit card ends with four two four two	My credit card ends with [REDACTED:CARD] and please call me next Thursday after lunch.	0/88	0	
+all	My credit card ends with four two four two	My credit card ends with [REDACTED:CARD] and please call me next Thursday after lunch.	0/88	0	
+card	Card number starts with 411111	Card number starts with [REDACTED:CARD] and please call me next Thursday after lunch.	0/76	0	
+all	Card number starts with 411111	Card number starts with [REDACTED:CARD] and please call me next Thursday after lunch.	0/76	0	
+card	Card no. 4111/1111/1111/1111	Card no. [REDACTED:CARD] and please call me next Thursday after lunch.	0/74	0	
+all	Card no. 4111/1111/1111/1111	Card no. [REDACTED:CARD] and please call me next Thursday after lunch.	0/74	0	
+card	Card 4111 1111 1111 1111, CVC2 999	Card [REDACTED:CARD], CVC2 [REDACTED:CARD] and please call me next Thursday after lunch.	0/80	0	
+all	Card 4111 1111 1111 1111, CVC2 999	Card [REDACTED:CARD], CVC2 [REDACTED:CARD] and please call me next Thursday after lunch.	0/80	0	
+card	CVV2: 123	CVV2: [REDACTED:CARD] and please call me next Thursday after lunch.	0/55	0	
+all	CVV2: 123	CVV2: [REDACTED:CARD] and please call me next Thursday after lunch.	0/55	0	
+card	CSC is 678	CSC is [REDACTED:CARD] and please call me next Thursday after lunch.	0/56	0	
+all	CSC is 678	CSC is [REDACTED:CARD] and please call me next Thursday after lunch.	0/56	0	
+card	Security code on the back is 123	Security code on the back is [REDACTED:CARD] and please call me next Thursday after lunch.	0/78	0	
+all	Security code on the back is 123	Security code on the back is [REDACTED:CARD] and please call me next Thursday after lunch.	0/78	0	
+card	The three digits on the back of my card are 789	The three digits on the back of my card are [REDACTED:CARD] and please call me next Thursday after lunch.	0/93	0	
+all	The three digits on the back of my card are 789	The three digits on the back of my card are [REDACTED:CARD] and please call me next Thursday after lunch.	0/93	0	
+card	Card verification value: six seven eight	Card verification value: [REDACTED:CARD] and please call me next Thursday after lunch.	0/86	0	
+all	Card verification value: six seven eight	Card verification value: [REDACTED:CARD] and please call me next Thursday after lunch.	0/86	0	
+card	CVV 123 or 456	CVV [REDACTED:CARD] or [REDACTED:CARD] and please call me next Thursday after lunch.	0/60	0	
+all	CVV 123 or 456	CVV [REDACTED:CARD] or [REDACTED:CARD] and please call me next Thursday after lunch.	0/60	0	
+card	Card PIN 2580	Card PIN [REDACTED:CARD] and please call me next Thursday after lunch.	0/59	0	
+all	Card PIN 2580	Card PIN [REDACTED:CARD] and please call me next Thursday after lunch.	0/59	0	
+card	Visa 4242, Mastercard 5678	Visa [REDACTED:CARD], Mastercard [REDACTED:CARD] and please call me next Thursday after lunch.	0/72	0	
+all	Visa 4242, Mastercard 5678	Visa [REDACTED:CARD], Mastercard [REDACTED:CARD] and please call me next Thursday after lunch.	0/72	0	
+card	AMEX ending in 0005 CID 1234	AMEX ending in [REDACTED:CARD] CID [REDACTED:CARD] and please call me next Thursday after lunch.	0/74	0	
+all	AMEX ending in 0005 CID 1234	AMEX ending in [REDACTED:CARD] CID [REDACTED:CARD] and please call me next Thursday after lunch.	0/74	0	
+card	Card: 4111 1111 1111 1111	Card:[REDACTED:CARD] and please call me next Thursday after lunch.	0/77	0	
+all	Card: 4111 1111 1111 1111	Card:[REDACTED:CARD] and please call me next Thursday after lunch.	0/77	0	
+card	Card no 4111111111111111 exp. 2028-03	Card no [REDACTED:CARD] exp. [REDACTED:CARD] and please call me next Thursday after lunch.	0/83	0	
+all	Card no 4111111111111111 exp. 2028-03	Card no [REDACTED:CARD] exp. [REDACTED:CARD] and please call me next Thursday after lunch.	0/83	0	
+card	Card 4111111111111111 valid through 04 / 29	Card [REDACTED:CARD] valid through [REDACTED:CARD] and please call me next Thursday after lunch.	0/89	0	
+all	Card 4111111111111111 valid through 04 / 29	Card [REDACTED:CARD] valid through [REDACTED:CARD] and please call me next Thursday after lunch.	0/89	0	
+card	The ISBN is 9780306406157, thanks.	The ISBN is 9780306406157, thanks. and please call me next Thursday after lunch.	0/80	0	
+all	The ISBN is 9780306406157, thanks.	The ISBN is 9780306406157, thanks. and please call me next Thursday after lunch.	0/80	0	
+email	Write to sales+eu@bücher.example	Write to [REDACTED:EMAIL] and please call me next Thursday after lunch.	0/79	0	
+all	Write to sales+eu@bücher.example	Write to [REDACTED:EMAIL] and please call me next Thursday after lunch.	0/79	0	
+email	Contact élise.dupont@example.fr	Contact [REDACTED:EMAIL] and please call me next Thursday after lunch.	0/78	0	
+all	Contact élise.dupont@example.fr	Contact [REDACTED:EMAIL] and please call me next Thursday after lunch.	0/78	0	
+email	Email ሰላም@example.org	Email [REDACTED:EMAIL] and please call me next Thursday after lunch.	0/73	0	
+all	Email ሰላም@example.org	Email [REDACTED:EMAIL] and please call me next Thursday after lunch.	0/73	0	
+email	Send to support@[IPv6:2001:db8::1]	Send to [REDACTED:EMAIL] and please call me next Thursday after lunch.	0/80	0	
+all	Send to support@[IPv6:2001:db8::1]	Send to [REDACTED:EMAIL] and please call me next Thursday after lunch.	0/80	0	
+email	Contact "alex smith"@example.com	Contact [REDACTED:EMAIL] and please call me next Thursday after lunch.	0/78	0	
+all	Contact "alex smith"@example.com	Contact [REDACTED:EMAIL] and please call me next Thursday after lunch.	0/78	0	
+email	Mail "first..last"@example.org	Mail [REDACTED:EMAIL] and please call me next Thursday after lunch.	0/76	0	
+all	Mail "first..last"@example.org	Mail [REDACTED:EMAIL] and please call me next Thursday after lunch.	0/76	0	
+email	Email Jane <alex+new@example.com> and Pat <p@example.org>.	Email Jane <[REDACTED:EMAIL]> and Pat <[REDACTED:EMAIL]>. and please call me next Thursday after lunch.	0/104	0	
+all	Email Jane <alex+new@example.com> and Pat <p@example.org>.	Email Jane <[REDACTED:EMAIL]> and Pat <[REDACTED:EMAIL]>. and please call me next Thursday after lunch.	0/104	0	
+email	Mail me at info@example.co.uk…thanks	Mail me at [REDACTED:EMAIL]…thanks and please call me next Thursday after lunch.	0/84	0	
+all	Mail me at info@example.co.uk…thanks	Mail me at [REDACTED:EMAIL]…thanks and please call me next Thursday after lunch.	0/84	0	
+email	Mail sam@example.org’s team	Mail [REDACTED:EMAIL]’s team and please call me next Thursday after lunch.	0/75	0	
+all	Mail sam@example.org’s team	Mail [REDACTED:EMAIL]’s team and please call me next Thursday after lunch.	0/75	0	
+email	Email sam@example.com—thanks	Email [REDACTED:EMAIL]—thanks and please call me next Thursday after lunch.	0/76	0	
+all	Email sam@example.com—thanks	Email [REDACTED:EMAIL]—thanks and please call me next Thursday after lunch.	0/76	0	
+email	Email sam@example.com，then wait	Email [REDACTED:EMAIL]，then wait and please call me next Thursday after lunch.	0/79	0	
+all	Email sam@example.com，then wait	Email [REDACTED:EMAIL]，then wait and please call me next Thursday after lunch.	0/79	0	
+email	Pour écrire, alex arobase exemple point fr	Pour écrire, [REDACTED:EMAIL] and please call me next Thursday after lunch.	0/89	0	
+all	Pour écrire, alex arobase exemple point fr	Pour écrire, [REDACTED:EMAIL] and please call me next Thursday after lunch.	0/89	0	
+email	Escribe a ana arroba ejemplo punto es	Escribe a [REDACTED:EMAIL] and please call me next Thursday after lunch.	0/83	0	
+all	Escribe a ana arroba ejemplo punto es	Escribe a [REDACTED:EMAIL] and please call me next Thursday after lunch.	0/83	0	
+email	Mail me at jane underscore smith at example dot org	Mail me at [REDACTED:EMAIL] and please call me next Thursday after lunch.	0/97	0	
+all	Mail me at jane underscore smith at example dot org	Mail me at [REDACTED:EMAIL] and please call me next Thursday after lunch.	0/97	0	
+email	Jane hyphen Smith at example dot org	[REDACTED:EMAIL] and please call me next Thursday after lunch.	0/82	0	
+all	Jane hyphen Smith at example dot org	[REDACTED:EMAIL] and please call me next Thursday after lunch.	0/82	0	
+email	Send to jane (at) example (dot) com	Send to [REDACTED:EMAIL] and please call me next Thursday after lunch.	0/81	0	
+all	Send to jane (at) example (dot) com	Send to [REDACTED:EMAIL] and please call me next Thursday after lunch.	0/81	0	
+email	Email: jane[at]example[dot]com	Email: [REDACTED:EMAIL] and please call me next Thursday after lunch.	0/76	0	
+all	Email: jane[at]example[dot]com	Email: [REDACTED:EMAIL] and please call me next Thursday after lunch.	0/76	0	
+email	Email jane at sign example period com	Email [REDACTED:EMAIL] and please call me next Thursday after lunch.	0/83	0	
+all	Email jane at sign example period com	Email [REDACTED:EMAIL] and please call me next Thursday after lunch.	0/83	0	
+email	jane @ example . com	[REDACTED:EMAIL] and please call me next Thursday after lunch.	0/66	0	
+all	jane @ example . com	[REDACTED:EMAIL] and please call me next Thursday after lunch.	0/66	0	
+email	jane＠example。com	[REDACTED:EMAIL] and please call me next Thursday after lunch.	0/66	0	
+all	jane＠example。com	[REDACTED:EMAIL] and please call me next Thursday after lunch.	0/66	0	
+email	Contact ann@example.org/ben@example.org	Contact [REDACTED:EMAIL]/[REDACTED:EMAIL] and please call me next Thursday after lunch.	0/85	0	
+all	Contact ann@example.org/ben@example.org	Contact [REDACTED:EMAIL]/[REDACTED:EMAIL] and please call me next Thursday after lunch.	0/85	0	
+email	Contact ann@example.org;ben@example.org	Contact [REDACTED:EMAIL];[REDACTED:EMAIL] and please call me next Thursday after lunch.	0/85	0	
+all	Contact ann@example.org;ben@example.org	Contact [REDACTED:EMAIL];[REDACTED:EMAIL] and please call me next Thursday after lunch.	0/85	0	
+email	mailto:ann@example.org?cc=joe@example.net	mailto:[REDACTED:EMAIL]?cc=[REDACTED:EMAIL] and please call me next Thursday after lunch.	0/87	0	
+all	mailto:ann@example.org?cc=joe@example.net	mailto:[REDACTED:EMAIL]?cc=[REDACTED:EMAIL] and please call me next Thursday after lunch.	0/87	0	
+email	Email alex at example dot co dot uk and cc bob at example dot com	Email [REDACTED:EMAIL] and cc [REDACTED:EMAIL] and please call me next Thursday after lunch.	0/111	0	
+all	Email alex at example dot co dot uk and cc bob at example dot com	Email [REDACTED:EMAIL] and cc [REDACTED:EMAIL] and please call me next Thursday after lunch.	0/111	0	
+email	Email info at my hyphen shop dot org	Email [REDACTED:EMAIL] and please call me next Thursday after lunch.	0/82	0	
+all	Email info at my hyphen shop dot org	Email [REDACTED:EMAIL] and please call me next Thursday after lunch.	0/82	0	
+email	Email jane@exa​mple.com	Email [REDACTED:EMAIL] and please call me next Thursday after lunch.	0/71	0	
+all	Email jane@exa​mple.com	Email [REDACTED:EMAIL] and please call me next Thursday after lunch.	0/71	0	
+email	Email jane​@example.org	Email [REDACTED:EMAIL] and please call me next Thursday after lunch.	0/71	0	
+all	Email jane​@example.org	Email [REDACTED:EMAIL] and please call me next Thursday after lunch.	0/71	0	
+email	Email help@example.org#support	Email [REDACTED:EMAIL]#support and please call me next Thursday after lunch.	0/76	0	
+all	Email help@example.org#support	Email [REDACTED:EMAIL]#support and please call me next Thursday after lunch.	0/76	0	
+email	I was at example dot com yesterday.	I was at example dot com yesterday. and please call me next Thursday after lunch.	0/81	0	
+all	I was at example dot com yesterday.	I was at example dot com yesterday. and please call me next Thursday after lunch.	0/81	0	
+url	Visit Example.ORG/api/v1?id=42	Visit [REDACTED:URL] and please call me next Thursday after lunch.	0/76	0	
+all	Visit Example.ORG/api/v1?id=42	Visit [REDACTED:URL] and please call me next Thursday after lunch.	0/76	0	
+url	Download https://example.org/x_(rev_2). Then read it.	Download [REDACTED:URL]. Then read it. and please call me next Thursday after lunch.	0/99	0	
+all	Download https://example.org/x_(rev_2). Then read it.	Download [REDACTED:URL]. Then read it. and please call me next Thursday after lunch.	0/99	0	
+url	Follow https://example.org/a(b(c)d)e and stop	Follow [REDACTED:URL] and stop and please call me next Thursday after lunch.	0/91	0	
+all	Follow https://example.org/a(b(c)d)e and stop	Follow [REDACTED:URL] and stop and please call me next Thursday after lunch.	0/91	0	
+url	Read https://example.org/page…next	Read [REDACTED:URL]…next and please call me next Thursday after lunch.	0/82	0	
+all	Read https://example.org/page…next	Read [REDACTED:URL]…next and please call me next Thursday after lunch.	0/82	0	
+url	Visit https://example.com/path—then call us	Visit [REDACTED:URL]—then call us and please call me next Thursday after lunch.	0/91	0	
+all	Visit https://example.com/path—then call us	Visit [REDACTED:URL]—then call us and please call me next Thursday after lunch.	0/91	0	
+url	Go to https：／／example.org/path	Go to [REDACTED:URL] and please call me next Thursday after lunch.	0/82	0	
+all	Go to https：／／example.org/path	Go to [REDACTED:URL] and please call me next Thursday after lunch.	0/82	0	
+url	Visit https://[2001:db8::1]:443/me	Visit [REDACTED:URL] and please call me next Thursday after lunch.	0/80	0	
+all	Visit https://[2001:db8::1]:443/me	Visit [REDACTED:URL] and please call me next Thursday after lunch.	0/80	0	
+url	See https://user:pw@example.org/path	See [REDACTED:URL] and please call me next Thursday after lunch.	0/82	0	
+all	See https://user:pw@example.org/path	See [REDACTED:URL] and please call me next Thursday after lunch.	0/82	0	
+url	Link https://example.org/x,https://example.org/y	Link [REDACTED:URL] and please call me next Thursday after lunch.	0/94	0	
+all	Link https://example.org/x,https://example.org/y	Link [REDACTED:URL] and please call me next Thursday after lunch.	0/94	0	
+url	Visit bücher.example/path?q=private	Visit [REDACTED:URL] and please call me next Thursday after lunch.	0/82	0	
+all	Visit bücher.example/path?q=private	Visit [REDACTED:URL] and please call me next Thursday after lunch.	0/82	0	
+url	Open www dot example dot com slash reset question mark token equals abc	Open [REDACTED:URL] and please call me next Thursday after lunch.	0/117	0	
+all	Open www dot example dot com slash reset question mark token equals abc	Open [REDACTED:URL] and please call me next Thursday after lunch.	0/117	0	
+url	Example dot org slash my hyphen page	[REDACTED:URL] and please call me next Thursday after lunch.	0/82	0	
+all	Example dot org slash my hyphen page	[REDACTED:URL] and please call me next Thursday after lunch.	0/82	0	
+url	Visit h t t p s colon slash slash example dot org	Visit [REDACTED:URL] and please call me next Thursday after lunch.	0/95	0	
+all	Visit h t t p s colon slash slash example dot org	Visit [REDACTED:URL] and please call me next Thursday after lunch.	0/95	0	
+url	Website example dot org forward slash account	Website [REDACTED:URL] and please call me next Thursday after lunch.	0/91	0	
+all	Website example dot org forward slash account	Website [REDACTED:URL] and please call me next Thursday after lunch.	0/91	0	
+url	My profile is example.org/#/me	My profile is [REDACTED:URL] and please call me next Thursday after lunch.	0/76	0	
+all	My profile is example.org/#/me	My profile is [REDACTED:URL] and please call me next Thursday after lunch.	0/76	0	
+url	File file:///Users/example/private.txt	File [REDACTED:URL] and please call me next Thursday after lunch.	0/84	0	
+all	File file:///Users/example/private.txt	File [REDACTED:URL] and please call me next Thursday after lunch.	0/84	0	
+url	URL example.net:8080/profile?id=123	URL [REDACTED:URL] and please call me next Thursday after lunch.	0/81	0	
+all	URL example.net:8080/profile?id=123	URL [REDACTED:URL] and please call me next Thursday after lunch.	0/81	0	
+url	ftps://files.example.org/name	[REDACTED:URL] and please call me next Thursday after lunch.	0/75	0	
+all	ftps://files.example.org/name	[REDACTED:URL] and please call me next Thursday after lunch.	0/75	0	
+url	Open https://example.org/one;param=2	Open [REDACTED:URL] and please call me next Thursday after lunch.	0/82	0	
+all	Open https://example.org/one;param=2	Open [REDACTED:URL] and please call me next Thursday after lunch.	0/82	0	
+url	Open https://example.org/a?param=two&other=2.	Open [REDACTED:URL]. and please call me next Thursday after lunch.	0/91	0	
+all	Open https://example.org/a?param=two&other=2.	Open [REDACTED:URL]. and please call me next Thursday after lunch.	0/91	0	
+url	See https://例え.テスト/パス。次です。	See [REDACTED:URL]。次です。 and please call me next Thursday after lunch.	0/96	0	
+all	See https://例え.テスト/パス。次です。	See [REDACTED:URL]。次です。 and please call me next Thursday after lunch.	0/96	0	
+url	Open [the link](https://example.org/foo) for details	Open [the link]([REDACTED:URL]) for details and please call me next Thursday after lunch.	0/98	0	
+all	Open [the link](https://example.org/foo) for details	Open [the link]([REDACTED:URL]) for details and please call me next Thursday after lunch.	0/98	0	
+url	Visit example[.]org/path	Visit [REDACTED:URL] and please call me next Thursday after lunch.	0/70	0	
+all	Visit example[.]org/path	Visit [REDACTED:URL] and please call me next Thursday after lunch.	0/70	0	
+url	Host intranet.local:443/users	Host [REDACTED:URL] and please call me next Thursday after lunch.	0/75	0	
+all	Host intranet.local:443/users	Host [REDACTED:URL] and please call me next Thursday after lunch.	0/75	0	
+ip	From 192.0.2.7/255.255.255.0	From [REDACTED:IP]/[REDACTED:IP] and please call me next Thursday after lunch.	0/74	0	
+all	From 192.0.2.7/255.255.255.0	From [REDACTED:IP]/[REDACTED:IP] and please call me next Thursday after lunch.	0/74	0	
+ip	IP: 192.0.2.42:443	IP: [REDACTED:IP]:443 and please call me next Thursday after lunch.	0/64	0	
+all	IP: 192.0.2.42:443	IP: [REDACTED:IP]:443 and please call me next Thursday after lunch.	0/64	0	
+ip	IP [2001:db8:1::5]:443	IP [[REDACTED:IP]]:443 and please call me next Thursday after lunch.	0/68	0	
+all	IP [2001:db8:1::5]:443	IP [[REDACTED:IP]]:443 and please call me next Thursday after lunch.	0/68	0	
+ip	Address fe80::1%en0/64	Address [REDACTED:IP] and please call me next Thursday after lunch.	0/68	0	
+all	Address fe80::1%en0/64	Address [REDACTED:IP] and please call me next Thursday after lunch.	0/68	0	
+ip	IP ::ffff:192.0.2.128	IP [REDACTED:IP] and please call me next Thursday after lunch.	0/67	0	
+all	IP ::ffff:192.0.2.128	IP [REDACTED:IP] and please call me next Thursday after lunch.	0/67	0	
+ip	IP ::192.0.2.1	IP [REDACTED:IP] and please call me next Thursday after lunch.	0/60	0	
+all	IP ::192.0.2.1	IP [REDACTED:IP] and please call me next Thursday after lunch.	0/60	0	
+ip	IP 2001:DB8:0:0:0:0:0:1	IP [REDACTED:IP] and please call me next Thursday after lunch.	0/69	0	
+all	IP 2001:DB8:0:0:0:0:0:1	IP [REDACTED:IP] and please call me next Thursday after lunch.	0/69	0	
+ip	IP 2001 colon d b eight double colon one	IP [REDACTED:IP] and please call me next Thursday after lunch.	0/86	0	
+all	IP 2001 colon d b eight double colon one	IP [REDACTED:IP] and please call me next Thursday after lunch.	0/86	0	
+ip	IP 192 dot 0 dot 2 dot 5 slash 24	IP [REDACTED:IP] and please call me next Thursday after lunch.	0/79	0	
+all	IP 192 dot 0 dot 2 dot 5 slash 24	IP [REDACTED:IP] and please call me next Thursday after lunch.	0/79	0	
+ip	IP 192 point zero point two point fifteen	IP [REDACTED:IP] and please call me next Thursday after lunch.	0/87	0	
+all	IP 192 point zero point two point fifteen	IP [REDACTED:IP] and please call me next Thursday after lunch.	0/87	0	
+ip	Host １９２。０。２。４２	Host [REDACTED:IP] and please call me next Thursday after lunch.	0/81	0	
+all	Host １９２。０。２。４２	Host [REDACTED:IP] and please call me next Thursday after lunch.	0/81	0	
+ip	IP 192 . 0 . 2 . 45	IP [REDACTED:IP] and please call me next Thursday after lunch.	0/65	0	
+all	IP 192 . 0 . 2 . 45	IP [REDACTED:IP] and please call me next Thursday after lunch.	0/65	0	
+ip	Addresses 192.0.2.5, .6 and .7	Addresses [REDACTED:IP], [REDACTED:IP] and [REDACTED:IP] and please call me next Thursday after lunch.	0/76	0	
+all	Addresses 192.0.2.5, .6 and .7	Addresses [REDACTED:IP], [REDACTED:IP] and [REDACTED:IP] and please call me next Thursday after lunch.	0/76	0	
+ip	IP is 192.0.2.4–192.0.2.8	IP is [REDACTED:IP]–[REDACTED:IP] and please call me next Thursday after lunch.	0/73	0	
+all	IP is 192.0.2.4–192.0.2.8	IP is [REDACTED:IP]–[REDACTED:IP] and please call me next Thursday after lunch.	0/73	0	
+ip	IP ::1/128	IP [REDACTED:IP] and please call me next Thursday after lunch.	0/56	0	
+all	IP ::1/128	IP [REDACTED:IP] and please call me next Thursday after lunch.	0/56	0	
+ip	IPv6 2001::a:beef on device	IPv6 [REDACTED:IP] on device and please call me next Thursday after lunch.	0/73	0	
+all	IPv6 2001::a:beef on device	IPv6 [REDACTED:IP] on device and please call me next Thursday after lunch.	0/73	0	
+ip	It starts at 10:20:30.	It starts at 10:20:30. and please call me next Thursday after lunch.	0/68	0	
+all	It starts at 10:20:30.	It starts at 10:20:30. and please call me next Thursday after lunch.	0/68	0	
+ip	Release v1.2.3.4 was published.	Release v1.2.3.4 was published. and please call me next Thursday after lunch.	0/77	0	
+all	Release v1.2.3.4 was published.	Release v1.2.3.4 was published. and please call me next Thursday after lunch.	0/77	0	
+ip	Address 192.0.2.12. Please record it.	Address [REDACTED:IP]. Please record it. and please call me next Thursday after lunch.	0/83	0	
+all	Address 192.0.2.12. Please record it.	Address [REDACTED:IP]. Please record it. and please call me next Thursday after lunch.	0/83	0	
+ip	Use 2001:db8::abcd/129	Use [REDACTED:IP]/129 and please call me next Thursday after lunch.	0/68	0	
+all	Use 2001:db8::abcd/129	Use [REDACTED:IP]/129 and please call me next Thursday after lunch.	0/68	0	
+dob	Birthday: 4 July '89	Birthday: [REDACTED:DOB] and please call me next Thursday after lunch.	0/66	0	
+all	Birthday: 4 July '89	Birthday: [REDACTED:DOB] and please call me next Thursday after lunch.	0/66	0	
+dob	Born Jul. 4th, 1989	Born [REDACTED:DOB] and please call me next Thursday after lunch.	0/65	0	
+all	Born Jul. 4th, 1989	Born [REDACTED:DOB] and please call me next Thursday after lunch.	0/65	0	
+dob	My date of birth is 4th of July 1989	My date of birth is [REDACTED:DOB] and please call me next Thursday after lunch.	0/82	0	
+all	My date of birth is 4th of July 1989	My date of birth is [REDACTED:DOB] and please call me next Thursday after lunch.	0/82	0	
+dob	Born July the fourth, nineteen eighty nine	Born [REDACTED:DOB] and please call me next Thursday after lunch.	0/88	0	
+all	Born July the fourth, nineteen eighty nine	Born [REDACTED:DOB] and please call me next Thursday after lunch.	0/88	0	
+dob	DOB 1989/7/4	DOB [REDACTED:DOB] and please call me next Thursday after lunch.	0/58	0	
+all	DOB 1989/7/4	DOB [REDACTED:DOB] and please call me next Thursday after lunch.	0/58	0	
+dob	DOB 19890704	DOB [REDACTED:DOB] and please call me next Thursday after lunch.	0/58	0	
+all	DOB 19890704	DOB [REDACTED:DOB] and please call me next Thursday after lunch.	0/58	0	
+dob	DOB 04-07-89	DOB [REDACTED:DOB] and please call me next Thursday after lunch.	0/58	0	
+all	DOB 04-07-89	DOB [REDACTED:DOB] and please call me next Thursday after lunch.	0/58	0	
+dob	DOB: 4.7.89	DOB: [REDACTED:DOB] and please call me next Thursday after lunch.	0/57	0	
+all	DOB: 4.7.89	DOB: [REDACTED:DOB] and please call me next Thursday after lunch.	0/57	0	
+dob	DOB 1989年7月4日	DOB [REDACTED:DOB] and please call me next Thursday after lunch.	0/65	0	
+all	DOB 1989年7月4日	DOB [REDACTED:DOB] and please call me next Thursday after lunch.	0/65	0	
+dob	生年月日：平成元年7月4日	生年月日：[REDACTED:DOB] and please call me next Thursday after lunch.	0/81	0	
+all	生年月日：平成元年7月4日	生年月日：[REDACTED:DOB] and please call me next Thursday after lunch.	0/81	0	
+dob	DOB ०४/०७/१९८९	DOB [REDACTED:DOB] and please call me next Thursday after lunch.	0/76	0	
+all	DOB ०४/०७/१९८९	DOB [REDACTED:DOB] and please call me next Thursday after lunch.	0/76	0	
+dob	Geboren am 4. Juli 1989	Geboren am [REDACTED:DOB] and please call me next Thursday after lunch.	0/69	0	
+all	Geboren am 4. Juli 1989	Geboren am [REDACTED:DOB] and please call me next Thursday after lunch.	0/69	0	
+dob	Nació el 4 de julio de 1989	Nació el [REDACTED:DOB] and please call me next Thursday after lunch.	0/74	0	
+all	Nació el 4 de julio de 1989	Nació el [REDACTED:DOB] and please call me next Thursday after lunch.	0/74	0	
+dob	Nato il 4 luglio 1989	Nato il [REDACTED:DOB] and please call me next Thursday after lunch.	0/67	0	
+all	Nato il 4 luglio 1989	Nato il [REDACTED:DOB] and please call me next Thursday after lunch.	0/67	0	
+dob	Data de nascimento 4 de julho de 1989	Data de nascimento [REDACTED:DOB] and please call me next Thursday after lunch.	0/83	0	
+all	Data de nascimento 4 de julho de 1989	Data de nascimento [REDACTED:DOB] and please call me next Thursday after lunch.	0/83	0	
+dob	Born on 1st Jan '00	Born on [REDACTED:DOB] and please call me next Thursday after lunch.	0/65	0	
+all	Born on 1st Jan '00	Born on [REDACTED:DOB] and please call me next Thursday after lunch.	0/65	0	
+dob	Her birthday is the tenth of May	Her birthday is [REDACTED:DOB] and please call me next Thursday after lunch.	0/78	0	
+all	Her birthday is the tenth of May	Her birthday is [REDACTED:DOB] and please call me next Thursday after lunch.	0/78	0	
+dob	Date of birth is January of 1980	Date of birth is [REDACTED:DOB] and please call me next Thursday after lunch.	0/78	0	
+all	Date of birth is January of 1980	Date of birth is [REDACTED:DOB] and please call me next Thursday after lunch.	0/78	0	
+dob	My birth year is 1980	My birth year is [REDACTED:DOB] and please call me next Thursday after lunch.	0/67	0	
+all	My birth year is 1980	My birth year is [REDACTED:DOB] and please call me next Thursday after lunch.	0/67	0	
+dob	I was born in 1984.	I was born in [REDACTED:DOB]. and please call me next Thursday after lunch.	0/65	0	
+all	I was born in 1984.	I was born in [REDACTED:DOB]. and please call me next Thursday after lunch.	0/65	0	
+dob	Born 02/29/1900	Born 02/29/1900 and please call me next Thursday after lunch.	0/61	0	
+all	Born 02/29/1900	Born 02/29/1900 and please call me next Thursday after lunch.	0/61	0	
+dob	Born 29/02/2000	Born [REDACTED:DOB] and please call me next Thursday after lunch.	0/61	0	
+all	Born 29/02/2000	Born [REDACTED:DOB] and please call me next Thursday after lunch.	0/61	0	
+dob	DOB 1989-07-04T09:05:20.345+05:30	DOB [REDACTED:DOB]T09:05:20.345+05:30 and please call me next Thursday after lunch.	0/79	0	
+all	DOB 1989-07-04T09:05:20.345+05:30	DOB [REDACTED:DOB]T09:05:20.345+05:30 and please call me next Thursday after lunch.	0/79	0	
+dob	Birthday is Labor Day, 1999	Birthday is Labor Day, 1999 and please call me next Thursday after lunch.	0/73	0	
+all	Birthday is Labor Day, 1999	Birthday is Labor Day, 1999 and please call me next Thursday after lunch.	0/73	0	
+dob	DOB: 4‑7‑1989	DOB: [REDACTED:DOB] and please call me next Thursday after lunch.	0/63	0	
+all	DOB: 4‑7‑1989	DOB: [REDACTED:DOB] and please call me next Thursday after lunch.	0/63	0	
+dob	Birth date: Sept 5th, '78	Birth date: [REDACTED:DOB] and please call me next Thursday after lunch.	0/71	0	
+all	Birth date: Sept 5th, '78	Birth date: [REDACTED:DOB] and please call me next Thursday after lunch.	0/71	0	
+dob	Date-of-birth: May fifth 1975	Date-of-birth: [REDACTED:DOB] and please call me next Thursday after lunch.	0/75	0	
+all	Date-of-birth: May fifth 1975	Date-of-birth: [REDACTED:DOB] and please call me next Thursday after lunch.	0/75	0	
+dob	DOB 04 07 1989	DOB [REDACTED:DOB] and please call me next Thursday after lunch.	0/60	0	
+all	DOB 04 07 1989	DOB [REDACTED:DOB] and please call me next Thursday after lunch.	0/60	0	
+dob	Date of birth 07-04-1989 / 06-05-1990	Date of birth [REDACTED:DOB] / [REDACTED:DOB] and please call me next Thursday after lunch.	0/83	0	
+all	Date of birth 07-04-1989 / 06-05-1990	Date of birth [REDACTED:DOB] / [REDACTED:DOB] and please call me next Thursday after lunch.	0/83	0	
+dob	Born Feb twenty ninth two thousand	Born [REDACTED:DOB]please call me next Thursday after lunch.	0/80	0	
+all	Born Feb twenty ninth two thousand	Born [REDACTED:DOB]please call me next Thursday after lunch.	0/80	0	
+dob	DOB 1989-07	DOB [REDACTED:DOB] and please call me next Thursday after lunch.	0/57	0	
+all	DOB 1989-07	DOB [REDACTED:DOB] and please call me next Thursday after lunch.	0/57	0	
+dob	Born in the summer of 1989	Born in the summer of 1989 and please call me next Thursday after lunch.	0/72	0	
+all	Born in the summer of 1989	Born in the summer of 1989 and please call me next Thursday after lunch.	0/72	0	
+dob	DOB 7/4/89 at 16:00	DOB [REDACTED:DOB] at 16:00 and please call me next Thursday after lunch.	0/65	0	
+all	DOB 7/4/89 at 16:00	DOB [REDACTED:DOB] at 16:00 and please call me next Thursday after lunch.	0/65	0	

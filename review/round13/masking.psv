@@ -1,0 +1,81 @@
+1|1|333|Handle letter O in phone groups|Resolve O inside a cued digit group between numeric neighbors or after a dot. Keep product codes intact.
+1|4|364|Protect a dial-in PIN after a phone|Offer linked access-code masking through the pound sign. Leave the language menu in case 3 readable.
+1|5|364|Catch spoken access codes after a comma|Carry the call cue across “access code is” for one bounded value. Stop at a sentence break.
+2|6|364|Support meeting identifiers separately from extensions|Recognize grouped meeting IDs under an explicit meeting policy. Test a room number without that cue.
+1|9|749|Carry a fax prefix to its alternate line|Allow fax as a shared-number cue after an international prefix. Preserve a following year in prose.
+1|10|749|Cover a chain of abbreviated alternatives|Iterate over consecutive “or” groups of matching width. Verify that the third number disappears and unrelated quantities survive.
+1|11|749|Handle alternate UK line endings|Recognize a four-digit shared local suffix after “and” with a parenthesized area code. Compare a complete second line.
+2|14|333|Add Spanish spoken phone recognition|Use a Spanish digit lexicon behind a telephone cue. Test stressed and unaccented cues and short counts.
+2|15|406|Parse French two-digit phone groups|Combine five French pairs, including vigesimal compounds, only with phone context. Check a standalone age.
+1|17|406|Parse dictated toll-free prefixes|Accept grouped “eight hundred” in parentheses before a seven-digit subscriber number. Exclude prices.
+1|19|333|Allow dictated telephone separators|Accept “dash” between complete digit groups. Test mixed words and numeric groups with adjacent prose.
+1|20|704|Protect exposed pieces of a starred phone|Recognize masked interior runs with a dial cue. Require visible phone-length structure and test ordinary multiplication.
+2|21|749|Offer callback suffix masking|Require a callback cue and ending phrase before four digits. Check bare years remain visible.
+1|24|749|Consume the full international dial string|Parse the outbound prefix separately from the country code. Check the last four digits vanish in phone-only mode and the combined category stays PHONE.
+3|33|749|Preserve explicit epoch values|Under quantity exceptions accept plausible UTC timestamps with a time cue. Keep an identically sized contact number protected.
+3|34|749|Handle labeled build identifiers|Permit an opt-in build number exception scoped to a direct label. Verify a subsequent phone remains masked.
+2|36|749|Keep phone-only rules off IPv4 networks|Reject complete valid addresses with prefix lengths as phones. Include a dotted phone with a non-octet group.
+1|37|704|Mask noisy SSN placeholder groups|Accept inserted runs of stars between an explicit SSN prefix and trailing quartet without joining across unrelated text.
+1|38|704|Recognize the long Social Security label with a number sign|Consume both the hash and colon before a masked SSN. Compare the shorter SSN label.
+1|41|704|Combine obfuscated and dictated SSN pieces|Use spoken-digit parsing for the exposed tail after X groups. Verify the disabled spoken policy separately.
+1|45|749|Handle possessive last-four requests|Match “last 4 of my SSN” across the colon. Preserve the count in the cue.
+1|46|749|Recognize an SSN suffix label|Allow suffix immediately after SSN under partial masking. Check an unrelated file suffix.
+1|47|749|Handle an inverted Social Security question|Track “last four digits of” through the expanded identifier and copula. Check a split immediately before the digits.
+3|51|749|Separate tracking labels from SSN cues|Offer a narrow documented tracking exception. Preserve the same nine digits when an SSN cue takes priority.
+2|52|749|Distinguish employee numbers from SSNs|Retain protection while allowing a generic identifier label. Check that classified exports do not assert an SSN from length alone.
+1|55|621|Mask “valid thru” card expirations|Recognize the abbreviated expiry cue after a starred card. Verify the following CVV is still protected.
+1|56|704|Match “ending with” and a named expiration|Extend partial-card grammar through a named month with “of” before a year. Test a following appointment remains visible.
+2|57|704|Include payment method references|Add a payment-method cue to suffix matching and check that a generic method number stays public.
+1|58|704|Accept dictated card suffixes after a verb|Handle plural “ends with” and spoken digits together. Verify an adjacent count survives.
+1|59|704|Support disclosed issuer prefixes|Allow explicitly labeled leading six or eight digits in partial-card mode. Avoid masking generic account counts.
+1|60|749|Recognize slash-separated card groups|Accept four valid card groups separated by slash. Verify dates and arithmetic expressions remain outside CARD.
+2|61|621|Preserve the version in CVC2 labels|Bind the label digit before scanning the code. Confirm a second mask pass leaves the label unchanged.
+1|62|621|Handle standalone CVV2 codes|Treat CVV2 as a complete cue before punctuation. Require a valid code length and test an empty cue.
+1|63|621|Include CSC verification codes|Extend verification aliases for CSC plus a copula. Reject course IDs without payment context under a strict policy.
+1|64|621|Bridge a short location phrase before a code|Permit “on the back” between security code and value. Bound the gap to avoid taking the next sentence.
+1|65|621|Recognize a description of the card back|Recognize the phrase for three back-of-card digits without consuming the number in the cue. Include a non-card description.
+1|66|621|Support the expanded verification term|Accept “card verification value” with spoken digits when both options are active. Exercise all option combinations.
+1|67|621|Protect corrected verification values|Carry a CVV cue across a short “or” alternative. Stop before unrelated values after a sentence.
+1|68|621|Cover explicitly identified payment PINs|Add a dedicated opt-in for labeled card PINs with fixed length limits. Keep unlabeled four-digit values untouched.
+2|69|704|Handle network labels on a list of card endings|Recognize a sequence of card-network names each followed by a quartet. Contrast a company name followed by a year.
+1|72|621|Handle year-first card expirations|Accept YYYY-MM after a card expiry cue. Reject month 13 and preserve adjacent dates.
+3|74|749|Allow a copula in ISBN exceptions|Bridge “is” before a valid ISBN under quantity preservation. Verify the exception stops at a new card label.
+1|78|199|Protect the mailbox before a literal IPv6 host|Validate the complete bracketed IPv6 domain, then mask from the local part. Check EMAIL alone and overlap with IP.
+2|86|660|Recognize dictated French addresses|Support arobase and point with valid host labels. Reject “point” as isolated prose.
+2|87|660|Support Spanish mailbox dictation|Pair arroba with punto and an actual suffix. Keep ordinary uses of the weight unit readable.
+1|90|660|Recognize parenthesized email separators|Allow spaced parenthesized at and dot markers in a single candidate. Test punctuation around the whole address.
+1|91|660|Recognize compact bracketed mailboxes|Consume adjacent bracketed at and dot markers with no spaces. Require a bounded valid local part and host.
+1|92|660|Parse multiword mailbox separators|Consume “at sign” as one token and allow “period” in the host. Preserve a trailing spoken sentence ending.
+3|95|199|Count slash-delimited recipients separately|Split only when each side is a valid mailbox. Compare an address containing a slash in a single local part.
+3|97|199|Distinguish mailto recipients and cc fields|Parse named recipient fields separately for audit totals while keeping all recipients hidden. Include a subject with no mailbox.
+2|103|180|Avoid consuming the verb before a spoken domain|Constrain conversational local parts. Test both this location phrase and the explicit mailbox “email was at example dot com”.
+1|109|677|Normalize fullwidth scheme punctuation|Recognize fullwidth colon and slashes with original byte offsets. Include multibyte text immediately before the scheme.
+2|113|652|Cover bare international hostnames with paths|Support Unicode host labels under a visit cue and include path and query. Compare the ASCII encoded form.
+2|115|660|Retain spoken path punctuation inside URL matches|Handle dictated slash and hyphen after a spoken host. Verify unrelated words after the path survive.
+1|118|677|Protect fragment routes on bare domains|Consume slash-hash routes to a terminal boundary. Verify a trailing closing quote remains public.
+2|119|677|Offer local file URI masking|Add explicit support for file URIs with an empty authority. Check relative prose and platform paths separately.
+1|120|677|Recognize a port before a bare URL path|Validate the numeric port and include the entire path and query. Reject an invalid port as a separate test.
+2|121|677|Add secure FTP schemes|Recognize FTPS with a host and path. Check mixed case and an invalid empty authority.
+2|126|652|Handle bracketed dots in shared links|Accept the bracketed delimiter only between host labels with a known suffix or a link cue.
+2|127|652|Support private hostnames with ports|Offer local-network host recognition with an explicit host label and service port. Compare ordinary dotted prose.
+2|128|749|Retain the IP category for dotted netmasks|Give a validated mask following an IP priority over telephone groups. Compare the IP-only labels.
+2|131|725|Consume a scoped IPv6 prefix length|Parse the prefix after a zone ID and cap it at 128. Test literal slashes outside the address.
+1|135|725|Combine digit words and hex letters in IPv6|Accept groups with letter tokens and spoken numeric digits. Require a complete valid expansion before masking.
+2|136|436|Protect dictated network lengths|Handle a spoken slash followed by a valid prefix after the final IP octet. Check 32 and 33.
+1|138|436|Support ideographic full stops in IPv4|Map U+3002 between decimal octets, retaining original byte spans. Test a sentence ending with the same character.
+2|140|436|Protect abbreviated addresses in a subnet list|Carry the first three octets across valid suffixes in a local list. Stop at a new sentence.
+2|141|749|Preserve separate IP ranges under combined masking|Prioritize two valid endpoints over a numeric phone span. Preserve the dash and both IP labels.
+1|151|525|Handle month plus article plus ordinal|Allow “the” before a spoken day and a paired year after a birth cue. Reject invalid ordinals.
+1|155|150|Accept dotted short birth dates under a cue|Parse a two-digit year with dot separators only under explicit birth context. Exclude dotted software versions.
+2|157|525|Handle Japanese era birth dates|Recognize a birth label followed by an era and first-year marker. Test an era transition and an invalid month.
+2|159|525|Add German annotated birth dates|Support day punctuation and localized months after “geboren am”. Include an unrelated schedule.
+2|160|525|Recognize Spanish birth cues and date connectors|Handle paired “de” around a Spanish month after a birth label. Validate day limits.
+2|161|525|Match Italian month names after a birth cue|Add Italian month tokens after an Italian birth cue. Verify mixed-case names and a public event.
+2|162|525|Handle Portuguese birth-date labels|Support “data de nascimento” with localized month and connectors. Compare a publication date.
+2|165|525|Offer month and year birth masking|Recognize a named month plus “of” and year under an explicit birth label. Preserve unrelated months.
+2|166,167|525|Offer birth-year-only protection|Support a direct birth year label and the phrase “born in”. Keep dates of unrelated past events visible.
+1|172|150|Normalize nonbreaking hyphens in birth dates|Handle U+2011 within date triples. Match the ASCII case with identical surrounding output.
+1|173|295|Support an apostrophe before a birth year|Accept a short year after a month abbreviation and ordinal day. Test straight and curly apostrophes.
+1|174|525|Recognize compound birth labels|Tokenize hyphenated date-of-birth cues before a spoken day. Preserve other hyphenated prose.
+1|177|525|Check leap days with spoken years|Parse a composed ordinal followed by a thousand-based year. Validate the same day in 2000 and 1900.
+2|178|525|Cover partial ISO birth dates|Accept a year and month after DOB when partial dates are enabled. Check a year-month version string without the cue.

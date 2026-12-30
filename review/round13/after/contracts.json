@@ -1,0 +1,161 @@
+{
+  "alignment False suppression False": [
+    [
+      0.0,
+      0.91,
+      0
+    ]
+  ],
+  "alignment False suppression True": [
+    [
+      0.0,
+      0.91,
+      0
+    ]
+  ],
+  "alignment True suppression False": [
+    [
+      0.0,
+      0.91,
+      2
+    ]
+  ],
+  "alignment True suppression True": [
+    [
+      0.0,
+      0.91,
+      2
+    ]
+  ],
+  "rollback": [
+    {
+      "type": "error",
+      "index": 1,
+      "input": "bad.wav",
+      "kind": "FileNotFound"
+    },
+    {
+      "type": "skipped",
+      "index": 2,
+      "input": "a.wav"
+    },
+    {
+      "type": "skipped",
+      "index": 3,
+      "input": "a.wav"
+    },
+    {
+      "type": "summary",
+      "completed": 0,
+      "processed": 1,
+      "failed": 1,
+      "skipped": 2,
+      "first_skipped_index": 2,
+      "rolled_back": true
+    }
+  ],
+  "parallel": [
+    {
+      "type": "error",
+      "index": 0,
+      "input": "bad.wav",
+      "stage": "transcribe",
+      "kind": "FileNotFound"
+    },
+    {
+      "type": "error",
+      "index": 2,
+      "input": "bad2.wav",
+      "stage": "transcribe",
+      "kind": "FileNotFound"
+    },
+    {
+      "type": "summary",
+      "completed": 1,
+      "failed": 2
+    }
+  ],
+  "seed -1": false,
+  "seed 18446744073709551615": true,
+  "seed 18446744073709551616": false,
+  "serial": {
+    "type": "jobs",
+    "jobs": 1,
+    "requested": 17,
+    "useful": 1,
+    "job_cap": 16,
+    "threads_per_job": 4,
+    "inputs": 1,
+    "limit": "single_input"
+  },
+  "fixed 0.00001": [
+    "agreement",
+    "agreement",
+    "flush"
+  ],
+  "fixed 0.05": [
+    "flush"
+  ],
+  "adaptive 0.00001": [
+    "agreement",
+    "agreement",
+    "flush"
+  ],
+  "adaptive 0.05": [
+    "flush"
+  ],
+  "technical": {
+    "profile": "technical",
+    "sound_tags": [],
+    "language": "en",
+    "primary_metric": "wer",
+    "word_tokenization": "whitespace",
+    "wer": 0.3333333333333333,
+    "cer": 0.16666666666666666,
+    "false_speech": false,
+    "ref_words": 3,
+    "ref_chars": 6,
+    "char_edits": 1,
+    "substitutions": 1,
+    "insertions": 0,
+    "deletions": 0,
+    "primary_zero_edits": false,
+    "exact_match": false
+  },
+  "spoken": {
+    "profile": "spoken",
+    "sound_tags": [],
+    "language": "en",
+    "primary_metric": "wer",
+    "word_tokenization": "whitespace",
+    "wer": 0,
+    "cer": 0,
+    "false_speech": false,
+    "ref_words": 3,
+    "ref_chars": 10,
+    "char_edits": 0,
+    "substitutions": 0,
+    "insertions": 0,
+    "deletions": 0,
+    "primary_zero_edits": true,
+    "exact_match": true
+  },
+  "spoken_dmy": {
+    "profile": "spoken_dmy",
+    "sound_tags": [],
+    "language": "en",
+    "primary_metric": "wer",
+    "word_tokenization": "whitespace",
+    "wer": 0,
+    "cer": 0,
+    "false_speech": false,
+    "ref_words": 3,
+    "ref_chars": 10,
+    "char_edits": 0,
+    "substitutions": 0,
+    "insertions": 0,
+    "deletions": 0,
+    "primary_zero_edits": true,
+    "exact_match": true
+  }
+}

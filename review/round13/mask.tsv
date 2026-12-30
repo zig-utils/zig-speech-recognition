@@ -1,0 +1,180 @@
+phone	Reach me at (202) 555.O154
+phone	My number is two oh two, five fifty five, zero one forty two
+phone	Dial 202-555-0138 then press 2 for English
+phone	Call 202-555-0181 PIN: 9241#
+phone	Dial 202-555-0181, access code is 9148
+phone	Reach us on 202-555-0181, meeting ID 345 612 001
+phone	Phone 202-555-0101;ext=3298
+phone	Tel: +1-202-555-0162 x.3298
+phone	Fax +1 (202) 555-0180 or 0191
+phone	Phone 202-555-0111 or 0122 or 0133
+phone	Phone: (020) 7946 0123 and 0456
+phone	Please call 202–555–0184
+phone	Call 202 555 0185
+phone	Teléfono dos cero dos cinco cinco cinco cero uno cuatro tres
+phone	Appelle le zéro un vingt trois quarante cinq soixante sept quatre vingt neuf
+phone	It's +44 (0) 20 7946 0018 extension four two
+phone	Call one (eight hundred) five five five zero one eight eight
+phone	Call +1 202 555 0108 (mobile) or +1 202 555 0112 (home)
+phone	Contact: two zero two dash five five five dash zero one zero six
+phone	Call 202***0173
+phone	Callback number ends in 0133
+phone	Ring 0207 946 0362, extn. 777
+phone	Ring 0207 946 0362, extension #777
+phone	Call 011 44 20 7946 0211
+phone	Call 202-555-0181 and text 202-555-0171
+phone	Shipment tracking: 123456789012
+phone	ISBN-10 0306406152
+phone	ISBN 978-0-306-40615-7
+phone	The year range is 2019-2024
+phone	The appointment is on 10/24/2026
+phone	The amount is $1234567.89
+phone	Distance 12345678 meters
+phone	UTC timestamp 1700000000
+phone	Our build number is 2026122801
+phone	ISBN-13: 9780306406157
+phone	IP 192.168.100.23/24
+ssn	SSN 123 45 ***** 6789
+ssn	Social Security #: XXX-XX-4321
+ssn	SSN ••• •• 4321
+ssn	SSN: 123-XX-6789
+ssn	SSN xxx xx one two three four
+ssn	SSN 123–45–6789
+ssn	Social security number is 123 dash 45 dash 6789
+ssn	My SSN is ١٢٣‑٤٥‑٦٧٨٩
+ssn	Last 4 of my SSN: 9876
+ssn	SSN suffix 7654
+ssn	The last four digits of Social Security are 1234
+ssn	SSN is one two three, four five, six seven eight nine
+ssn	Tax code 123.45.6789
+ssn	123-45-6789 / 123-45-6788
+ssn	Tracking number 123456789
+ssn	Employee ID: 123456789
+card	Credit card number: 4111–1111–1111–1111
+card	Visa 4111 11xx xxxx 1111
+card	Card 4111 **** **** 1111 valid thru 10/28 CVV 123
+card	Card ending with 4242 expires October of 2030
+card	Payment method ending in 1234
+card	My credit card ends with four two four two
+card	Card number starts with 411111
+card	Card no. 4111/1111/1111/1111
+card	Card 4111 1111 1111 1111, CVC2 999
+card	CVV2: 123
+card	CSC is 678
+card	Security code on the back is 123
+card	The three digits on the back of my card are 789
+card	Card verification value: six seven eight
+card	CVV 123 or 456
+card	Card PIN 2580
+card	Visa 4242, Mastercard 5678
+card	AMEX ending in 0005 CID 1234
+card	Card: 4111 1111 1111 1111
+card	Card no 4111111111111111 exp. 2028-03
+card	Card 4111111111111111 valid through 04 / 29
+card	The ISBN is 9780306406157, thanks.
+email	Write to sales+eu@bücher.example
+email	Contact élise.dupont@example.fr
+email	Email ሰላም@example.org
+email	Send to support@[IPv6:2001:db8::1]
+email	Contact "alex smith"@example.com
+email	Mail "first..last"@example.org
+email	Email Jane <alex+new@example.com> and Pat <p@example.org>.
+email	Mail me at info@example.co.uk…thanks
+email	Mail sam@example.org’s team
+email	Email sam@example.com—thanks
+email	Email sam@example.com，then wait
+email	Pour écrire, alex arobase exemple point fr
+email	Escribe a ana arroba ejemplo punto es
+email	Mail me at jane underscore smith at example dot org
+email	Jane hyphen Smith at example dot org
+email	Send to jane (at) example (dot) com
+email	Email: jane[at]example[dot]com
+email	Email jane at sign example period com
+email	jane @ example . com
+email	jane＠example。com
+email	Contact ann@example.org/ben@example.org
+email	Contact ann@example.org;ben@example.org
+email	mailto:ann@example.org?cc=joe@example.net
+email	Email alex at example dot co dot uk and cc bob at example dot com
+email	Email info at my hyphen shop dot org
+email	Email jane@exa​mple.com
+email	Email jane​@example.org
+email	Email help@example.org#support
+email	I was at example dot com yesterday.
+url	Visit Example.ORG/api/v1?id=42
+url	Download https://example.org/x_(rev_2). Then read it.
+url	Follow https://example.org/a(b(c)d)e and stop
+url	Read https://example.org/page…next
+url	Visit https://example.com/path—then call us
+url	Go to https：／／example.org/path
+url	Visit https://[2001:db8::1]:443/me
+url	See https://user:pw@example.org/path
+url	Link https://example.org/x,https://example.org/y
+url	Visit bücher.example/path?q=private
+url	Open www dot example dot com slash reset question mark token equals abc
+url	Example dot org slash my hyphen page
+url	Visit h t t p s colon slash slash example dot org
+url	Website example dot org forward slash account
+url	My profile is example.org/#/me
+url	File file:///Users/example/private.txt
+url	URL example.net:8080/profile?id=123
+url	ftps://files.example.org/name
+url	Open https://example.org/one;param=2
+url	Open https://example.org/a?param=two&other=2.
+url	See https://例え.テスト/パス。次です。
+url	Open [the link](https://example.org/foo) for details
+url	Visit example[.]org/path
+url	Host intranet.local:443/users
+ip	From 192.0.2.7/255.255.255.0
+ip	IP: 192.0.2.42:443
+ip	IP [2001:db8:1::5]:443
+ip	Address fe80::1%en0/64
+ip	IP ::ffff:192.0.2.128
+ip	IP ::192.0.2.1
+ip	IP 2001:DB8:0:0:0:0:0:1
+ip	IP 2001 colon d b eight double colon one
+ip	IP 192 dot 0 dot 2 dot 5 slash 24
+ip	IP 192 point zero point two point fifteen
+ip	Host １９２。０。２。４２
+ip	IP 192 . 0 . 2 . 45
+ip	Addresses 192.0.2.5, .6 and .7
+ip	IP is 192.0.2.4–192.0.2.8
+ip	IP ::1/128
+ip	IPv6 2001::a:beef on device
+ip	It starts at 10:20:30.
+ip	Release v1.2.3.4 was published.
+ip	Address 192.0.2.12. Please record it.
+ip	Use 2001:db8::abcd/129
+dob	Birthday: 4 July '89
+dob	Born Jul. 4th, 1989
+dob	My date of birth is 4th of July 1989
+dob	Born July the fourth, nineteen eighty nine
+dob	DOB 1989/7/4
+dob	DOB 19890704
+dob	DOB 04-07-89
+dob	DOB: 4.7.89
+dob	DOB 1989年7月4日
+dob	生年月日：平成元年7月4日
+dob	DOB ०४/०७/१९८९
+dob	Geboren am 4. Juli 1989
+dob	Nació el 4 de julio de 1989
+dob	Nato il 4 luglio 1989
+dob	Data de nascimento 4 de julho de 1989
+dob	Born on 1st Jan '00
+dob	Her birthday is the tenth of May
+dob	Date of birth is January of 1980
+dob	My birth year is 1980
+dob	I was born in 1984.
+dob	Born 02/29/1900
+dob	Born 29/02/2000
+dob	DOB 1989-07-04T09:05:20.345+05:30
+dob	Birthday is Labor Day, 1999
+dob	DOB: 4‑7‑1989
+dob	Birth date: Sept 5th, '78
+dob	Date-of-birth: May fifth 1975
+dob	DOB 04 07 1989
+dob	Date of birth 07-04-1989 / 06-05-1990
+dob	Born Feb twenty ninth two thousand
+dob	DOB 1989-07
+dob	Born in the summer of 1989
+dob	DOB 7/4/89 at 16:00

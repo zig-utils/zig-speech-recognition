@@ -1,0 +1,96 @@
+{
+  "speech": {
+    "total": 260,
+    "exact": 190,
+    "prior_exact": 189,
+    "warned_errors": 69,
+    "warned_correct": 137,
+    "empty": 0
+  },
+  "boundaries": {
+    "total": 12,
+    "exact": 8,
+    "prior_exact": 2,
+    "warned_errors": 4,
+    "warned_correct": 8,
+    "empty": 0
+  },
+  "groups": {
+    "clauses": {
+      "total": 6,
+      "exact": 4,
+      "prior_exact": 4,
+      "warned_errors": 2,
+      "warned_correct": 4,
+      "empty": 0
+    },
+    "novel": {
+      "total": 70,
+      "exact": 47,
+      "prior_exact": 46,
+      "warned_errors": 23,
+      "warned_correct": 46,
+      "empty": 0
+    },
+    "pairs": {
+      "total": 20,
+      "exact": 17,
+      "prior_exact": 17,
+      "warned_errors": 2,
+      "warned_correct": 11,
+      "empty": 0
+    },
+    "polarity": {
+      "total": 60,
+      "exact": 40,
+      "prior_exact": 40,
+      "warned_errors": 20,
+      "warned_correct": 11,
+      "empty": 0
+    },
+    "prompt": {
+      "total": 10,
+      "exact": 8,
+      "prior_exact": 8,
+      "warned_errors": 2,
+      "warned_correct": 3,
+      "empty": 0
+    },
+    "single": {
+      "total": 94,
+      "exact": 74,
+      "prior_exact": 74,
+      "warned_errors": 20,
+      "warned_correct": 62,
+      "empty": 0
+    }
+  },
+  "streaming": {
+    "trials": 21,
+    "first_confirmation_changes": [],
+    "text_changes": []
+  },
+  "mixed_turns": {
+    "matches": 5,
+    "changed": 0
+  },
+  "reference": {
+    "matches": 40,
+    "mismatched_rows": [
+      31,
+      32
+    ],
+    "speaker_patterns": 5
+  },
+  "beat_matches": 16,
+  "continuous": {
+    "regions": 28,
+    "before_bytes": 1939200,
+    "after_bytes": 1244800
+  },
+  "rapid": {
+    "regions": 60,
+    "before_bytes": 7854080,
+    "after_bytes": 853760
+  }
+}
