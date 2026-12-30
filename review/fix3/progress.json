@@ -1,0 +1,722 @@
+[
+  {
+    "rank": 1,
+    "priority": "P0",
+    "title": "Mask the exact text that will be published",
+    "commit": "6f328e4"
+  },
+  {
+    "rank": 2,
+    "priority": "P0",
+    "title": "Correct negative ALAC predictor adaptation",
+    "commit": "dfb25a8"
+  },
+  {
+    "rank": 3,
+    "priority": "P0",
+    "title": "Correct ALAC zero-run sign handling",
+    "commit": "dfb25a8"
+  },
+  {
+    "rank": 4,
+    "priority": "P1",
+    "title": "Read all chained Ogg links",
+    "commit": "c8da34b"
+  },
+  {
+    "rank": 5,
+    "priority": "P1",
+    "title": "Recover unfinished live decodes",
+    "commit": "2883d6a"
+  },
+  {
+    "rank": 6,
+    "priority": "P1",
+    "title": "Preserve quiet speech in live mode",
+    "commit": "8c46870"
+  },
+  {
+    "rank": 7,
+    "priority": "P1",
+    "title": "Suppress hallucinations on silent tails",
+    "commit": "308c195"
+  },
+  {
+    "rank": 8,
+    "priority": "P1",
+    "title": "Protect variable-length card numbers",
+    "commit": "6f328e4"
+  },
+  {
+    "rank": 9,
+    "priority": "P1",
+    "title": "Reject unsupported Moonshine translation",
+    "commit": "5c0489b"
+  },
+  {
+    "rank": 10,
+    "priority": "P1",
+    "title": "Honor MP4 edit lists and encoder delay",
+    "commit": "a970d5c"
+  },
+  {
+    "rank": 11,
+    "priority": "P1",
+    "title": "Decode fragmented MP4 from bytes",
+    "commit": "a970d5c"
+  },
+  {
+    "rank": 12,
+    "priority": "P1",
+    "title": "Keep undecided words across rotation",
+    "commit": "2d51eda"
+  },
+  {
+    "rank": 13,
+    "priority": "P1",
+    "title": "Publish redacted segments as soon as safe",
+    "commit": "bfc5c0b"
+  },
+  {
+    "rank": 14,
+    "priority": "P1",
+    "title": "Avoid two-window waits without VAD",
+    "commit": "0ed7953"
+  },
+  {
+    "rank": 15,
+    "priority": "P1",
+    "title": "Advance VAD before the next full window",
+    "commit": "2085951"
+  },
+  {
+    "rank": 16,
+    "priority": "P1",
+    "title": "Remove the 30-second preprocessing barrier",
+    "commit": "0ed7953"
+  },
+  {
+    "rank": 17,
+    "priority": "P1",
+    "title": "Recover audio after a repetition stop",
+    "commit": "369262d"
+  },
+  {
+    "rank": 18,
+    "priority": "P1",
+    "title": "Handle unusable timestamp advances",
+    "commit": "369262d"
+  },
+  {
+    "rank": 19,
+    "priority": "P1",
+    "title": "Interrupt a blocked MP4 pipe read",
+    "commit": "d3c2d2c"
+  },
+  {
+    "rank": 20,
+    "priority": "P1",
+    "title": "Stop on live output failure",
+    "commit": "57e2647"
+  },
+  {
+    "rank": 21,
+    "priority": "P1",
+    "title": "Define recovery after a failed live push",
+    "commit": "8c46870"
+  },
+  {
+    "rank": 22,
+    "priority": "P1",
+    "title": "Bound the private text suffix",
+    "commit": "bfc5c0b"
+  },
+  {
+    "rank": 23,
+    "priority": "P1",
+    "title": "Limit aggregate upload memory",
+    "commit": "78d7184"
+  },
+  {
+    "rank": 24,
+    "priority": "P1",
+    "title": "Accept incremental HTTP audio uploads",
+    "commit": "81a1154"
+  },
+  {
+    "rank": 25,
+    "priority": "P1",
+    "title": "Offer bounded SSE completion",
+    "commit": "3ca4542"
+  },
+  {
+    "rank": 26,
+    "priority": "P1",
+    "title": "Bound Ogg packet scratch on byte input",
+    "commit": "c8da34b"
+  },
+  {
+    "rank": 27,
+    "priority": "P1",
+    "title": "Detect disconnects before first output",
+    "commit": "3ca4542"
+  },
+  {
+    "rank": 28,
+    "priority": "P1",
+    "title": "Apply backpressure to SSE bursts",
+    "commit": "3ca4542"
+  },
+  {
+    "rank": 29,
+    "priority": "P1",
+    "title": "Keep SSE deltas consistent with final text",
+    "commit": "daedec8"
+  },
+  {
+    "rank": 30,
+    "priority": "P1",
+    "title": "Continue into hybrid MP4 fragments",
+    "commit": "a970d5c"
+  },
+  {
+    "rank": 31,
+    "priority": "P1",
+    "title": "Apply speaker counts at recording scope",
+    "commit": "e6e28c9"
+  },
+  {
+    "rank": 32,
+    "priority": "P1",
+    "title": "Reuse alignment caches and scratch",
+    "commit": "7f4431c"
+  },
+  {
+    "rank": 33,
+    "priority": "P1",
+    "title": "Reuse draft decoder state",
+    "commit": "7f4431c"
+  },
+  {
+    "rank": 34,
+    "priority": "P1",
+    "title": "Retain bounded beam scratch",
+    "commit": "7f4431c"
+  },
+  {
+    "rank": 35,
+    "priority": "P2",
+    "title": "Honor short speech bursts on flush",
+    "commit": "8c46870"
+  },
+  {
+    "rank": 36,
+    "priority": "P2",
+    "title": "Honor Moonshine language and search requests",
+    "commit": "5c0489b"
+  },
+  {
+    "rank": 37,
+    "priority": "P2",
+    "title": "Reject zero token budgets",
+    "commit": "369262d"
+  },
+  {
+    "rank": 38,
+    "priority": "P2",
+    "title": "Stabilize cuts around 30 seconds",
+    "commit": "2085951"
+  },
+  {
+    "rank": 39,
+    "priority": "P2",
+    "title": "Use independent lossless audio references",
+    "commit": "dfb25a8"
+  },
+  {
+    "rank": 40,
+    "priority": "P2",
+    "title": "Stabilize the first post-slide hypothesis",
+    "commit": "2d51eda"
+  },
+  {
+    "rank": 41,
+    "priority": "P2",
+    "title": "Report unavailable Moonshine annotations",
+    "commit": "5c0489b"
+  },
+  {
+    "rank": 42,
+    "priority": "P2",
+    "title": "Trim final WebM Opus padding",
+    "commit": "e518448"
+  },
+  {
+    "rank": 43,
+    "priority": "P2",
+    "title": "Carry long VAD onsets across trims",
+    "commit": "2085951"
+  },
+  {
+    "rank": 44,
+    "priority": "P2",
+    "title": "Define language switching across windows",
+    "commit": "308c195"
+  },
+  {
+    "rank": 45,
+    "priority": "P2",
+    "title": "Limit repeated work on live observations",
+    "commit": "2d51eda"
+  },
+  {
+    "rank": 46,
+    "priority": "P2",
+    "title": "Reuse Mel and encoder output storage",
+    "commit": "d38d7a9"
+  },
+  {
+    "rank": 47,
+    "priority": "P2",
+    "title": "Budget decoded duration as well as bytes",
+    "commit": "3ca4542"
+  },
+  {
+    "rank": 48,
+    "priority": "P2",
+    "title": "Offer a temporary storage budget",
+    "commit": "20b3091"
+  },
+  {
+    "rank": 49,
+    "priority": "P2",
+    "title": "Protect live updates across FFI allocation failure",
+    "commit": "76ff09b"
+  },
+  {
+    "rank": 50,
+    "priority": "P2",
+    "title": "Preserve fragment timeline gaps",
+    "commit": "565aace"
+  },
+  {
+    "rank": 51,
+    "priority": "P2",
+    "title": "Share WebM delay and gain semantics",
+    "commit": "e518448"
+  },
+  {
+    "rank": 52,
+    "priority": "P2",
+    "title": "Validate advertised AAC profiles",
+    "commit": "a970d5c"
+  },
+  {
+    "rank": 53,
+    "priority": "P2",
+    "title": "Bound Whisper cancellation latency",
+    "commit": "d38d7a9"
+  },
+  {
+    "rank": 54,
+    "priority": "P2",
+    "title": "Cancel Moonshine inside retries",
+    "commit": "ba450cb"
+  },
+  {
+    "rank": 55,
+    "priority": "P2",
+    "title": "Schedule concurrent inference fairly",
+    "commit": "3ca4542"
+  },
+  {
+    "rank": 56,
+    "priority": "P2",
+    "title": "Identify approximate word timing",
+    "commit": "2eb38a1"
+  },
+  {
+    "rank": 57,
+    "priority": "P2",
+    "title": "Preserve usable word durations at cuts",
+    "commit": "2eb38a1"
+  },
+  {
+    "rank": 58,
+    "priority": "P2",
+    "title": "Exclude failed hypotheses from history",
+    "commit": "369262d"
+  },
+  {
+    "rank": 59,
+    "priority": "P2",
+    "title": "Keep prompts consistent with confirmed text",
+    "commit": "2d51eda"
+  },
+  {
+    "rank": 60,
+    "priority": "P2",
+    "title": "Require evidence before discarding revisions",
+    "commit": "2d51eda"
+  },
+  {
+    "rank": 61,
+    "priority": "P2",
+    "title": "Expose beam exhaustion despite early endings",
+    "commit": "369262d"
+  },
+  {
+    "rank": 62,
+    "priority": "P2",
+    "title": "Protect speech during downmix",
+    "commit": "a1459ea"
+  },
+  {
+    "rank": 63,
+    "priority": "P2",
+    "title": "Cancel during non-audio metadata skips",
+    "commit": "11f7ce3"
+  },
+  {
+    "rank": 64,
+    "priority": "P2",
+    "title": "Capture only useful alignment rows",
+    "commit": "7f4431c"
+  },
+  {
+    "rank": 65,
+    "priority": "P2",
+    "title": "Reuse Moonshine workspaces across retries",
+    "commit": "ba450cb"
+  },
+  {
+    "rank": 66,
+    "priority": "P2",
+    "title": "Expose incremental encoded input through FFI",
+    "commit": "f51ed10"
+  },
+  {
+    "rank": 67,
+    "priority": "P2",
+    "title": "Expose live privacy controls in C and Bun",
+    "commit": "76ff09b"
+  },
+  {
+    "rank": 68,
+    "priority": "P2",
+    "title": "Avoid duplicate native and JSON results",
+    "commit": "bd27a30"
+  },
+  {
+    "rank": 69,
+    "priority": "P2",
+    "title": "Stop cloning unchanged tentative text",
+    "commit": "8c46870"
+  },
+  {
+    "rank": 70,
+    "priority": "P2",
+    "title": "Resolve speaker identities jointly",
+    "commit": "e6e28c9"
+  },
+  {
+    "rank": 71,
+    "priority": "P2",
+    "title": "Bound cross-cache replacement traffic",
+    "commit": "308c195"
+  },
+  {
+    "rank": 72,
+    "priority": "P2",
+    "title": "Reuse features after timestamp rewinds",
+    "commit": "d38d7a9"
+  },
+  {
+    "rank": 73,
+    "priority": "P2",
+    "title": "Share workers across independent requests",
+    "commit": "92022b6"
+  },
+  {
+    "rank": 74,
+    "priority": "P2",
+    "title": "Reduce Metal synchronization and copies",
+    "commit": "61ed5ae"
+  },
+  {
+    "rank": 75,
+    "priority": "P2",
+    "title": "Batch best-of candidates within a budget",
+    "commit": "25ce9eb"
+  },
+  {
+    "rank": 76,
+    "priority": "P2",
+    "title": "Unify short-clip duration decisions",
+    "commit": "2085951"
+  },
+  {
+    "rank": 77,
+    "priority": "P2",
+    "title": "Keep the noise estimate stable at seams",
+    "commit": "2085951"
+  },
+  {
+    "rank": 78,
+    "priority": "P2",
+    "title": "Report undetected language on silence",
+    "commit": "308c195"
+  },
+  {
+    "rank": 79,
+    "priority": "P2",
+    "title": "Match contacts with ASR spacing",
+    "commit": "6f328e4"
+  },
+  {
+    "rank": 80,
+    "priority": "P2",
+    "title": "Resolve implicit fragment offsets",
+    "commit": "565aace"
+  },
+  {
+    "rank": 81,
+    "priority": "P2",
+    "title": "Support compact MP4 size tables and description changes",
+    "commit": "9688788"
+  },
+  {
+    "rank": 82,
+    "priority": "P2",
+    "title": "Decode laced WebM packets",
+    "commit": "e518448"
+  },
+  {
+    "rank": 83,
+    "priority": "P2",
+    "title": "Preserve WebM timecode gaps",
+    "commit": "e518448"
+  },
+  {
+    "rank": 84,
+    "priority": "P2",
+    "title": "Reconcile short Vorbis clip timing",
+    "commit": "53794af"
+  },
+  {
+    "rank": 85,
+    "priority": "P2",
+    "title": "Distinguish incomplete Ogg streams",
+    "commit": "c8da34b"
+  },
+  {
+    "rank": 86,
+    "priority": "P2",
+    "title": "Page large MP4 indexes",
+    "commit": "dd9e3a6"
+  },
+  {
+    "rank": 87,
+    "priority": "P2",
+    "title": "Validate saved MP4 payload extents",
+    "commit": "20b3091"
+  },
+  {
+    "rank": 88,
+    "priority": "P2",
+    "title": "Close the remaining POSIX creation gap",
+    "commit": "4186090"
+  },
+  {
+    "rank": 89,
+    "priority": "P2",
+    "title": "Handle multiple WAV payloads",
+    "commit": "a1459ea"
+  },
+  {
+    "rank": 90,
+    "priority": "P2",
+    "title": "Interpret extended WAV formats consistently",
+    "commit": "a1459ea"
+  },
+  {
+    "rank": 91,
+    "priority": "P2",
+    "title": "Refine short speaker turns",
+    "commit": "e6e28c9"
+  },
+  {
+    "rank": 92,
+    "priority": "P2",
+    "title": "Validate stream options before reading",
+    "commit": "5c0489b"
+  },
+  {
+    "rank": 93,
+    "priority": "P2",
+    "title": "Separate waiting time from compute",
+    "commit": "7f26081"
+  },
+  {
+    "rank": 94,
+    "priority": "P2",
+    "title": "Distinguish delivery from successful inference",
+    "commit": "3ca4542"
+  },
+  {
+    "rank": 95,
+    "priority": "P2",
+    "title": "Offer nonblocking Bun inference",
+    "commit": "bb7f7ba"
+  },
+  {
+    "rank": 96,
+    "priority": "P2",
+    "title": "Prevent elapsed-time narrowing overflow",
+    "commit": "7f26081"
+  },
+  {
+    "rank": 97,
+    "priority": "P2",
+    "title": "Benchmark streaming behavior in CI",
+    "commit": "9262e12"
+  },
+  {
+    "rank": 98,
+    "priority": "P3",
+    "title": "Reduce duplicate sample validation",
+    "commit": "7f26081"
+  },
+  {
+    "rank": 99,
+    "priority": "P3",
+    "title": "Vectorize live multichannel conversion",
+    "commit": "16f024d"
+  },
+  {
+    "rank": 100,
+    "priority": "P3",
+    "title": "Reuse live PCM conversion storage",
+    "commit": "16f024d"
+  },
+  {
+    "rank": 101,
+    "priority": "P3",
+    "title": "Cache repeating resampler phases",
+    "commit": "16f024d"
+  },
+  {
+    "rank": 102,
+    "priority": "P3",
+    "title": "Coalesce disk reads during MP4 replay",
+    "commit": "20b3091"
+  },
+  {
+    "rank": 103,
+    "priority": "P3",
+    "title": "Avoid premature cuts on flat energy",
+    "commit": "2085951"
+  },
+  {
+    "rank": 104,
+    "priority": "P3",
+    "title": "Expose the streaming Silero threshold",
+    "commit": "2085951"
+  },
+  {
+    "rank": 105,
+    "priority": "P3",
+    "title": "Preserve agreement history after a slide",
+    "commit": "2d51eda"
+  },
+  {
+    "rank": 106,
+    "priority": "P3",
+    "title": "Extend the continuous audio clock",
+    "commit": "76ff09b"
+  },
+  {
+    "rank": 107,
+    "priority": "P3",
+    "title": "Eliminate repeated quiet-window scans",
+    "commit": "8c46870"
+  },
+  {
+    "rank": 108,
+    "priority": "P3",
+    "title": "Bound prompt copying before concatenation",
+    "commit": "8c46870"
+  },
+  {
+    "rank": 109,
+    "priority": "P3",
+    "title": "Avoid repeated input compaction",
+    "commit": "16f024d"
+  },
+  {
+    "rank": 110,
+    "priority": "P3",
+    "title": "Select the intended audio track",
+    "commit": "9688788"
+  },
+  {
+    "rank": 111,
+    "priority": "P3",
+    "title": "Avoid full Ogg scans for prefix detection",
+    "commit": "53794af"
+  },
+  {
+    "rank": 112,
+    "priority": "P3",
+    "title": "Adapt speaker history across channel changes",
+    "commit": "e6e28c9"
+  },
+  {
+    "rank": 113,
+    "priority": "P3",
+    "title": "Explain inactive search parameters",
+    "commit": "f927a03"
+  },
+  {
+    "rank": 114,
+    "priority": "P3",
+    "title": "Control randomness across speech windows",
+    "commit": "25ce9eb"
+  },
+  {
+    "rank": 115,
+    "priority": "P3",
+    "title": "Reduce SSE thread and write overhead",
+    "commit": "3ca4542"
+  },
+  {
+    "rank": 116,
+    "priority": "P3",
+    "title": "Grow prompt workspaces geometrically",
+    "commit": "7f4431c"
+  },
+  {
+    "rank": 117,
+    "priority": "P3",
+    "title": "Stop recopying speculative history",
+    "commit": "7f4431c"
+  },
+  {
+    "rank": 118,
+    "priority": "P3",
+    "title": "Simplify same-length beam ranking",
+    "commit": "369262d"
+  },
+  {
+    "rank": 119,
+    "priority": "P3",
+    "title": "Reduce vocabulary passes during sampling",
+    "commit": "25ce9eb"
+  },
+  {
+    "rank": 120,
+    "priority": "P3",
+    "title": "Avoid retry seed collisions",
+    "commit": "25ce9eb"
+  }
+]

@@ -1,0 +1,1 @@
+{"synthetic":true,"block_ms":20,"source_stall_ms":10,"first_audio_ms":200,"first_wall_ns":13383000,"confirmed_audio_ms":400,"confirmation_delay_ms":200,"revisions":0,"peak_retained_bytes":447360,"allocated_bytes":473033,"allocations":280,"push_p95_ns":198916,"push_max_ns":819875}

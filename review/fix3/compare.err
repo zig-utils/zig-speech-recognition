@@ -1,0 +1,2 @@
+[in#0 @ 0x74a8c10000] failed to create or replace stream
+[f32le @ 0x7c88c11180] Application provided invalid, non monotonically increasing dts to muxer in stream 0: 79601 >= 79497

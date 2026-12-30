@@ -1,0 +1,47 @@
+thread 12762528 panic: integer overflow
+/Users/chris/Code/Libraries/zig-speech-recognition/src/audio/ingest.zig:546:44: 0x100cb371f in writeCompressed (ingress)
+            const block = remaining[0 .. n * channels];
+                                           ^
+/Users/chris/Code/Libraries/zig-speech-recognition/zig-pkg/zig_audio-0.1.1-0YRSCKRdHABryygsrcKnNt4ldRZ0dxYvsLTn0U_RRSrO/src/core/pcm_sink.zig:18:47: 0x100cb007b in write (ingress)
+        if (samples.len != 0) try self.writeFn(self.context, samples, format);
+                                              ^
+/Users/chris/Code/Libraries/zig-speech-recognition/zig-pkg/zig_audio-0.1.1-0YRSCKRdHABryygsrcKnNt4ldRZ0dxYvsLTn0U_RRSrO/src/codecs/aac_decoder.zig:2314:34: 0x100d64cdf in write (ingress)
+            try self.target.write(rest[0 .. count * fmt.channels], fmt);
+                                 ^
+/Users/chris/Code/Libraries/zig-speech-recognition/zig-pkg/zig_audio-0.1.1-0YRSCKRdHABryygsrcKnNt4ldRZ0dxYvsLTn0U_RRSrO/src/core/pcm_sink.zig:18:47: 0x100cb007b in write (ingress)
+        if (samples.len != 0) try self.writeFn(self.context, samples, format);
+                                              ^
+/Users/chris/Code/Libraries/zig-speech-recognition/zig-pkg/zig_audio-0.1.1-0YRSCKRdHABryygsrcKnNt4ldRZ0dxYvsLTn0U_RRSrO/src/codecs/aac_decoder.zig:2122:23: 0x100d61563 in decodeAlacFrames (ingress)
+        try sink.write(interleaved[0 .. frame_samples * cfg.channels], format);
+                      ^
+/Users/chris/Code/Libraries/zig-speech-recognition/zig-pkg/zig_audio-0.1.1-0YRSCKRdHABryygsrcKnNt4ldRZ0dxYvsLTn0U_RRSrO/src/codecs/aac_decoder.zig:2341:32: 0x100d5a58f in decodeTrack (ingress)
+        return decodeAlacFrames(allocator, cookie, &frames, sink);
+                               ^
+/Users/chris/Code/Libraries/zig-speech-recognition/zig-pkg/zig_audio-0.1.1-0YRSCKRdHABryygsrcKnNt4ldRZ0dxYvsLTn0U_RRSrO/src/codecs/aac_decoder.zig:2867:31: 0x100d4fb73 in readMovie (ingress)
+            return decodeTrack(a, track, &.{}, &stream, sink);
+                              ^
+/Users/chris/Code/Libraries/zig-speech-recognition/zig-pkg/zig_audio-0.1.1-0YRSCKRdHABryygsrcKnNt4ldRZ0dxYvsLTn0U_RRSrO/src/codecs/aac_decoder.zig:2843:21: 0x100d7d8b3 in decodeM4aFile (ingress)
+    return readMovie(a, &file.interface, file, null, sink);
+                    ^
+/Users/chris/Code/Libraries/zig-speech-recognition/src/audio/ingest.zig:277:51: 0x100d7cef7 in decodeBody (ingress)
+                    audio.codecs.aac.decodeM4aFile(a, file, sink)
+                                                  ^
+/Users/chris/Code/Libraries/zig-speech-recognition/src/audio/ingest.zig:237:31: 0x100d7adcf in decodeReader (ingress)
+        return self.decodeBody(a, reader, opts, target);
+                              ^
+/Users/chris/Code/Libraries/zig-speech-recognition/src/audio/ingest.zig:208:29: 0x100cb2833 in decodeInput (ingress)
+            src.decodeReader(a, seekable, opts, target);
+                            ^
+/Users/chris/Code/Libraries/zig-speech-recognition/src/audio/ingest.zig:811:84: 0x100cb2fbf in decodeFile (ingress)
+    return (FileSource{ .file = file, .io = io, .temp_dir = temp_dir }).decodeInput(allocator, opts, target, stat.kind == .file);
+                                                                                   ^
+/Users/chris/Code/Libraries/zig-speech-recognition/src/audio/ingest.zig:80:44: 0x100cb4d03 in stream (ingress)
+            .file => |f| _ = try decodeFile(a, f.io, f.path, .{}, target, f.temp_dir),
+                                           ^
+/Users/chris/Code/Libraries/zig-speech-recognition/review/round4/ingress.zig:18:18: 0x100cb5c57 in main (ingress)
+    source.stream(a, .{ .ctx = &sink, .write = Sink.send }) catch |e| {
+                 ^
+/Users/chris/.local/share/pantry/global/packages/ziglang.org/v0.17.1/lib/std/start.zig:827:30: 0x100cb631f in callMain (ingress)
+    return wrapMain(root.main(.{
+                             ^
+???:?:?: 0x1a00bcd7b in start (/usr/lib/dyld)
