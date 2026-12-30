@@ -97,6 +97,11 @@ pub fn build(b: *std.Build) void {
         .name = lib_name,
         .root_module = capiModule(b, target, optimize, lib_mod, strip),
     });
+    // On macOS the CLI's f128 parsers pull in Zig's compiler-rt archive.
+    // An optimized dylib can otherwise use libSystem for expf/log10f.
+    // Even a small change in those values can change quantized inputs and
+    // the chosen words. Use the same Mach-O archive member as the CLI.
+    if (target.result.os.tag == .macos) shared_lib.forceUndefinedSymbol("___divtf3");
     if (lto) shared_lib.lto = .full;
     const lib_step = b.step("lib", "Build static and shared C ABI libraries and install the header");
     lib_step.dependOn(&b.addInstallArtifact(static_lib, .{}).step);
@@ -167,14 +172,20 @@ pub fn build(b: *std.Build) void {
     }
 
     // Tests: library root (recursively testing all submodules), capi, server, main, plus strict C99 smoke test.
-    const test_step = b.step("test", "Run all tests");
+    const test_step = b.step("test", "Run Zig and C smoke tests");
+    const unit_step = b.step("test-unit", "Run Zig tests only (supports -Dtest-filter)");
+    const smoke_step = b.step("test-c", "Run the strict C99 smoke test against the static library");
+    test_step.dependOn(unit_step);
+    test_step.dependOn(smoke_step);
     const test_filters = b.option([]const []const u8, "test-filter", "Run only tests matching this filter") orelse &.{};
-    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lib_mod, .filters = test_filters })).step);
-    test_step.dependOn(&b.addRunArtifact(b.addTest(.{
+    const Suite = enum { all, library, capi, server, cli };
+    const suite = b.option(Suite, "test-suite", "Zig test root (all, library, capi, server, cli)") orelse .all;
+    if (suite == .all or suite == .library) unit_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = lib_mod, .filters = test_filters })).step);
+    if (suite == .all or suite == .capi) unit_step.dependOn(&b.addRunArtifact(b.addTest(.{
         .root_module = capiModule(b, target, optimize, lib_mod, strip),
         .filters = test_filters,
     })).step);
-    test_step.dependOn(&b.addRunArtifact(b.addTest(.{
+    if (suite == .all or suite == .server) unit_step.dependOn(&b.addRunArtifact(b.addTest(.{
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/server.zig"),
             .strip = strip,
@@ -191,7 +202,7 @@ pub fn build(b: *std.Build) void {
         }),
         .filters = test_filters,
     })).step);
-    test_step.dependOn(&b.addRunArtifact(b.addTest(.{
+    if (suite == .all or suite == .cli) unit_step.dependOn(&b.addRunArtifact(b.addTest(.{
         .root_module = exe_mod,
         .filters = test_filters,
     })).step);
@@ -203,7 +214,7 @@ pub fn build(b: *std.Build) void {
     c_smoke.root_module.addCSourceFile(.{ .file = b.path("tests/c/smoke.c"), .flags = &.{ "-std=c99", "-Wall", "-Wextra", "-Werror" } });
     c_smoke.root_module.addIncludePath(b.path("include"));
     c_smoke.root_module.linkLibrary(static_lib);
-    test_step.dependOn(&b.addRunArtifact(c_smoke).step);
+    smoke_step.dependOn(&b.addRunArtifact(c_smoke).step);
 
     // Deterministic fuzzing: `zig build fuzz -Dfuzz-iterations=20000 -Dfuzz-seed=1`.
     const fuzz_optimize: std.lang.Optimize = if (optimize == .debug) .safe else optimize;
@@ -215,6 +226,10 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("src/lib.zig"),
             .target = target,
             .optimize = fuzz_optimize,
+            .strip = strip,
+            .unwind_tables = unwind_tables,
+            .error_tracing = error_tracing,
+            .omit_frame_pointer = omit_frame_pointer,
             .imports = &.{
                 .{ .name = "audio", .module = fuzz_audio.module("audio") },
                 .{ .name = "mime", .module = fuzz_mime.module("mime") },
@@ -230,6 +245,10 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("tools/fuzz.zig"),
             .target = target,
             .optimize = fuzz_optimize,
+            .strip = strip,
+            .unwind_tables = unwind_tables,
+            .error_tracing = error_tracing,
+            .omit_frame_pointer = omit_frame_pointer,
             .imports = &.{
                 .{ .name = "speech", .module = fuzz_lib_mod },
                 .{ .name = "mime", .module = fuzz_mime.module("mime") },
