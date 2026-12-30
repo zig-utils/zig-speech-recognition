@@ -398,7 +398,9 @@ pub fn groupTokensIntoWords(
         defer allocator.free(durs);
         for (words.items, 0..) |w, i| durs[i] = w.end_ms -| w.start_ms;
         std.mem.sort(u32, durs, {}, std.sort.asc(u32));
-        const median_dur = @min(@as(u32, 700), durs[durs.len / 2]);
+        // @min with a compile-time 700 infers u10. Keep room for both
+        // multiplications when long, deliberate words set the median.
+        const median_dur: u32 = @min(700, durs[durs.len / 2]);
         const max_dur = 2 * median_dur;
         if (max_dur > 0) for (words.items, 0..) |*w, i| {
             if (w.end_ms -| w.start_ms <= max_dur) continue;
