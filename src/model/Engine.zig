@@ -572,6 +572,11 @@ fn englishOnly(a: std.mem.Allocator, sot: u32) ![]LanguageProb {
 /// Shared by the CLI, HTTP and C interfaces after decoding audio to 16 kHz.
 pub fn detectLanguagePcm(a: std.mem.Allocator, model: *const WhisperModel, pcm: []const f32, threads: usize) ![]LanguageProb {
     if (pcm.len == 0) return error.AudioTooShort;
+    return detectSpeech(a, model, pcm, threads, null);
+}
+pub fn detectSpeech(a: std.mem.Allocator, model: *const WhisperModel, pcm: []const f32, threads: usize, cancelled: ?*const std.atomic.Value(bool)) ![]LanguageProb {
+    if (cancelled) |flag| if (flag.load(.acquire)) return error.Cancelled;
+    if (pcm.len == 0) return a.dupe(LanguageProb, &.{.{ .code = "und", .prob = 0, .token_id = 0 }});
     const sp = model.tokenizer.special;
     if (!sp.is_multilingual or sp.n_langs == 0) return englishOnly(a, sp.sot);
     const h = model.hparams;
@@ -579,12 +584,18 @@ pub fn detectLanguagePcm(a: std.mem.Allocator, model: *const WhisperModel, pcm: 
     const ctx = if (n < 26 * 16000) @min(@as(usize, h.n_audio_ctx), @max(150, n / 320 + 100)) else h.n_audio_ctx;
     const mel = try model.logMel(a, pcm[0..n], ctx * 2, threads);
     defer mel.deinit(a);
-    const enc = try encodeMel(a, model, mel.data, mel.n_frames, ctx, threads);
+    if (cancelled) |flag| if (flag.load(.acquire)) return error.Cancelled;
+    var encoder = EncodeWorkspace{ .cancelled = cancelled };
+    defer encoder.deinit(a);
+    const enc = try encodeMelWithWorkspace(a, &encoder, model, mel.data, mel.n_frames, ctx, threads);
     defer enc.deinit(a);
+    if (cancelled) |flag| if (flag.load(.acquire)) return error.Cancelled;
     var kv = try CrossKVCache.init(a, h.n_text_layer, enc.enc_len, h.n_text_state);
     defer kv.deinit(a);
+    if (cancelled) |flag| if (flag.load(.acquire)) return error.Cancelled;
     precomputeCrossKV(model, &enc, &kv, threads);
-    return detectLanguage(a, model, &kv, threads);
+    if (cancelled) |flag| if (flag.load(.acquire)) return error.Cancelled;
+    return detectWithCancellation(a, model, &kv, threads, cancelled);
 }
 
 /// Returns sorted descending `LanguageProb` list (caller frees slice).
@@ -594,6 +605,10 @@ pub fn detectLanguage(
     cross_kv: *const CrossKVCache,
     n_threads: usize,
 ) ![]LanguageProb {
+    return detectWithCancellation(allocator, model, cross_kv, n_threads, null);
+}
+
+fn detectWithCancellation(allocator: std.mem.Allocator, model: *const WhisperModel, cross_kv: *const CrossKVCache, n_threads: usize, cancelled: ?*const std.atomic.Value(bool)) ![]LanguageProb {
     const sp = model.tokenizer.special;
     if (!sp.is_multilingual or sp.n_langs == 0) {
         return englishOnly(allocator, sp.sot);
@@ -602,7 +617,7 @@ pub fn detectLanguage(
     const d_model: usize = model.hparams.n_text_state;
     var self_kv = try SelfKVCache.init(allocator, model.hparams.n_text_layer, 4, d_model);
     defer self_kv.deinit(allocator);
-    var ws: DecodeWorkspace = .{};
+    var ws: DecodeWorkspace = .{ .cancelled = cancelled };
     defer ws.deinit(allocator);
 
     const sot_tok = [_]u32{sp.sot};
