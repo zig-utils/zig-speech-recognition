@@ -6,9 +6,40 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      controls_run:
+        description: 'Optional run containing the tiny-en-q8 artifact for macOS voice controls'
+        required: false
+      corpus_run:
+        description: 'Run ID containing the consented corpus artifact (blank skips quality)'
+        required: false
+        type: string
+      quality_mode:
+        description: 'Measure a baseline or require an existing one'
+        type: choice
+        options: [check, measure]
+        default: check
+      repeats:
+        description: 'Timed repeats per clip (1 to 100)'
+        type: string
+        default: '1'
+      p95_ratio:
+        description: 'Optional p95 ratio ceiling, check mode with at least 20 observations per language'
+        type: string
+      compare_context:
+        description: 'Compare paired full-context decodes'
+        type: boolean
+        default: false
+      speakers:
+        description: 'Blank skips speaker checks, 0 automatic, 1 to 1024 fixed'
+        type: string
+      prompt_language:
+        description: 'Pass reference languages to the recognizer'
+        type: boolean
+        default: false
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
   cancel-in-progress: true
 
 env:
@@ -24,6 +55,7 @@ jobs:
       - uses: oven-sh/setup-bun@v2
       - run: bun scripts/check-pin.ts
       - run: bun scripts/formats.ts --check
+      - run: python3 tests/distribution.py
       - name: No tracked executable binaries
         run: |
           bad=$(git ls-files -z | xargs -0 file --mime-type | grep -E 'application/(x-mach-binary|x-executable|x-pie-executable|x-sharedlib|x-dosexec)' || true)
@@ -44,16 +76,24 @@ jobs:
           # Never restore a cached compiler runtime from a different build graph.
           cache-key: ${{ hashFiles('build.zig', 'build.zig.zon', '.github/workflows/ci.yml', 'src/**/*.zig') }}
       - uses: oven-sh/setup-bun@v2
+      - run: bun scripts/check-pin.ts --compiler
       - run: zig build
       - run: zig build lib -Doptimize=fast
-      - run: bun test ts
+      - run: bun test ./ts
       - run: bun tests/integration.ts
       - run: zig build test --summary all
       - run: zig build test -Doptimize=safe
       - run: zig build fuzz -Dfuzz-iterations=20000
       - name: Compare Apple kernels with scalar matrix products
         if: runner.os == 'macOS'
-        run: zig build test -Daccelerate=true -Dmetal=true -Dtest-filter="Apple backend parity" --summary all
+        run: |
+          set -eo pipefail
+          zig build test-unit -Dtest-suite=library -Daccelerate=true -Dmetal=true \
+            -Dtest-filter="Apple backend parity" -Dtest-filter="a reused matrix address" \
+            -Dtest-filter="Accelerate packing" --summary all 2>&1 | tee apple-parity.log
+          grep -q 'Accelerate SGEMM parity passed' apple-parity.log
+          grep -q 'Metal F32 parity passed' apple-parity.log
+          grep -q '4/4 tests passed' apple-parity.log
 
   variants:
     name: CPU variant ${{ matrix.cpu }}
@@ -73,6 +113,8 @@ jobs:
       - uses: mlugg/setup-zig@v2
         with:
           version: ${{ env.ZIG_VERSION }}
+      - uses: oven-sh/setup-bun@v2
+      - run: bun scripts/check-pin.ts --compiler
       - run: zig build lib -Dtarget=${{ matrix.target }} -Dcpu=${{ matrix.mcpu }} -Doptimize=fast
       - name: Run tests where the runner supports the variant
         run: |
@@ -91,6 +133,8 @@ jobs:
       - uses: mlugg/setup-zig@v2
         with:
           version: ${{ env.ZIG_VERSION }}
+      - uses: oven-sh/setup-bun@v2
+      - run: bun scripts/check-pin.ts --compiler
       - run: zig build -Doptimize=fast -Dtarget=${{ matrix.target }}
       - run: zig build lib -Doptimize=fast -Dtarget=${{ matrix.target }}
 
@@ -102,6 +146,8 @@ jobs:
       - uses: mlugg/setup-zig@v2
         with:
           version: ${{ env.ZIG_VERSION }}
+      - uses: oven-sh/setup-bun@v2
+      - run: bun scripts/check-pin.ts --compiler
       - run: zig build bench -- zig-out/bench.json
       - uses: actions/upload-artifact@v7
         with:
@@ -118,4 +164,122 @@ jobs:
       - uses: mlugg/setup-zig@v2
         with:
           version: ${{ env.ZIG_VERSION }}
+      - uses: oven-sh/setup-bun@v2
+      - run: bun scripts/check-pin.ts --compiler
       - run: zig fmt --check build.zig build.zig.zon src tools bench
+
+  voice-controls:
+    if: github.event_name == 'workflow_dispatch' && inputs.controls_run != ''
+    runs-on: macos-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v6
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/download-artifact@v7
+        with:
+          name: tiny-en-q8
+          path: voice-fixture
+          run-id: ${{ inputs.controls_run }}
+          github-token: ${{ github.token }}
+      - name: Check model and installed voices
+        env:
+          MODEL_SHA: ${{ vars.TINY_EN_Q8_SHA256 }}
+        run: |
+          test -n "$MODEL_SHA"
+          echo "$MODEL_SHA  voice-fixture/ggml-tiny.en-q8_0.bin" | shasum -a 256 -c -
+          say -v '?' > voices.txt
+          for voice in Samantha Daniel Karen; do grep -q "^$voice " voices.txt || exit 1; done
+          command -v ffmpeg || brew install ffmpeg
+      - run: zig build install lib -Doptimize=fast
+      - name: Compare CLI, file and PCM recognition
+        run: bun tests/recognition-parity.ts voice-fixture/ggml-tiny.en-q8_0.bin > parity.jsonl
+      - run: ASR_EXTENDED_CONTROLS=1 bun tests/speech-controls.ts voice-fixture/ggml-tiny.en-q8_0.bin > controls.jsonl
+      - name: Measure command rhythm and recovery
+        run: ASR_RHYTHM_EXTENDED=1 bun tests/rhythm-controls.ts voice-fixture/ggml-tiny.en-q8_0.bin > rhythm.jsonl
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: voice-controls
+          path: |
+            controls.jsonl
+            parity.jsonl
+            rhythm.jsonl
+            voices.txt
+
+  speech-quality:
+    if: github.event_name == 'workflow_dispatch' && inputs.corpus_run != ''
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate the selected corpus
+        env:
+          MODE: ${{ inputs.quality_mode }}
+          REPEATS: ${{ inputs.repeats }}
+          BUDGET: ${{ inputs.p95_ratio }}
+          SPEAKERS: ${{ inputs.speakers }}
+          CORPUS_VERSION: ${{ vars.ASR_CORPUS_VERSION }}
+          CORPUS_RUN: ${{ inputs.corpus_run }}
+        run: |
+          [[ "$CORPUS_VERSION" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ && "$CORPUS_RUN" =~ ^[0-9]+$ ]] || {
+            echo "Set ASR_CORPUS_VERSION and supply a numeric artifact run ID"
+            exit 1
+          }
+          [[ "$REPEATS" =~ ^([1-9][0-9]?|100)$ ]] || exit 1
+          if [[ -n "$SPEAKERS" ]]; then
+            [[ "$SPEAKERS" =~ ^[0-9]{1,4}$ ]] && ((10#$SPEAKERS <= 1024)) || exit 1
+          fi
+          [[ "$MODE" == measure || "$MODE" == check ]] || exit 1
+          if [[ -n "$BUDGET" ]]; then
+            [[ "$MODE" == check && "$REPEATS" -ge 3 ]] || exit 1
+            python3 -c 'import math, os; v=float(os.environ["BUDGET"]); assert math.isfinite(v) and v>=1'
+          fi
+      - uses: actions/checkout@v6
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+      - uses: oven-sh/setup-bun@v2
+      - run: bun scripts/check-pin.ts --compiler
+      - run: zig build -Doptimize=fast
+      - uses: actions/download-artifact@v7
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.corpus_run }}
+          name: asr-corpus-${{ vars.ASR_CORPUS_VERSION }}
+          path: corpus/${{ vars.ASR_CORPUS_VERSION }}
+      - name: Evaluate versioned consented corpus
+        env:
+          ASR_REPEATS: ${{ inputs.repeats }}
+          BUDGET: ${{ inputs.p95_ratio }}
+          SPEAKERS: ${{ inputs.speakers }}
+          ASR_COMPARE_CONTEXT: ${{ inputs.compare_context && '1' || '0' }}
+          ASR_PROMPT_LANGUAGE: ${{ inputs.prompt_language && '1' || '0' }}
+          CORPUS_VERSION: ${{ vars.ASR_CORPUS_VERSION }}
+        run: |
+          [[ "$ASR_REPEATS" =~ ^([1-9][0-9]?|100)$ ]] || exit 1
+          if [[ -n "$BUDGET" ]]; then export ASR_P95_BUDGET="$BUDGET"; fi
+          if [[ -n "$SPEAKERS" ]]; then
+            [[ "$SPEAKERS" =~ ^[0-9]+$ ]] || exit 1
+            export ASR_SPEAKERS="$SPEAKERS"
+          fi
+          dir="corpus/$CORPUS_VERSION"
+          for file in manifest.tsv model.bin; do
+            test -s "$dir/$file" || { echo "Missing $dir/$file"; exit 1; }
+          done
+          args=("$dir/manifest.tsv" "$dir/model.bin")
+          if [[ "${{ inputs.quality_mode }}" == check ]]; then
+            test -s "$dir/baseline.json" || { echo "Check mode requires baseline.json"; exit 1; }
+            args+=("$dir/baseline.json")
+          fi
+          bun scripts/corpus.ts "${args[@]}" > quality.json
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: speech-quality
+          path: quality.json
