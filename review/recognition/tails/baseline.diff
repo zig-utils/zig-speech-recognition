@@ -1,0 +1,463 @@
+--- a/src/decode/Transcriber.zig
++++ b/src/decode/Transcriber.zig
+@@ -755,97 +755,13 @@
+         if (plain.incomplete() or plain.failed_quality or !sameWords(candidate.text, plain.text)) return null;
+         keep = true;
+         self.stats.lexical_revisions += 1;
+-        return candidate;
+-    }
+-
+-    // The acoustic pattern authorizes a search, not a word count edit.
+-    // Keep the ordinary result when the full-context search is hesitant,
+-    // invents a longer phrase, or leaves part of the reply unresolved.
+-    fn reviewPair(self: *Session, pcm: []const f32, original: decoder.DecodedChunk, search: decoder.DecodeOptions) !?decoder.DecodedChunk {
+-        const sp = self.model.tokenizer.special;
+-        const ms: u32 = @intCast(pcm.len / 16);
+-        const original_score = lexicalScore(original.tokens, original.token_probs, sp.eot);
+-        if (!original.incomplete() and !original.failed_quality and (original_score orelse -1) >= -0.35) return null;
+-        self.stats.context_checks += 1;
+-        var timed = search;
+-        timed.beam_size = 3;
+-        const candidate = try self.readAtContext(pcm, timed, search.max_tokens, self.model.hparams.n_audio_ctx);
+-        var keep = false;
+-        defer if (!keep) candidate.deinit(self.allocator);
+-        if (candidate.incomplete() or candidate.failed_quality or candidate.no_speech_prob >= search.no_speech_threshold or
+-            repeatEdges(candidate.text).n != 2 or (lexicalScore(candidate.tokens, candidate.token_probs, sp.eot) orelse return null) < -0.8) return null;
+-        if (candidate.lastBoundary(sp, ms)) |end| {
+-            if (ms - end.ms > 400) return null;
+-        }
+-        if (!original.incomplete() and !original.failed_quality and sameWords(original.text, candidate.text)) return null;
+-        keep = true;
+-        self.stats.context_revisions += 1;
+         return candidate;
+     }
+ 
+-    const ContextReview = union(enum) {
+-        reading: decoder.DecodedChunk,
+-        closing: usize,
+-    };
+-
+-    // A timestamp can fall a whole word early. Two untimed readings of
+-    // the original encoding must agree before we pay for another encoder
+-    // pass. Never publish the untimed text or change an earlier spelling.
+-    fn reviewLongTail(self: *Session, cross: *const kv_mod.CrossKVCache, pcm: []const f32, greedy: decoder.DecodedChunk, closed: u32, search: decoder.DecodeOptions) !?ContextReview {
+-        const ms: u32 = @intCast(pcm.len / 16);
+-        if (ms > 8000 or closed < 1400 or ms - closed < 550 or ms - closed > 1200 or
+-            earlySentence(greedy.text, closed, ms) or !connectedTail(pcm, @as(usize, closed) * 16)) return null;
+-        // A fading last syllable can be confirmed without another encoding.
+-        if (fadingWordEnd(pcm, @as(usize, closed) * 16) != null) return null;
+-        const sp = self.model.tokenizer.special;
+-        const a = self.allocator;
+-        var vote = search;
+-        vote.temperature_fallback = false;
+-        vote.without_timestamps = true;
+-        self.stats.boundary_checks += 1;
+-        const first = try self.timedSearch(cross, ms, vote);
+-        defer first.deinit(a);
+-        if (first.incomplete() or first.failed_quality or first.no_speech_prob >= search.no_speech_threshold) return null;
+-        // Sampling fallback can suggest a cut to recheck, never new words.
+-        const added = greedy.temperature_used == 0 and oneFinalWord(greedy.text, first.text);
+-        if (!added and !agreesOnEnding(greedy.text, first.text)) return null;
+-        vote.beam_size = 3;
+-        self.stats.boundary_checks += 1;
+-        const second = try self.timedSearch(cross, ms, vote);
+-        defer second.deinit(a);
+-        if (second.incomplete() or second.failed_quality or second.no_speech_prob >= search.no_speech_threshold or
+-            !sameWords(first.text, second.text)) return null;
+-
+-        self.stats.context_checks += 1;
+-        var timed = search;
+-        timed.beam_size = 2;
+-        const candidate = try self.readAtContext(pcm, timed, search.max_tokens, self.model.hparams.n_audio_ctx);
+-        var keep = false;
+-        defer if (!keep) candidate.deinit(a);
+-        if (candidate.incomplete() or candidate.failed_quality or candidate.no_speech_prob >= search.no_speech_threshold or
+-            decoder.suspicious(candidate.text, ms) or
+-            (lexicalScore(candidate.tokens, candidate.token_probs, sp.eot) orelse return null) < -0.45) return null;
+-        const end = candidate.lastBoundary(sp, ms) orelse return null;
+-        if (added) {
+-            if (end.ms < closed + 300 or ms - end.ms > 250) return null;
+-            if (!sameWords(candidate.text, first.text)) return null;
+-            keep = true;
+-            self.stats.context_revisions += 1;
+-            return .{ .reading = candidate };
+-        }
+-        if (!agreesOnEnding(greedy.text, candidate.text) or end.ms <= closed) return null;
+-        // A verified timestamp may itself precede a short release. Apply
+-        // the same release rule as the main decoding loop before comparing.
+-        const cut = @as(usize, end.ms) * 16;
+-        const extended = trailingRelease(pcm, cut) orelse return null;
+-        if (extended / 16 < closed + 300 or ms - extended / 16 > 250) return null;
+-        return .{ .closing = extended };
+-    }
+-
+     // Some brief sentences remain uncertain after a wider search on
+     // the trimmed encoder output. Re-encode the same PCM at full context.
+     // A wider untimed search votes on the words, never the boundaries.
+-    fn reviewContext(self: *Session, cross: *const kv_mod.CrossKVCache, pcm: []const f32, greedy: decoder.DecodedChunk, search: decoder.DecodeOptions) !?ContextReview {
++    fn reviewContext(self: *Session, cross: *const kv_mod.CrossKVCache, pcm: []const f32, greedy: decoder.DecodedChunk, search: decoder.DecodeOptions) !?decoder.DecodedChunk {
+         const h = self.model.hparams;
+         const ms: u32 = @intCast(pcm.len / 16);
+         const sp = self.model.tokenizer.special;
+@@ -853,10 +769,8 @@
+         const score = lexicalScore(greedy.tokens, greedy.token_probs, sp.eot) orelse return null;
+         const words = SentenceWords.parse(greedy.text) orelse return null;
+         const closed = if (end) |b| b.ms else ms;
+-        if (greedy.temperature_used != 0) return self.reviewLongTail(cross, pcm, greedy, closed, search);
+         const compressed = try self.compressedText(cross, pcm, greedy, &words, closed, search);
+-        if (compressed == null and (end == null or !words.needsContext(ms, closed, score)))
+-            return self.reviewLongTail(cross, pcm, greedy, closed, search);
++        if (compressed == null and (end == null or !words.needsContext(ms, closed, score))) return null;
+ 
+         const a = self.allocator;
+         if (compressed) |target| {
+@@ -907,7 +821,7 @@
+             (lexicalScore(vote.tokens, vote.token_probs, sp.eot) orelse return null) < -0.45)) return null;
+         keep = true;
+         self.stats.context_revisions += 1;
+-        return .{ .reading = candidate };
++        return candidate;
+     }
+ 
+     // Check a single caption against the original alignment before
+@@ -1266,25 +1180,6 @@
+             var missing_closing = false;
+             var weak_baseline = false;
+             var margin: ?f32 = null;
+-            if (automatic and !expanded and !short and !joint_region and rhythm == null and
+-                opts.allow_expansion and opts.recovery_beam >= 3 and self.windows.preserve_faint and
+-                opts.prompt == null and dec_opts.hotwords == null and search.prompt_tokens.len == 0 and
+-                !search.without_timestamps and enc_ctx < h.n_audio_ctx and h.n_audio_ctx <= 1500 and
+-                h.n_audio_state <= 512 and h.n_text_state <= 512 and h.n_audio_layer <= 6 and
+-                h.n_text_layer <= 6 and fricativePair(input))
+-            {
+-                if (try self.reviewPair(input, decoded, search)) |candidate| {
+-                    self.recovery.search_disagreements += 1;
+-                    disagreement = true;
+-                    decoded.deinit(allocator);
+-                    decoded = candidate;
+-                    cross_kv = &self.piece_cross_kv.?;
+-                    search.beam_size = 3;
+-                    search.temperature_fallback = false;
+-                    joint_region = true;
+-                    joint_end = span.end_sample;
+-                }
+-            }
+             const first_run = repeatEdges(decoded.text);
+             if (short or first_run.first >= 2 or rhythm != null or joint_region) self.stats.observe(decoded, model.tokenizer.special.eot, search.beam_size, span.startMs(), @intCast(input.len / 16));
+             if (rhythm) |r| {
+@@ -1405,7 +1300,6 @@
+                 }
+             }
+             var quiet_clause_tail = false;
+-            var confirmed_closing: ?usize = null;
+             // A complete greedy reading can still contain low-probability
+             // words. Reuse the encoder output only on unprompted sentences
+             // and leave short replies, rhythmic commands and caller-selected
+@@ -1413,15 +1307,11 @@
+             if (automatic and width >= 3 and opts.allow_expansion and !short and !expanded and !joint_region and
+                 !opts.diarize and !model.tokenizer.special.is_multilingual and rhythm == null and
+                 opts.prompt == null and search.hotwords == null and search.prompt_tokens.len == 0 and
+-                search.beam_size == 1 and !search.without_timestamps and
++                search.beam_size == 1 and !search.without_timestamps and decoded.temperature_used == 0 and
+                 !decoded.incomplete() and !decoded.failed_quality and decoded.no_speech_prob < opts.no_speech_threshold and
+                 chunk_dur_ms <= 15000 and first_run.n >= 6 and first_run.n <= 32)
+             {
+-                const sentence = if (decoded.temperature_used == 0)
+-                    try self.reviewSentence(cross_kv, chunk_dur_ms, decoded, search)
+-                else
+-                    null;
+-                if (sentence) |candidate| {
++                if (try self.reviewSentence(cross_kv, chunk_dur_ms, decoded, search)) |candidate| {
+                     self.recovery.search_disagreements += 1;
+                     disagreement = true;
+                     margin = null;
+@@ -1433,24 +1323,21 @@
+                     h.n_audio_ctx <= 1500 and h.n_audio_state <= 512 and h.n_text_state <= 512 and
+                     h.n_audio_layer <= 6 and h.n_text_layer <= 6)
+                 {
+-                    if (try self.reviewContext(cross_kv, input, decoded, search)) |review| switch (review) {
+-                        .closing => |sample| confirmed_closing = sample,
+-                        .reading => |candidate| {
+-                            if (candidate.lastBoundary(model.tokenizer.special, chunk_dur_ms)) |b| {
+-                                quiet_clause_tail = chunk_dur_ms - b.ms > 300;
+-                            }
+-                            self.recovery.search_disagreements += 1;
+-                            disagreement = true;
+-                            margin = null;
+-                            decoded.deinit(allocator);
+-                            decoded = candidate;
+-                            // Ending verification and DTW must see the same
+-                            // encoder output as the accepted reading.
+-                            cross_kv = &self.piece_cross_kv.?;
+-                            search.beam_size = 2;
+-                            search.temperature_fallback = false;
+-                        },
+-                    };
++                    if (try self.reviewContext(cross_kv, input, decoded, search)) |candidate| {
++                        if (candidate.lastBoundary(model.tokenizer.special, chunk_dur_ms)) |b| {
++                            quiet_clause_tail = chunk_dur_ms - b.ms > 300;
++                        }
++                        self.recovery.search_disagreements += 1;
++                        disagreement = true;
++                        margin = null;
++                        decoded.deinit(allocator);
++                        decoded = candidate;
++                        // Ending verification and DTW must see the same
++                        // encoder output as the accepted reading.
++                        cross_kv = &self.piece_cross_kv.?;
++                        search.beam_size = 2;
++                        search.temperature_fallback = false;
++                    }
+                 }
+             }
+             if (spellings and !short and !expanded and !decoded.incomplete() and !decoded.failed_quality and decoded.temperature_used == 0 and
+@@ -1516,15 +1403,14 @@
+                     } else confirmed.deinit(allocator);
+                 }
+             }
+-            const can_verify_ending = automatic and width >= 3 and opts.allow_expansion and
++            const review_boundary = automatic and width >= 3 and opts.allow_expansion and !expanded and
+                 !short and !joint_region and !opts.diarize and !model.tokenizer.special.is_multilingual and
+                 opts.prompt == null and dec_opts.hotwords == null and search.prompt_tokens.len == 0 and
+                 search.beam_size == 1 and !search.without_timestamps and rhythm == null and
+                 !decoded.incomplete() and !decoded.failed_quality and decoded.temperature_used == 0 and
+                 decoded.no_speech_prob < opts.no_speech_threshold;
+-            const review_boundary = can_verify_ending and !expanded;
+             var resumed = false;
+-            if (confirmed_closing == null and review_boundary and first_run.n >= 6 and detached_tail == null) {
++            if (review_boundary and first_run.n >= 6 and detached_tail == null) {
+                 if (try self.reviewRestart(cross_kv, chunk_pcm, decoded, search)) |candidate| {
+                     resumed = true;
+                     self.recovery.search_disagreements += 1;
+@@ -1694,10 +1580,6 @@
+                 {
+                     if (!decoded.incomplete() and h.n_audio_ctx >= 1000)
+                         release_end = if (quiet_clause_tail) consumed else trailingRelease(chunk_pcm, consumed);
+-                    if (confirmed_closing) |sample| {
+-                        release_end = sample;
+-                        self.stats.continued_endings += 1;
+-                    }
+                     // Whisper can round the closing time down while still
+                     // emitting the entire sentence. Check the ending against
+                     // a timestamp-free reading of the same encoder output.
+@@ -1725,9 +1607,8 @@
+                             }
+                         }
+                     }
+-                    if (release_end == null and can_verify_ending and search.beam_size == 1 and runs.n >= 3 and runs.last == 1) {
+-                        const continued = if (expanded) null else continuedWordEnd(chunk_pcm, consumed) orelse sibilantEnd(chunk_pcm, consumed, decoded.text);
+-                        if (continued orelse fadingWordEnd(chunk_pcm, consumed)) |end_sample| {
++                    if (release_end == null and review_boundary and search.beam_size == 1 and runs.n >= 3 and runs.last == 1) {
++                        if (continuedWordEnd(chunk_pcm, consumed) orelse sibilantEnd(chunk_pcm, consumed, decoded.text)) |end_sample| {
+                             if (try self.confirmContinuation(cross_kv, chunk_dur_ms, decoded.text, search)) {
+                                 release_end = end_sample;
+                                 self.stats.continued_endings += 1;
+@@ -3066,86 +2947,8 @@
+     }
+     if (voiced < 4 or last < boundary + 10 * frame or last > boundary + 55 * frame) return null;
+     return last;
+-}
+-
+-// Require sustained energy on both sides of the timestamp. Allow a
+-// brief consonant closure, but reject a pause followed by another attack.
+-fn connectedTail(pcm: []const f32, boundary: usize) bool {
+-    const frame = 160;
+-    if (boundary < 16000 or boundary >= pcm.len) return false;
+-    const peak = peakEnergy(pcm[boundary - 16000 .. boundary]);
+-    if (peak < frame * 0.002 * 0.002 or peakEnergy(pcm[boundary - 5 * frame .. boundary]) < peak * 0.04 * 0.04) return false;
+-    var strong: usize = 0;
+-    var quiet: usize = 0;
+-    var last = boundary;
+-    var i = boundary - 5 * frame;
+-    while (i + frame <= pcm.len) : (i += frame) {
+-        const energy = frameEnergy(pcm[i..][0..frame]);
+-        if (energy < peak * 0.03 * 0.03) {
+-            quiet += 1;
+-            continue;
+-        }
+-        if (energy > peak * 3 or quiet >= 10) return false;
+-        quiet = 0;
+-        if (i >= boundary and energy >= peak * 0.01) {
+-            if (strong == 0 and i > boundary + 10 * frame) return false;
+-            strong += 1;
+-            last = i + frame;
+-        }
+-    }
+-    return strong >= 16 and last >= boundary + 30 * frame and pcm.len - last <= 30 * frame;
+ }
+ 
+-fn oneFinalWord(text: []const u8, other: []const u8) bool {
+-    const original = SentenceWords.parse(text) orelse return false;
+-    const longer = SentenceWords.parse(other) orelse return false;
+-    if (longer.len != original.len + 1) return false;
+-    const last = longer.words[original.len];
+-    if (last.len < 4 or !plainWord(last)) return false;
+-    for (original.words[0..original.len], longer.words[0..original.len]) |a, b| {
+-        if (!std.ascii.eqlIgnoreCase(a, b) or std.ascii.eqlIgnoreCase(a, last)) return false;
+-    }
+-    return true;
+-}
+-
+-// A short vowel or fricative can fade into uneven room tone. Measure
+-// that floor over several frames so a single dip is not a new onset.
+-// The existing two decoder votes must still confirm the entire ending.
+-fn fadingWordEnd(pcm: []const f32, boundary: usize) ?usize {
+-    const frame = 160;
+-    if (boundary < 16000 or boundary >= pcm.len) return null;
+-    const tail = pcm.len - boundary;
+-    if (tail < 12 * frame or tail > 80 * frame) return null;
+-    const peak = peakEnergy(pcm[boundary - 16000 .. boundary]);
+-    if (peak < frame * 0.002 * 0.002) return null;
+-    const gate = peak * 0.04 * 0.04;
+-    if (frameEnergy(pcm[boundary - frame .. boundary]) < gate) return null;
+-
+-    var end = boundary;
+-    var strong: usize = 0;
+-    var loud: f32 = 0;
+-    var floor = peak;
+-    var i = boundary;
+-    while (i + frame <= pcm.len) : (i += frame) {
+-        const energy = frameEnergy(pcm[i..][0..frame]);
+-        if (energy > peak * 3) return null;
+-        if (energy >= gate) {
+-            if (i - end >= 5 * frame) return null;
+-            if (energy >= peak * 0.01) strong += 1;
+-            loud = @max(loud, energy);
+-            end = i + frame;
+-        } else if (i + frame - end >= 5 * frame) {
+-            const mean = frameEnergy(pcm[i + frame - 5 * frame .. i + frame]) / 5;
+-            if (mean > @max(frame * 0.0001 * 0.0001, floor * 16)) return null;
+-            floor = @min(floor, mean);
+-        }
+-    }
+-    if (strong < 6 or end - boundary < 8 * frame or end - boundary > 55 * frame or
+-        pcm.len - end < 5 * frame or loud < peak * 0.04) return null;
+-    if (i < pcm.len and frameEnergy(pcm[i..]) > gate) return null;
+-    return end;
+-}
+-
+ // A final sibilant may follow a low-energy nasal or stop. Require
+ // a sustained high-frequency release and reject a second voiced onset.
+ // This only authorizes a review, never an extension by itself.
+@@ -4716,47 +4519,6 @@
+     try std.testing.expect(!numericCarry("1, 2, 3, 10 m, 11 m", 3));
+ }
+ 
+-// Two short words beginning with sustained frication can lose both
+-// onsets when the encoder padding is trimmed. Require two distinct
+-// bursts, each followed by a vowel, before selecting a joint search.
+-fn fricativePair(pcm: []const f32) bool {
+-    const frame = 160;
+-    if (pcm.len < 110 * frame or pcm.len > 250 * frame) return false;
+-    const peak = peakEnergy(pcm);
+-    if (peak < frame * 0.002 * 0.002) return false;
+-    var first: usize = 0;
+-    var count: usize = 0;
+-    var run: usize = 0;
+-    var i: usize = 0;
+-    while (i + frame <= pcm.len) : (i += frame) {
+-        const block = pcm[i..][0..frame];
+-        if (zeroCrossings(block) >= 80 and frameEnergy(block) >= peak * 0.001) {
+-            run += 1;
+-            continue;
+-        }
+-        defer run = 0;
+-        if (run < 6) continue;
+-        const start = i - run * frame;
+-        if (run > 25 or count == 2) return false;
+-        if (count == 0) {
+-            if (start > 70 * frame or peakEnergy(pcm[0..start]) >= peak * 0.25) return false;
+-            first = start;
+-        } else if (start - first < 30 * frame or start - first > 110 * frame or pcm.len - start > 110 * frame) return false;
+-        var voiced: usize = 0;
+-        var j = i;
+-        while (j + frame <= @min(pcm.len, i + 34 * frame)) : (j += frame) {
+-            const next = pcm[j..][0..frame];
+-            if (frameEnergy(next) >= peak * 0.04 and zeroCrossings(next) < 48) {
+-                voiced += 1;
+-                if (voiced == 5) break;
+-            } else voiced = 0;
+-        }
+-        if (voiced < 5) return false;
+-        count += 1;
+-    }
+-    return count == 2 and run < 6;
+-}
+-
+ fn pairedEnding(pcm: []const f32) bool {
+     return groupedBeats(pcm, true, null);
+ }
+@@ -4979,72 +4741,6 @@
+     return end;
+ }
+ 
+-test "one final word requires an intact prefix and a new lexical item" {
+-    const expect = std.testing.expect;
+-    const prefix = "They carried the box through the";
+-    try expect(oneFinalWord(prefix, prefix ++ " doorway."));
+-    try expect(!oneFinalWord(prefix, prefix ++ " box."));
+-    try expect(!oneFinalWord(prefix, prefix ++ " two doors."));
+-    try expect(!oneFinalWord(prefix, prefix ++ " 1000."));
+-    try expect(!oneFinalWord(prefix, "They carried a box through the doorway."));
+-    try expect(!oneFinalWord(prefix, prefix));
+-}
+-
+-test "terminal speech must cross the cut without a gap to a new reply" {
+-    const expect = std.testing.expect;
+-    const frame = 160;
+-    const cut = 16000;
+-    var pcm: [cut + 90 * frame]f32 = @splat(0.1);
+-    @memset(pcm[cut + 70 * frame ..], 0);
+-    try expect(connectedTail(&pcm, cut));
+-    try expect(!connectedTail(&pcm, cut - 1));
+-    try expect(!connectedTail(&pcm, pcm.len));
+-    @memset(pcm[cut + 8 * frame .. cut + 14 * frame], 0);
+-    try expect(connectedTail(&pcm, cut));
+-    @memset(pcm[cut + 8 * frame .. cut + 26 * frame], 0);
+-    try expect(!connectedTail(&pcm, cut));
+-    @memset(pcm[cut..], 0);
+-    try expect(!connectedTail(&pcm, cut));
+-}
+-
+-test "a fading end tolerates a single dip but not a softer answer" {
+-    const expect = std.testing.expect;
+-    const frame = 160;
+-    const cut = 16000;
+-    var pcm: [cut + 50 * frame]f32 = @splat(0.1);
+-    try expect(fadingWordEnd(&pcm, cut) == null);
+-    const finish = cut + 15 * frame;
+-    @memset(pcm[finish..], 0.001);
+-    @memset(pcm[finish + 6 * frame .. finish + 7 * frame], 0);
+-    try expect(fadingWordEnd(&pcm, cut).? == finish);
+-    try expect(fadingWordEnd(&pcm, 0) == null);
+-    try expect(fadingWordEnd(&pcm, pcm.len) == null);
+-    @memset(pcm[finish + 8 * frame .. finish + 20 * frame], 0);
+-    @memset(pcm[finish + 20 * frame ..], 0.002);
+-    try expect(fadingWordEnd(&pcm, cut) == null);
+-    @memset(pcm[finish + 20 * frame ..], 0.05);
+-    try expect(fadingWordEnd(&pcm, cut) == null);
+-    @memset(pcm[cut..], 0.001);
+-    try expect(fadingWordEnd(&pcm, cut) == null);
+-}
+-
+-test "paired frication requires two separate voiced cores" {
+-    const expect = std.testing.expect;
+-    const frame = 160;
+-    var pcm: [160 * frame]f32 = @splat(0);
+-    try expect(!fricativePair(&pcm));
+-    for ([_]usize{ 20, 90 }) |start| {
+-        const attack = pcm[start * frame ..][0 .. 9 * frame];
+-        for (attack, 0..) |*x, i| x.* = if (i % 2 == 0) 0.04 else -0.04;
+-        try expect(!fricativePair(&pcm));
+-        for (pcm[(start + 14) * frame ..][0 .. 12 * frame], 0..) |*x, i| x.* = if (i % 80 < 40) 0.1 else -0.1;
+-    }
+-    try expect(fricativePair(&pcm));
+-    try expect(!fricativePair(pcm[0 .. 100 * frame]));
+-    @memset(pcm[20 * frame .. 29 * frame], 0);
+-    try expect(!fricativePair(&pcm));
+-}
+-
+ test "a clipped word needs evidence of a complete loop without new wording" {
+     const expect = std.testing.expect;
+     const phrase = "She saw the birds in flight.";

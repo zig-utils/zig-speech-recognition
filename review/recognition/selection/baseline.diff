@@ -1,0 +1,184 @@
+--- a/src/decode/Transcriber.zig
++++ b/src/decode/Transcriber.zig
+@@ -101,9 +101,6 @@
+     /// a failed quality check. These do not start expanded passes.
+     quality_checks: u64 = 0,
+     confirmed_recoveries: u64 = 0,
+-    /// Beam searches and accepted changes on uncertain greedy sentences.
+-    lexical_checks: u64 = 0,
+-    lexical_revisions: u64 = 0,
+     omitted_candidates: u64 = 0,
+     last_discard: ?Discard = null,
+     candidates: Candidates = .{},
+@@ -292,8 +289,7 @@
+     hotwords: []const []const u8 = &.{},
+     hotword_boost: f32 = 2.5,
+     beam_size: usize = 1,
+-    /// Cap for automatic retries, including joint utterances and lexical
+-    /// checks. Set to 1 for strict greedy decoding.
++    /// Cap for joint rhythmic utterance recovery. Set to 1 for strict greedy decoding.
+     recovery_beam: usize = 3,
+     /// Permit a full-context retry after short-window quality failures.
+     allow_expansion: bool = true,
+@@ -608,44 +604,7 @@
+         }
+         return decoder.decodeWithScratch(self.allocator, self.model, cross, ms, options, &self.dec_scratch);
+     }
+-
+-    // Compare token scores only between timed readings. The additional
+-    // untimed reading votes on wording, never on the caption boundaries.
+-    fn reviewSentence(self: *Session, cross: *const kv_mod.CrossKVCache, ms: u32, greedy: decoder.DecodedChunk, search: decoder.DecodeOptions) !?decoder.DecodedChunk {
+-        const sp = self.model.tokenizer.special;
+-        const original = greedy.lastBoundary(sp, ms) orelse return null;
+-        if (ms - original.ms > 800) return null;
+-        const score = lexicalScore(greedy.tokens, greedy.token_probs, sp.eot) orelse return null;
+-        if (score >= -0.30) return null;
+-        const words = SentenceWords.parse(greedy.text) orelse return null;
+-
+-        var beam = search;
+-        beam.temperature_fallback = false;
+-        beam.beam_size = 3;
+-        self.stats.lexical_checks += 1;
+-        const candidate = try self.timedSearch(cross, ms, beam);
+-        var keep = false;
+-        defer if (!keep) candidate.deinit(self.allocator);
+-        if (candidate.incomplete() or candidate.failed_quality or decoder.suspicious(candidate.text, ms)) return null;
+-        const end = candidate.lastBoundary(sp, ms) orelse return null;
+-        const gap = @max(original.ms, end.ms) - @min(original.ms, end.ms);
+-        if (gap > 300 or ms - end.ms > 800) return null;
+-        const improved = lexicalScore(candidate.tokens, candidate.token_probs, sp.eot) orelse return null;
+-        // Small gains can come from a more common spelling of a
+-        // different word. Require a clear mean log-probability gain
+-        // before spending a second beam search on corroboration.
+-        if (improved < score + 0.06 or !words.supports(candidate.text)) return null;
+ 
+-        beam.without_timestamps = true;
+-        self.stats.lexical_checks += 1;
+-        const plain = try self.timedSearch(cross, ms, beam);
+-        defer plain.deinit(self.allocator);
+-        if (plain.incomplete() or plain.failed_quality or !sameWords(candidate.text, plain.text)) return null;
+-        keep = true;
+-        self.stats.lexical_revisions += 1;
+-        return candidate;
+-    }
+-
+     fn decodeRegion(self: *Session, pcm_16k: []const f32, base: usize) !void {
+         const entered = monotonicNs();
+         defer self.t_region_ns += monotonicNs() -| entered;
+@@ -1021,27 +980,6 @@
+                             decoded = alternative;
+                         } else alternative.deinit(allocator);
+                     }
+-                }
+-            }
+-            // A complete greedy reading can still contain low-probability
+-            // words. Reuse the encoder output only on unprompted sentences
+-            // and leave short replies, rhythmic commands and caller-selected
+-            // search schedules alone.
+-            if (automatic and width >= 3 and opts.allow_expansion and !short and !expanded and !joint_region and
+-                !opts.diarize and !model.tokenizer.special.is_multilingual and rhythm == null and
+-                opts.prompt == null and search.hotwords == null and search.prompt_tokens.len == 0 and
+-                search.beam_size == 1 and !search.without_timestamps and decoded.temperature_used == 0 and
+-                !decoded.incomplete() and !decoded.failed_quality and decoded.no_speech_prob < opts.no_speech_threshold and
+-                chunk_dur_ms <= 15000 and first_run.n >= 6 and first_run.n <= 32)
+-            {
+-                if (try self.reviewSentence(cross_kv, chunk_dur_ms, decoded, search)) |candidate| {
+-                    self.recovery.search_disagreements += 1;
+-                    disagreement = true;
+-                    margin = null;
+-                    decoded.deinit(allocator);
+-                    decoded = candidate;
+-                    search.beam_size = 3;
+-                    search.temperature_fallback = false;
+                 }
+             }
+             // Failed timestamp searches sometimes repeat the start of
+@@ -1824,59 +1762,7 @@
+     var crossings: usize = 0;
+     for (block[1..], block[0 .. block.len - 1]) |v, prev| crossings += @intFromBool((v < 0) != (prev < 0));
+     return crossings;
+-}
+-
+-// Ignore timestamp probabilities and the end token when estimating
+-// confidence in the emitted words. Refuse empty or invalid evidence.
+-fn lexicalScore(ids: []const u32, probs: []const f32, eot: u32) ?f32 {
+-    var total: f64 = 0;
+-    var count: usize = 0;
+-    for (ids, probs) |id, p| {
+-        if (id >= eot) continue;
+-        if (!(p > 0 and p <= 1)) return null;
+-        total += @log(p);
+-        count += 1;
+-    }
+-    return if (count == 0) null else @floatCast(total / @as(f64, @floatFromInt(count)));
+ }
+-
+-const SentenceWords = struct {
+-    words: [32][]const u8 = undefined,
+-    len: usize = 0,
+-
+-    fn parse(text: []const u8) ?SentenceWords {
+-        var result = SentenceWords{};
+-        var it = std.mem.tokenizeAny(u8, text, delimiters);
+-        while (it.next()) |word| {
+-            if (result.len == result.words.len) return null;
+-            for (word) |c| if (std.ascii.isDigit(c)) return null;
+-            if (result.len > 0 and std.ascii.eqlIgnoreCase(word, result.words[result.len - 1])) return null;
+-            result.words[result.len] = word;
+-            result.len += 1;
+-        }
+-        return if (result.len >= 6) result else null;
+-    }
+-
+-    fn supports(self: *const SentenceWords, text: []const u8) bool {
+-        const other = parse(text) orelse return false;
+-        const longer = @max(self.len, other.len);
+-        if (longer - @min(self.len, other.len) > 2 or
+-            !std.ascii.eqlIgnoreCase(self.words[self.len - 1], other.words[other.len - 1])) return false;
+-        // Require at least two thirds of the longer reading to survive
+-        // in order. A single row bounds the common-subsequence scratch.
+-        var row: [33]u8 = @splat(0);
+-        for (self.words[0..self.len]) |word| {
+-            var diagonal: u8 = 0;
+-            for (other.words[0..other.len], 1..) |next, j| {
+-                const previous = row[j];
+-                row[j] = if (std.ascii.eqlIgnoreCase(word, next)) diagonal + 1 else @max(previous, row[j - 1]);
+-                diagonal = previous;
+-            }
+-        }
+-        const common: usize = row[other.len];
+-        return common < longer and 3 * common >= 2 * longer;
+-    }
+-};
+ 
+ fn sameReplyEnding(failed: []const u8, candidate: []const u8) bool {
+     const run = repeatEdges(candidate);
+@@ -3682,28 +3568,6 @@
+     try std.testing.expect(finalConsonant(&pcm, pcm.len + 1) == null);
+ }
+ 
+-test "lexical scores exclude timing and empty or invalid evidence" {
+-    const score = lexicalScore(&.{ 11, 1, 2, 12 }, &.{ 0.001, 0.25, 1, 0.9 }, 10);
+-    try std.testing.expectApproxEqAbs(@as(f32, @log(0.5)), score.?, 0.00001);
+-    try std.testing.expect(lexicalScore(&.{ 10, 11 }, &.{ 1, 1 }, 10) == null);
+-    for ([_]f32{ 0, -1, 2, std.math.nan(f32), std.math.inf(f32) }) |invalid|
+-        try std.testing.expect(lexicalScore(&.{1}, &.{invalid}, 10) == null);
+-}
+-
+-test "sentence review keeps word order, length and ending" {
+-    const original = SentenceWords.parse("We took the fast train back home.") orelse return error.TestUnexpectedResult;
+-    try std.testing.expect(original.supports("We took the last train back home."));
+-    try std.testing.expect(original.supports("We took the last train straight back home."));
+-    try std.testing.expect(!original.supports("we took the FAST train back home!"));
+-    try std.testing.expect(!original.supports("We took the fast train back there."));
+-    try std.testing.expect(!original.supports("Back train fast the took we home."));
+-    try std.testing.expect(!original.supports("We took the fast train and then walked back home."));
+-    try std.testing.expect(!original.supports("We took the fast fast train back home."));
+-    try std.testing.expect(!original.supports("We took the 6:15 train back home."));
+-    try std.testing.expect(SentenceWords.parse("Go go.") == null);
+-    try std.testing.expect(SentenceWords.parse("one two three one two three one two three one two three one two three one two three one two three one two three one two three one two three one two three") == null);
+-}
+-
+ test "a longer tail requires frication and quiet after an isolated fluctuation" {
+     const frame = 160;
+     const at = 16000;

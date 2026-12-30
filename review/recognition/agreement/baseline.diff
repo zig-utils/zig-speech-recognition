@@ -1,0 +1,140 @@
+--- a/src/decode/Transcriber.zig
++++ b/src/decode/Transcriber.zig
+@@ -1687,7 +1687,6 @@
+                 }
+             }
+             var release_end: ?usize = null;
+-            var continued_ending = false;
+             if (closing) |boundary| {
+                 const consumed = @as(usize, boundary.ms) * 16;
+                 if (!advanced and !supported and !(joint_region and !decoded.incomplete()) and (!short or decoded.incomplete() or h.n_audio_ctx < 1000) and
+@@ -1697,7 +1696,7 @@
+                         release_end = if (quiet_clause_tail) consumed else trailingRelease(chunk_pcm, consumed);
+                     if (confirmed_closing) |sample| {
+                         release_end = sample;
+-                        continued_ending = true;
++                        self.stats.continued_endings += 1;
+                     }
+                     // Whisper can round the closing time down while still
+                     // emitting the entire sentence. Check the ending against
+@@ -1731,7 +1730,7 @@
+                         if (continued orelse fadingWordEnd(chunk_pcm, consumed)) |end_sample| {
+                             if (try self.confirmContinuation(cross_kv, chunk_dur_ms, decoded.text, search)) {
+                                 release_end = end_sample;
+-                                continued_ending = true;
++                                self.stats.continued_endings += 1;
+                             }
+                         }
+                     }
+@@ -1744,7 +1743,6 @@
+                     }
+                 }
+             }
+-            if (continued_ending) self.stats.continued_endings += 1;
+             if (!advanced and decoded.incomplete()) {
+                 // Retry a smaller window before publishing any unverified text.
+                 if (decoded.stopped_on_loop) self.prev_tokens.clearRetainingCapacity();
+@@ -1976,12 +1974,7 @@
+                 // neighbors. Existing window-wide warnings already cover it.
+                 const lexical = !short and !edited and h.n_audio_ctx >= 1000 and
+                     !model.tokenizer.special.is_multilingual and
+-                    weakWording(
+-                        &model.tokenizer,
+-                        accepted[sr.tok_start..sr.tok_end],
+-                        decoded.token_probs[sr.tok_start..sr.tok_end],
+-                        continued_ending and sr_idx + 1 == sub_ranges.len,
+-                    );
++                    weakWording(&model.tokenizer, accepted[sr.tok_start..sr.tok_end], decoded.token_probs[sr.tok_start..sr.tok_end]);
+                 if (lexical and !weak) {
+                     if (!warned_window) self.low_confidence_windows += 1;
+                     warned_window = true;
+@@ -2324,21 +2317,16 @@
+         }
+     }
+ 
+-    fn weak(self: WordEvidence, continued: bool) bool {
++    fn weak(self: WordEvidence) bool {
+         var evidence = self;
+         evidence.finishWord();
+-        // Agreement on where a word ends can remove a spurious caption
+-        // and its warning. It does not establish the earlier wording of
+-        // the caption we kept. Check that caption with a higher cutoff.
+-        // Longer captions have more chances to contain two low scores.
+-        // Keep the ordinary 0.40 cutoff everywhere else.
+-        const brief: f32 = 0.65;
+-        const product: f32 = if (!continued) 0.16 else if (evidence.count <= 8) brief * brief else 0.25;
+-        return evidence.count >= 3 and evidence.lowest * evidence.second < product;
++        // Geometric mean below 0.40. Keep brief replies on their own
++        // acoustic checks and avoid taking a square root in the hot path.
++        return evidence.count >= 3 and evidence.lowest * evidence.second < 0.16;
+     }
+ };
+ 
+-fn weakWording(tokenizer: *const @import("../model/tokenizer.zig").Tokenizer, ids: []const u32, probs: []const f32, continued: bool) bool {
++fn weakWording(tokenizer: *const @import("../model/tokenizer.zig").Tokenizer, ids: []const u32, probs: []const f32) bool {
+     if (ids.len != probs.len) return false;
+     var evidence = WordEvidence{};
+     for (ids, probs) |id, p| {
+@@ -2346,39 +2334,7 @@
+         if (!(p >= 0 and p <= 1)) return false;
+         evidence.observe(tokenizer.tokenBytes(id), p);
+     }
+-    return evidence.weak(continued);
+-}
+-
+-test "continued captions review uncertain words without warning on timing alone" {
+-    const tok = @import("../model/tokenizer.zig");
+-    var tokenizer: tok.Tokenizer = undefined;
+-    tokenizer.special = tok.SpecialTokens.fromVocabSize(51_864);
+-    tokenizer.tokens = &.{ "The", " new", "s", " today", "." };
+-    const ids = &[_]u32{ 0, 1, 2, 3, 4 };
+-    const uncertain = &[_]f32{ 0.55, 0.72, 0.84, 0.96, 0 };
+-    const expect = std.testing.expect;
+-    try expect(!weakWording(&tokenizer, ids, uncertain, false));
+-    try expect(weakWording(&tokenizer, ids, uncertain, true));
+-    try expect(!weakWording(&tokenizer, ids, &.{ 0.65, 0.65, 1, 1, 0 }, true));
+-    try expect(!weakWording(&tokenizer, ids, &.{ 1, 0.55, 0.54, 1, 0 }, true));
+-    try expect(!weakWording(&tokenizer, ids[0..3], &.{ 0.1, 0.1, 0.1 }, true));
+-    try expect(!weakWording(&tokenizer, ids, &.{ 0.3, 0.4, 0.5 }, true));
+-    try expect(!weakWording(&tokenizer, ids, &.{ 0.1, 0.1, 1, std.math.nan(f32), 0 }, true));
+-}
+-
+-test "two moderately uncertain words carry less weight in longer continued captions" {
+-    const expect = std.testing.expect;
+-    var evidence = WordEvidence{};
+-    for (0..6) |_| evidence.observe(" word", 0.95);
+-    evidence.observe(" seventh", 0.50);
+-    evidence.observe(" eighth", 0.50);
+-    try expect(evidence.weak(true));
+-    try expect(!evidence.weak(false));
+-    evidence.observe(" ninth", 0.95);
+-    try expect(!evidence.weak(true));
+-    evidence.observe(" tenth", 0.40);
+-    try expect(evidence.weak(true));
+-    try expect(!evidence.weak(false));
++    return evidence.weak();
+ }
+ 
+ test "weak wording counts separate word positions and ignores nonlexical pieces" {
+@@ -2390,14 +2346,14 @@
+     const expect = std.testing.expect;
+     // Two weak pieces in one word only count once. Timing, punctuation
+     // and empty pieces cannot supply the second weak position.
+-    try expect(!weakWording(&tokenizer, &.{ eot + 1, 0, 1, 2, 3, 6, 4, eot }, &.{ 0, 1, 0.3, 0.3, 0, 0, 1, 0 }, false));
+-    try expect(weakWording(&tokenizer, &.{ 0, 1, 2, 3, 4 }, &.{ 1, 1, 0.3, 0, 0.3 }, false));
+-    try expect(weakWording(&tokenizer, &.{ 0, 5, 5, 7 }, &.{ 1, 0.3, 0.3, 1 }, false));
+-    try expect(!weakWording(&tokenizer, &.{ 0, 1, 4 }, &.{ 1, 0.4, 0.4 }, false));
+-    try expect(!weakWording(&tokenizer, &.{ 0, 4 }, &.{ 0, 0 }, false));
+-    try expect(!weakWording(&tokenizer, &.{ 0, 1, 4 }, &.{ 0, 0 }, false));
++    try expect(!weakWording(&tokenizer, &.{ eot + 1, 0, 1, 2, 3, 6, 4, eot }, &.{ 0, 1, 0.3, 0.3, 0, 0, 1, 0 }));
++    try expect(weakWording(&tokenizer, &.{ 0, 1, 2, 3, 4 }, &.{ 1, 1, 0.3, 0, 0.3 }));
++    try expect(weakWording(&tokenizer, &.{ 0, 5, 5, 7 }, &.{ 1, 0.3, 0.3, 1 }));
++    try expect(!weakWording(&tokenizer, &.{ 0, 1, 4 }, &.{ 1, 0.4, 0.4 }));
++    try expect(!weakWording(&tokenizer, &.{ 0, 4 }, &.{ 0, 0 }));
++    try expect(!weakWording(&tokenizer, &.{ 0, 1, 4 }, &.{ 0, 0 }));
+     for ([_]f32{ -0.1, 1.1, std.math.nan(f32), std.math.inf(f32) }) |p|
+-        try expect(!weakWording(&tokenizer, &.{ 0, 1, 4 }, &.{ 0, 0, p }, false));
++        try expect(!weakWording(&tokenizer, &.{ 0, 1, 4 }, &.{ 0, 0, p }));
+ }
+ 
+ // Ignore timestamp probabilities and the end token when estimating

@@ -1,0 +1,396 @@
+--- a/src/decode/Transcriber.zig
++++ b/src/decode/Transcriber.zig
+@@ -87,7 +87,6 @@
+ pub const WindowStats = struct {
+     peak_pcm_bytes: u64 = 0,
+     quiet_regions: u64 = 0,
+-    faint_frames: u64 = 0,
+     level_scratch_bytes: u64 = 0,
+     relocated_pcm_bytes: u64 = 0,
+     score_copy_bytes: u64 = 0,
+@@ -312,8 +311,6 @@
+     no_speech_threshold: f32 = 0.6,
+     without_timestamps: bool = false,
+     use_vad: bool = true,
+-    /// Preserve weak frames only with the default energy detector.
+-    preserve_faint: bool = true,
+     vad: vad_mod.VadOptions = .{},
+     silero_vad: ?*const silero_mod.SileroVad = null,
+     /// Dynamic `audio_ctx`: encodes only active speech duration + margin (huge speedup on short clips!).
+@@ -424,15 +421,7 @@
+             .allocator = allocator,
+             .model = model,
+             .opts = opts,
+-            .windows = .{
+-                .a = allocator,
+-                .context = @as(usize, context_ms) * 16,
+-                .options = if (opts.use_vad) vad_opts else null,
+-                .neural = opts.silero_vad,
+-                .preserve_faint = opts.use_vad and opts.preserve_faint and !opts.diarize and opts.silero_vad == null and
+-                    model.hparams.n_audio_ctx >= 1000 and !model.tokenizer.special.is_multilingual and
+-                    std.meta.eql(opts.vad, vad_mod.VadOptions{}),
+-            },
++            .windows = .{ .a = allocator, .context = @as(usize, context_ms) * 16, .options = if (opts.use_vad) vad_opts else null, .neural = opts.silero_vad },
+             .detected_lang = "und",
+             .t0_ns = monotonicNs(),
+             .draft = if (decoder.canSpeculate(opts.temperature, opts.beam_size)) opts.draft_model else null,
+@@ -1630,7 +1619,6 @@
+         const opts = self.opts;
+         const duration_ms: u32 = @intCast(self.windows.position() / 16);
+         self.stats.active_frames = self.windows.active_frames;
+-        self.stats.faint_frames = self.windows.faint_frames;
+         self.stats.copied_bytes = self.windows.copied_bytes;
+         self.stats.peak_pcm_bytes = self.windows.peak_pcm_bytes;
+         self.stats.relocated_pcm_bytes = self.windows.relocated_pcm_bytes;
+--- a/src/audio/windows.zig
++++ b/src/audio/windows.zig
+@@ -23,10 +23,6 @@
+     added: usize = 0,
+     continuous: bool = true,
+     active_frames: u64 = 0,
+-    preserve_faint: bool = false,
+-    faint_frames: u64 = 0,
+-    // Indexed by absolute hop so compaction cannot shift a candidate.
+-    weak: [history]bool = @splat(false),
+     copied_bytes: u64 = 0,
+     peak_pcm_bytes: u64 = 0,
+     relocated_pcm_bytes: u64 = 0,
+@@ -34,8 +30,6 @@
+     flag_copy_bytes: u64 = 0,
+     recovered_short: bool = false,
+ 
+-    const history = 200;
+-
+     pub fn deinit(self: *Windows) void {
+         self.pcm.deinit(self.a);
+         self.scores.deinit(self.a);
+@@ -104,38 +98,6 @@
+     fn allVoiced(scores: []const f32, threshold: f32) bool {
+         for (scores) |score| if (!(score >= threshold)) return false;
+         return true;
+-    }
+-
+-    fn scoreEnergy(self: *Windows, pcm: []const f32, start: usize, opts: vad.VadOptions) void {
+-        const hop = 160;
+-        const flags = self.flags.items;
+-        const rms = self.scores.items;
+-        var candidate = opts;
+-        if (self.preserve_faint) candidate.min_rms *= 0.25;
+-        vad.score(&self.noise, pcm[start * hop ..], rms[start..], flags[start..], candidate);
+-        if (!self.preserve_faint) return;
+-
+-        // Keep the adaptive noise and zero-crossing tests. Defer borderline
+-        // frames until nearby ordinary activity establishes a speech region.
+-        const origin = self.base / hop;
+-        for (start..flags.len) |i| {
+-            const weak = flags[i] and rms[i] < opts.min_rms;
+-            self.weak[(origin + i) % history] = weak;
+-            if (weak) flags[i] = false;
+-        }
+-        const first = flags.len -| history;
+-        const tail = pcm[first * hop ..];
+-        if (!@import("level.zig").faintSpeech(tail)) return;
+-        var strong: usize = 0;
+-        for (first..flags.len) |i| strong += @intFromBool(flags[i] and rms[i] >= opts.min_rms);
+-        if (strong < 8 or vad.singleCarrier(tail)) return;
+-        for (first..flags.len) |i| {
+-            if (flags[i] or !self.weak[(origin + i) % history]) continue;
+-            flags[i] = true;
+-            self.faint_frames += 1;
+-            // The caller counts fresh frames once after this pass.
+-            if (i < start) self.active_frames += 1;
+-        }
+     }
+ 
+     fn process(self: *Windows, final: bool, receiver: anytype) !void {
+@@ -167,7 +129,7 @@
+             const count = (len - 480) / hop + 1;
+             try self.scores.resize(self.a, count);
+             try self.flags.resize(self.a, count);
+-            self.scoreEnergy(pcm[0..len], start, opts);
++            vad.score(&self.noise, pcm[start * hop .. len], self.scores.items[start..], self.flags.items[start..], opts);
+             self.active_frames += std.mem.countScalar(bool, self.flags.items[start..], true);
+             self.continuous = self.continuous and std.mem.allEqual(bool, self.flags.items[start..], true);
+             if (!final and self.continuous and len < @min(self.context, @as(usize, opts.max_chunk_ms) * 16)) return;
+@@ -341,92 +303,3 @@
+     try std.testing.expectEqual(200 * packet.len, sink.next);
+     try std.testing.expect(w.copied_bytes <= 12 * 400 * @sizeOf(f32));
+ }
+-
+-test "faint frames extend a voiced turn across input packet and compaction boundaries" {
+-    const Probe = struct {
+-        first: ?usize = null,
+-        last: usize = 0,
+-        count: usize = 0,
+-        pub fn region(self: *@This(), pcm: []const f32, base: usize) !void {
+-            if (self.first == null) self.first = base;
+-            try std.testing.expect(base >= self.last);
+-            self.count += 1;
+-            self.last = base + pcm.len;
+-        }
+-    };
+-    const a = std.testing.allocator;
+-    const pcm = try a.alloc(f32, 8 * 16000);
+-    defer a.free(pcm);
+-    @memset(pcm, 0);
+-    // The middle 400 ms clears the default floor. The surrounding
+-    // 600 ms on each side survives the noise test but is below that floor.
+-    const begin = 4 * 16000;
+-    for (pcm[begin .. begin + 25600], 0..) |*x, i| {
+-        const scale: f32 = if (i >= 9600 and i < 16000) 0.001 else 0.000065;
+-        x.* = if (i % 64 < 32) scale else -scale;
+-    }
+-    var reference: ?Probe = null;
+-    var active: u64 = 0;
+-    var faint: u64 = 0;
+-    for ([_]usize{ 0, 127, 1600, 8000, 8193, pcm.len }) |step| {
+-        var windows = Windows{ .a = a, .context = 480000, .options = .{}, .preserve_faint = step != 0 };
+-        defer windows.deinit();
+-        var probe = Probe{};
+-        const stride = if (step == 0) pcm.len else step;
+-        var i: usize = 0;
+-        while (i < pcm.len) : (i += stride) try windows.push(pcm[i..@min(i + stride, pcm.len)], &probe);
+-        try windows.finish(&probe);
+-        try std.testing.expectEqual(1, probe.count);
+-        if (step == 0) {
+-            try std.testing.expectEqual(0, windows.faint_frames);
+-            try std.testing.expect(probe.first.? > begin and probe.last < begin + 25600);
+-            active = windows.active_frames;
+-        } else {
+-            try std.testing.expect(probe.first.? <= begin and probe.last >= begin + 25600);
+-            try std.testing.expect(windows.faint_frames > 0);
+-            try std.testing.expectEqual(active + windows.faint_frames, windows.active_frames);
+-            if (reference) |expected| {
+-                try std.testing.expectEqualDeep(expected, probe);
+-                try std.testing.expectEqual(faint, windows.faint_frames);
+-            } else {
+-                reference = probe;
+-                faint = windows.faint_frames;
+-            }
+-        }
+-    }
+-}
+-
+-test "faint activity needs ordinary speech evidence and a varying envelope" {
+-    const a = std.testing.allocator;
+-    var input: [32000]f32 = undefined;
+-    var win = Windows{ .a = a, .context = 480000, .options = .{}, .preserve_faint = true };
+-    defer win.deinit();
+-    const count = (input.len - 480) / 160 + 1;
+-    try win.scores.resize(a, count);
+-    try win.flags.resize(a, count);
+-    for (0..5) |mode| {
+-        @memset(&input, 0);
+-        win.noise = .{};
+-        // Under the default floor, steady tone, high-frequency noise,
+-        // a lone spike, then normal-level speech with a quiet fragment.
+-        for (input[3200..28800], 0..) |*sample, i| {
+-            const soft = i < 9600;
+-            const amplitude: f32 = switch (mode) {
+-                0 => if (soft) 0.00004 else 0.00008,
+-                1 => 0.001,
+-                2 => if (soft) 0.000065 else 0.001,
+-                3 => if (i == 15000) 0.001 else 0.000065,
+-                else => if (soft) 0.000065 else 0.1,
+-            };
+-            const step: usize = if (mode == 2) 1 else 32;
+-            sample.* = if ((i / step) % 2 == 0) amplitude else -amplitude;
+-        }
+-        win.scoreEnergy(&input, 0, .{});
+-        try std.testing.expectEqual(0, win.faint_frames);
+-        var noise = vad.Noise{};
+-        var rms: [count]f32 = undefined;
+-        var flags: [count]bool = undefined;
+-        vad.score(&noise, &input, &rms, &flags, .{});
+-        try std.testing.expectEqualSlices(bool, &flags, win.flags.items);
+-    }
+-}
+--- a/src/audio/level.zig
++++ b/src/audio/level.zig
+@@ -25,21 +25,12 @@
+     }
+ };
+ 
+-/// Only the faintest range needs support below the default activity floor.
+-pub fn faintSpeech(pcm: []const f32) bool {
+-    return boundedGain(pcm, 0.00390625) > 1;
+-}
+-
+ fn speechGain(pcm: []const f32) f32 {
+-    return boundedGain(pcm, 0.0625);
+-}
+-
+-fn boundedGain(pcm: []const f32, ceiling: f32) f32 {
+     if (pcm.len < 16000) return 1;
+     var peak: f32 = 0;
+     for (pcm) |sample| {
+         peak = @max(peak, @abs(sample));
+-        if (peak >= ceiling) return 1;
++        if (peak >= 0.0625) return 1;
+     }
+     if (peak < 0.0006) return 1;
+ 
+--- a/src/main.zig
++++ b/src/main.zig
+@@ -155,7 +155,6 @@
+     const repetition_penalty = try boundedFloat(ctx, "repetition-penalty", 1, 1, 10);
+     const hotword_boost = try boundedFloat(ctx, "hotword-boost", 2.5, 0, 100);
+     var vad_opts = speech.audio.vad.VadOptions{};
+-    vad_opts.min_rms = try boundedFloat(ctx, "vad-threshold", vad_opts.min_rms, 0, 1);
+     vad_opts.min_silence_ms = @intCast(try unsigned(ctx, "vad-min-silence-ms", vad_opts.min_silence_ms, 0, 60000));
+     vad_opts.speech_pad_ms = @intCast(try unsigned(ctx, "vad-speech-pad-ms", vad_opts.speech_pad_ms, 0, 60000));
+     const no_speech_th = try boundedFloat(ctx, "no-speech-threshold", 0.6, 0, 1);
+@@ -182,7 +181,6 @@
+         .without_timestamps = ctx.hasOption("without-timestamps"),
+         .use_vad = !ctx.hasOption("no-vad"),
+         .vad = vad_opts,
+-        .preserve_faint = !ctx.hasOption("vad-threshold"),
+         .dynamic_audio_ctx = !ctx.hasOption("no-dynamic-ctx"),
+         .condition_on_previous_text = !ctx.hasOption("no-condition-on-prev"),
+         .n_threads = @min(threads, speech.tensor.thread_pool.MaxWorkers),
+@@ -432,7 +430,7 @@
+     }
+     if (std.mem.eql(u8, key, "type")) return std.ascii.eqlIgnoreCase(l, r);
+     for ([_][]const u8{ "threads", "jobs", "rate", "step-ms", "silence-commit-ms", "agreement-n", "port", "beam-size", "best-of", "iters", "top-k", "track-id", "seed", "speakers", "vad-min-silence-ms", "vad-speech-pad-ms", "epochs", "rank", "shuffle-seed", "http-threads", "max-line-width", "max-words-per-cue", "cache-mb", "mel-cache-mb", "min-active-frames" }) |name| if (std.mem.eql(u8, name, key)) return (std.fmt.parseInt(u64, l, 10) catch return false) == (std.fmt.parseInt(u64, r, 10) catch return false);
+-    for ([_][]const u8{ "silence-rms-threshold", "vad-threshold", "temperature", "no-speech-threshold", "logprob-threshold", "compression-ratio-threshold", "patience", "repetition-penalty", "hotword-boost", "lr", "alpha" }) |name| if (std.mem.eql(u8, name, key)) return (speech.decimal(l) catch return false) == (speech.decimal(r) catch return false);
++    for ([_][]const u8{ "silence-rms-threshold", "temperature", "no-speech-threshold", "logprob-threshold", "compression-ratio-threshold", "patience", "repetition-penalty", "hotword-boost", "lr", "alpha" }) |name| if (std.mem.eql(u8, name, key)) return (speech.decimal(l) catch return false) == (speech.decimal(r) catch return false);
+     return false;
+ }
+ fn checkScalars(ctx: *cli.BaseCommand.ParseContext) !void {
+@@ -1815,7 +1813,7 @@
+             return error.InvalidArgument;
+         }
+     } else {
+-        for ([_][]const u8{ "model", "report", "lora", "strict-manifest", "paths-from-cwd", "strict-wave", "highpass", "normalize", "prompt", "hotword", "hotword-boost", "vad-min-silence-ms", "vad-speech-pad-ms", "vad-threshold", "track-id", "seed", "beam-size", "best-of", "patience", "temperature", "repetition-penalty", "no-speech-threshold", "compression-ratio-threshold", "logprob-threshold", "threads", "without-timestamps", "no-vad", "no-dynamic-ctx", "no-condition-on-prev" }) |key| if (ctx.hasOption(key)) {
++        for ([_][]const u8{ "model", "report", "lora", "strict-manifest", "paths-from-cwd", "strict-wave", "highpass", "normalize", "prompt", "hotword", "hotword-boost", "vad-min-silence-ms", "vad-speech-pad-ms", "track-id", "seed", "beam-size", "best-of", "patience", "temperature", "repetition-penalty", "no-speech-threshold", "compression-ratio-threshold", "logprob-threshold", "threads", "without-timestamps", "no-vad", "no-dynamic-ctx", "no-condition-on-prev" }) |key| if (ctx.hasOption(key)) {
+             diagnostic(ctx, "--{s} requires --manifest", .{key});
+             return error.InvalidArgument;
+         };
+@@ -2002,7 +2000,6 @@
+                         .without_timestamps = options.without_timestamps,
+                         .use_vad = options.use_vad,
+                         .vad = options.vad,
+-                        .preserve_faint = options.preserve_faint,
+                         .dynamic_audio_ctx = options.dynamic_audio_ctx,
+                         .condition_on_previous_text = options.condition_on_previous_text,
+                         .preprocessing = pre,
+@@ -2611,7 +2608,6 @@
+     _ = try cmd.addOption(cli.Option.init("prompt", "prompt", "Initial context prompt", .string).withRepeatable(true));
+     _ = try cmd.addOption(cli.Option.init("hotword", "hotword", "Domain hotwords to boost, comma-separated", .string).withRepeatable(true));
+     _ = try cmd.addOption(cli.Option.init("hotword-boost", "hotword-boost", "Logit boost applied to --hotword continuations (default 2.5)", .float).withRepeatable(true));
+-    _ = try cmd.addOption(cli.Option.init("vad-threshold", "vad-threshold", "Fixed minimum RMS for energy VAD (0 to 1), disables faint speech recovery", .float).withRepeatable(true));
+     _ = try cmd.addOption(cli.Option.init("vad-min-silence-ms", "vad-min-silence-ms", " VAD silence duration to split speech turns in ms (default 400)", .int).withRepeatable(true));
+     _ = try cmd.addOption(cli.Option.init("vad-speech-pad-ms", "vad-speech-pad-ms", " VAD padding added around speech spans in ms (default 200)", .int).withRepeatable(true));
+     _ = try cmd.addOption(cli.Option.init("track-id", "track-id", "Select an MP4 or WebM audio track ID", .int).withRepeatable(true));
+--- a/src/server.zig
++++ b/src/server.zig
+@@ -1459,7 +1459,6 @@
+         .without_timestamps = without_ts,
+         .use_vad = !no_vad,
+         .vad = vad_opts,
+-        .preserve_faint = form.get("vad_threshold") == null,
+         .dynamic_audio_ctx = dyn_ctx,
+         .condition_on_previous_text = cond_prev,
+         .word_timestamps = want_words,
+--- a/ts/index.ts
++++ b/ts/index.ts
+@@ -331,8 +331,6 @@
+     discards: { start_sample: number, samples: number, reason: 'silent' | 'transient' | 'stationary' | 'short' | 'empty' }[]
+     discarded_windows: number
+     active_frames: number
+-    /** Subset of active 10 ms hops recovered around faint speech. */
+-    faint_frames: number
+     activity_without_text: boolean
+     recovered_short: boolean
+     copied_bytes: number
+--- a/tests/integration.ts
++++ b/tests/integration.ts
+@@ -285,7 +285,6 @@
+     assert.equal((await fetch(url + '/v1/models/nonexistent')).status, 404)
+     assert.equal((await post(wav, '', { 'Content-Type': 'text/plain; name=audio/pcm' })).status, 415)
+     for (const query of ['?unknown=true', '?redact%5B%5D=mistake', '?no_vad=true&vad_filter=true',
+-      '?vad_threshold=1.1', '?no_vad=true&vad_threshold=0.0001',
+       '?format=ass&max_line_width=14', '?delta_only=true', '?redact=email&redact=', '?temperature=nan', '?stream=true&format=srt', '?repetition_penalty=0.5'])
+       assert.equal((await post(pcm, query, headers)).status, 400)
+     assert.equal((await post(pcm, '?rate=8000', { 'Content-Type': 'audio/pcm; rate=16000' })).status, 400)
+@@ -417,17 +416,8 @@
+   assert.notEqual(mismatch.code,0)
+   assert.match(mismatch.out,/FAILED/)
+   assert.match(cli(['eval','--ref','','--hyp','one two three']).out,/WER: N\/A.*CER: N\/A.*I=3/)
+-  for (const flags of [
+-    ['--no-vad','--vad-min-silence-ms','0'], ['--hotword-boost','2'],
+-    ['--no-vad','--vad-threshold','0.0001'], ['--vad-threshold','1.1'],
+-    ['--vad-threshold','-0.01'], ['--vad-threshold','nan'],
+-    ['--vad-threshold','0.1','--vad-threshold','0.2'],
+-  ])
++  for(const flags of [['--no-vad','--vad-min-silence-ms','0'],['--hotword-boost','2']])
+     assert.notEqual(cli(['transcribe','-m',model,...flags,recording]).code,0)
+-  const threshold = cli(['transcribe', '-m', model, '--vad-threshold', '0.1', '--vad-threshold', '0.10',
+-    '-f', 'verbose_json', recording])
+-  assert.equal(threshold.code, 0, threshold.err)
+-  assert.equal(JSON.parse(threshold.out).timings.windows.faint_frames, 0)
+   const saved = join(dir, 'existing.json')
+   await Bun.write(saved, 'previous result')
+   assert.notEqual(cli([...transcribe, '-o', saved, '-'], wav.subarray(0, -1)).code, 0)
+--- a/tests/speech-controls.ts
++++ b/tests/speech-controls.ts
+@@ -73,24 +73,15 @@
+       words(quietResult.text) === 'the train to oxford leaves at noon from platform 9' &&
+       stats?.quiet_regions === 1 && stats.level_scratch_bytes >= 16000 * 4 &&
+       quietTrain.every((v, i) => v === quietCopy[i]), quietResult.text)
+-    const faintTrain = a.map(x => Math.round(x * 10 ** (-58 / 20)))
+-    const faint = model.transcribePcmS16(faintTrain, 16000, 1, opts)
+-    const recovered = faint.timings?.windows
+-    check('faint speech with weak frames',
+-      words(faint.text) === 'the train to oxford leaves at noon from platform 9' &&
+-      !!recovered && recovered.faint_frames > 0 && recovered.faint_frames < recovered.active_frames,
+-      faint.text)
+     for (const mode of [{ useVad: false }, { diarize: true }]) {
+       const result = model.transcribePcmS16(quietTrain, 16000, 1, { ...opts, ...mode })
+       const counters = result.timings?.windows
+       check('quiet bypass ' + JSON.stringify(mode),
+-        counters?.quiet_regions === 0 && counters.level_scratch_bytes === 0 && counters.faint_frames === 0, result.text)
++        counters?.quiet_regions === 0 && counters.level_scratch_bytes === 0, result.text)
+     }
+     let seed = 17
+     for (const [name, pcm] of [
+       ['silence', silence(2000)],
+-      ['faint tone', silence(2000).map((_, i) => Math.round(32 * Math.sin(2 * Math.PI * 440 * i / 16000)))],
+-      ['faint click', silence(2000).map((_, i) => i === 8000 ? 32 : 0)],
+       ['click', silence(2000).map((_, i) => i === 8000 ? 300 : 0)],
+       ['tone', silence(2000).map((_, i) => Math.round(200 * Math.sin(2 * Math.PI * 440 * i / 16000)))],
+       ['hiss', silence(2000).map(() => {
+@@ -99,8 +90,7 @@
+       })],
+     ] as const) {
+       const result = model.transcribePcmS16(pcm, 16000, 1, opts)
+-      check('quiet ' + name, !result.text.trim() && result.timings?.windows?.quiet_regions === 0 &&
+-        result.timings.windows.faint_frames === 0, result.text)
++      check('quiet ' + name, !result.text.trim() && result.timings?.windows?.quiet_regions === 0, result.text)
+     }
+     for (const gapMs of [0, 100, 175, 250, 350, 500, 800, 1200]) {
+       const gap = new Int16Array(16 * gapMs)
+--- a/tests/recognition-parity.ts
++++ b/tests/recognition-parity.ts
+@@ -40,19 +40,17 @@
+   const windows = result.timings?.windows
+   if (!windows || !result.timings || !result.text.trim() || !result.segments.length)
+     throw new Error('Expected a spoken transcript with window measurements')
+-  for (const count of [windows.active_frames, windows.faint_frames, windows.quiet_regions, windows.level_scratch_bytes, windows.quality_checks,
++  for (const count of [windows.quiet_regions, windows.level_scratch_bytes, windows.quality_checks,
+     windows.confirmed_recoveries, windows.lexical_checks, windows.lexical_revisions]) {
+     if (!Number.isSafeInteger(count) || count < 0) throw new Error('Invalid decoder counter')
+   }
+-  if (windows.faint_frames > windows.active_frames || Boolean(windows.quiet_regions) !== Boolean(windows.level_scratch_bytes) ||
++  if (Boolean(windows.quiet_regions) !== Boolean(windows.level_scratch_bytes) ||
+       windows.confirmed_recoveries > windows.quality_checks ||
+       windows.lexical_revisions * 2 > windows.lexical_checks)
+     throw new Error('Inconsistent decoder counters')
+   return {
+     text: result.text,
+     quietRegions: windows.quiet_regions,
+-    activeFrames: windows.active_frames,
+-    faintFrames: windows.faint_frames,
+     qualityChecks: windows.quality_checks,
+     recoveries: windows.confirmed_recoveries,
+     lexicalChecks: windows.lexical_checks,

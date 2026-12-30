@@ -1,0 +1,14 @@
+--- a/build.zig
++++ b/build.zig
+@@ -97,11 +97,6 @@
+         .name = lib_name,
+         .root_module = capiModule(b, target, optimize, lib_mod, strip),
+     });
+-    // On macOS the CLI's f128 parsers pull in Zig's compiler-rt archive.
+-    // An optimized dylib can otherwise use libSystem for expf/log10f.
+-    // Even a small change in those values can change quantized inputs and
+-    // the chosen words. Use the same Mach-O archive member as the CLI.
+-    if (target.result.os.tag == .macos) shared_lib.forceUndefinedSymbol("___divtf3");
+     if (lto) shared_lib.lto = .full;
+     const lib_step = b.step("lib", "Build static and shared C ABI libraries and install the header");
+     lib_step.dependOn(&b.addInstallArtifact(static_lib, .{}).step);

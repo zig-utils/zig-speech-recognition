@@ -1,0 +1,151 @@
+--- a/src/audio/level.zig
++++ b/src/audio/level.zig
+@@ -41,24 +41,8 @@
+         peak = @max(peak, @abs(sample));
+         if (peak >= ceiling) return 1;
+     }
+-    if (peak < 0.0006 or !varyingVoice(pcm, peak)) return 1;
+-    var gain: f32 = 4;
+-    while (gain < 128 and gain * peak < 0.25) gain *= 2;
+-    return gain;
+-}
++    if (peak < 0.0006) return 1;
+ 
+-/// A full-scale RMS cutoff alone can switch normalization off in the
+-/// middle of a quiet phrase. Only extend it for sustained, varying speech.
+-/// At least half a 16-bit count RMS and four at peak leave headroom for
+-/// quantization noise. Short tails still need substantial voice evidence.
+-pub fn normalizeFaint(pcm: []const f32, rms: f32) bool {
+-    if (pcm.len < 8000 or !(rms >= 0.5 / 32768.0 and rms <= 1e-4)) return false;
+-    var peak: f32 = 0;
+-    for (pcm) |sample| peak = @max(peak, @abs(sample));
+-    return peak >= 4.0 / 32768.0 and varyingVoice(pcm, peak) and !@import("vad.zig").singleCarrier(pcm);
+-}
+-
+-fn varyingVoice(pcm: []const f32, peak: f32) bool {
+     // Require both sustained voiced activity and a varying envelope.
+     // A click, a burst of hiss or a constant chord against silence
+     // should not qualify solely because the absolute peak is low.
+@@ -74,9 +58,13 @@
+         if (crossings < 1 or crossings > 40) continue;
+         if (swing >= peak * 0.3) voiced += 1;
+         if (swing < peak * 0.2) softer += 1;
+-        if (voiced >= 12 and softer >= 6) return true;
++        if (voiced >= 12 and softer >= 6) {
++            var gain: f32 = 4;
++            while (gain < 128 and gain * peak < 0.25) gain *= 2;
++            return gain;
++        }
+     }
+-    return false;
++    return 1;
+ }
+ 
+ test "quiet speech gain is bounded, reuses storage and never modifies the input" {
+--- a/src/audio/ingest.zig
++++ b/src/audio/ingest.zig
+@@ -1306,7 +1306,7 @@
+         var sq: f64 = @reduce(.Add, sq_v);
+         while (i < samples.len) : (i += 1) sq += @as(f64, samples[i]) * @as(f64, samples[i]);
+         const rms: f32 = @floatCast(@sqrt(sq / @as(f64, @floatFromInt(samples.len))));
+-        if (rms > 1e-4 or @import("level.zig").normalizeFaint(samples, rms)) {
++        if (rms > 1e-4) {
+             // Target -20 dBFS (0.10 RMS), capped at 10x (+20 dB) gain with SIMD soft-clipping guard
+             const gain = @min(@as(f32, 10.0), 0.10 / rms);
+             const gv: V8 = @splat(gain);
+@@ -1849,39 +1849,6 @@
+     }
+ }
+ 
+-test "RMS normalization extends to faint varying speech and rejects stationary low-level inputs" {
+-    var pcm: [16000]f32 = undefined;
+-    const unit: f32 = 1.0 / 32768.0;
+-    const opts = PreprocessOptions{ .normalize_rms = true, .remove_dc = false };
+-    for (&pcm, 0..) |*x, i| {
+-        const scale: f32 = if (i < 3200) 8 else 0.5;
+-        x.* = if (i % 64 < 32) scale * unit * 0.6 else -scale * unit * 0.6;
+-    }
+-    const original = pcm;
+-    applyPreprocess(&pcm, .{ .remove_dc = false });
+-    try std.testing.expectEqualSlices(f32, &original, &pcm);
+-    applyPreprocess(&pcm, opts);
+-    for (pcm, original) |scaled, input| try std.testing.expectEqual(input * 10, scaled);
+-
+-    // The same level in a click, a steady tone or background noise must
+-    // not acquire the gain used for sustained speech.
+-    for (0..4) |kind| {
+-        var seed: u32 = 17;
+-        for (&pcm, 0..) |*x, i| {
+-            seed = seed *% 1664525 +% 1013904223;
+-            x.* = switch (kind) {
+-                0 => 0,
+-                1 => if (i == 8000) 128 * unit else 0,
+-                2 => 4 * unit * @sin(@as(f32, @floatFromInt(i)) * 0.173),
+-                else => unit * (@as(f32, @floatFromInt(seed >> 24)) - 128) / 30,
+-            };
+-        }
+-        const before = pcm;
+-        applyPreprocess(&pcm, opts);
+-        try std.testing.expectEqualSlices(f32, &before, &pcm);
+-    }
+-}
+-
+ test "continuous filters preserve gain ramps through packet boundaries and short tails" {
+     const a = std.testing.allocator;
+     const input = try a.alloc(f32, 2 * level_window + 97);
+--- a/tests/speech-controls.ts
++++ b/tests/speech-controls.ts
+@@ -80,12 +80,6 @@
+       words(faint.text) === 'the train to oxford leaves at noon from platform 9' &&
+       !!recovered && recovered.faint_frames > 0 && recovered.faint_frames < recovered.active_frames,
+       faint.text)
+-    const lowest = a.map(x => Math.round(x * 10 ** (-62 / 20)))
+-    const copy = lowest.slice()
+-    const leveled = model.transcribePcmS16(lowest, 16000, 1, { ...opts, normalize: true })
+-    check('normalize faint speech',
+-      words(leveled.text) === 'the train to oxford leaves at noon from platform 9' &&
+-      lowest.every((v, i) => v === copy[i]), leveled.text)
+     for (const mode of [{ useVad: false }, { diarize: true }]) {
+       const result = model.transcribePcmS16(quietTrain, 16000, 1, { ...opts, ...mode })
+       const counters = result.timings?.windows
+@@ -108,19 +102,6 @@
+       check('quiet ' + name, !result.text.trim() && result.timings?.windows?.quiet_regions === 0 &&
+         result.timings.windows.faint_frames === 0, result.text)
+     }
+-    for (const [name, pcm] of [
+-      ['silence', silence(2000)],
+-      ['low tone', silence(2000).map((_, i) => Math.round(4 * Math.sin(2 * Math.PI * 440 * i / 16000)))],
+-      ['impulse', silence(2000).map((_, i) => i === 8000 ? 128 : 0)],
+-      ['low hiss', silence(2000).map(() => {
+-        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+-        return Math.round(((seed >>> 24) - 128) / 30)
+-      })],
+-    ] as const) {
+-      const result = model.transcribePcmS16(pcm, 16000, 1, { ...opts, normalize: true })
+-      check('normalize ' + name, !result.text.trim() && result.timings?.windows?.decoded_samples === 0,
+-        result.text)
+-    }
+     for (const gapMs of [0, 100, 175, 250, 350, 500, 800, 1200]) {
+       const gap = new Int16Array(16 * gapMs)
+       const input = concat(yes, gap, no, gap, yes)
+--- a/tests/recognition-parity.ts
++++ b/tests/recognition-parity.ts
+@@ -8,7 +8,6 @@
+ 
+ const [modelFile, ...paths] = process.argv.slice(2)
+ if (!modelFile) throw new Error('Usage: bun tests/recognition-parity.ts MODEL [WAV ...]')
+-const normalize = process.env.ASR_PARITY_NORMALIZE === '1'
+ const cli = asrBinaryPath()
+ if (!cli) throw new Error('Build the CLI and shared library first')
+ const model = resolve(modelFile)
+@@ -79,8 +78,8 @@
+   for (const [index, input] of inputs.entries()) {
+     const wavHash = digest(readFileSync(input))
+     const expected = observed(JSON.parse(run([cli, 'transcribe', '-m', model, '-t', '4',
+-      '--word-timestamps', ...(normalize ? ['--normalize'] : []), '-f', 'verbose_json', input]).toString()))
+-    const opts = { threads: 4, wordTimestamps: true, normalize }
++      '--word-timestamps', '-f', 'verbose_json', input]).toString()))
++    const opts = { threads: 4, wordTimestamps: true }
+     const result = speech.transcribeFile(input, { ...opts, format: 'jsonl' })
+     const file = observed(result)
+     if (!result.formatted?.trim()) throw new Error('Missing native JSONL')

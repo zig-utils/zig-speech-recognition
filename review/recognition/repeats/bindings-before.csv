@@ -1,0 +1,121 @@
+name,pcmHash,offline,offline_edits,live,live_edits
+SamanthaRight.wav,b2039bd53d2b58c1000a7cc6a5c32e9c83abbb87b87160ac1424befaeb013c64,"Right, right, right, right, please listen.",0,"Right, right, right, right, please listen.",0
+SamanthaRide.wav,ae66725b3ea243fdd34e41249e678828d6a21edfc8709a1ec4037cb82a830f56,"Right, right, right, right, write, write, please listen.",6,"Ride, ride, ride, ride, please listen.",0
+SamanthaStop.wav,f36ae3b748569c4cba0e8e6c0ba5e8d48251d168d6dddd05b5589b5ffe52edd8,"Stop, stop, stop, stop, please listen.",0,Stop Stop. Stop. Stop. Please listen.,0
+SamanthaStock.wav,0123db3fa445f9ae2ce0836e787840fb438d476eeb3df5429d7b6a9aa0355df7,Stock. Stock. Stock.,3,Stock Stock Stock Stock Please listen.,0
+SamanthaLeft.wav,3dbeaaede2a9f4733142d9850a2378c1c2821163ec505b2267cdca31fdfb199c,"Left, left, left, left, please listen.",0,"Left, left, left, left, please listen.",0
+SamanthaLast.wav,a1188a58f0c99acc514892afcd0d5f3f85f30f0e0b5d8bed885585a37567f59a,"Last, last, last, last. Please listen.",0,"Last, last, last, last, please listen.",0
+SamanthaGo.wav,ccee7a03308eb29cb84b0da6057fe417b418a919d8a34d9ef583c17a9b30f824,"Go, go, go, go, please listen.",0,"Go, go, go, go, please listen.",0
+SamanthaNo.wav,c0139c17b83ce5e4f32949dfe94c8788ea1c182bc66e2dd03cf862ba12ec982d,"No, no, no, no, please listen.",0,"No, no, no, no, please listen.",0
+KarenRight.wav,a585cf8f35cf7df403d58ab5a31d7568119163e6259614c592e936a0508983d0,"Ride, ride, ride, ride, please listen.",4,"Ride. ride, ride, ride, please listen.",4
+KarenRide.wav,354b1acda7c4e3548a64626b8b685af2e010b2d9a1881bba31fe1bbea3939607,"Ride, ride, ride, ride, please listen.",0,"Ride, ride, ride, ride, please listen.",0
+KarenStop.wav,8a509851c1c2e38d90794f7544892816493deac8dad1005d5a81613fd7685dc6,"Stop, stop, stop, stop, please listen.",0,Stop. Stop. Stop. Stop. Please listen.,0
+KarenStock.wav,e085af0a5b5e1c718c16348f9eb84f78eec19b498fa96a22fded1bca99e74029,"Stop, stop, stop, stop. Please listen.",4,"Stop, stop, stop, stop. Please listen.",4
+KarenLeft.wav,e488a52be450fc3de007511a9924264153a2d1b2effb7486d12e39738b493894,"Left, left, left, left, please listen.",0,"Left, left, left, left, please listen.",0
+KarenLast.wav,5316cadb445966271623dccb776ae9399b5aea6d93c192964b246a33dfb1805d,"Last, last, last, last. Please listen.",0,"Last, last, last, last. Please listen.",0
+KarenGo.wav,570915615ddad6ec0fbf2ac5d17335fc467e8a627e570e687223d2f44ded4c77,"Go, go, go, go, please listen.",0,"Go, go, go, go, please listen.",0
+KarenNo.wav,d8d3a7bf88619a20b597c39b0cfe18eee3a1ee4ba57b47f30f90e004b9baf1c4,"No, no, no, no, please listen.",0,"No, no, no, no, please listen.",0
+DanielRight.wav,52975fde0a67ced8d1a70e46c658c103bda63e56025b30d4df20458831658519,"Right, right, right, right. Please listen.",0,Right. Right. Right. Right. Please listen.,0
+DanielRide.wav,406f0a5cbc3a4257c03afe4d61bcfa59a8a7f64538c04361ea2655f77d09308c,"Ride, ride, ride, ride. Please listen.",0,Ride. Ride. Ride. Ride. Please listen.,0
+DanielStop.wav,eee4702365ada2cd46c138f76821232c39bdb44dce15f5b2d815078e04eb6aa2,"stock, stock, stock, stock. Please listen.",4,"stock, stock, stock, stock. Please listen.",4
+DanielStock.wav,86ca05dabfbe81e53425172c8285ad4a6ea4a8959ae03e37f5a11de26cd68a0c,"Stop, stop, stop, stop, please listen.",4,Stock. Stock. Stop. Stop. Please listen.,2
+DanielLeft.wav,13dafb37af21b3c8f9457a06ad8bd547e4b0090da67c5b20ae1faa8e050ff4f7,"Left, left, left, left. Please listen.",0,Left. Left. Left. Left. Please listen.,0
+DanielLast.wav,8b375df30c46190509e06822597f508929deaf58adcceebf132f79ebf114f67d,"Last, last. Last Last Please Listen.",0,Last. Blast. Last. Last. Please listen.,1
+DanielGo.wav,08e4e6eeffd42e4e5bf5c0efe00e7c25798e9ac45bd1df0938c1c40032143e9d,"Go, go, go, go, please listen.",0,"Go! girl. Go, go, go, go, please listen.",2
+DanielNo.wav,7ee1f66b53945ccc305d13b871910674fac432480a94720d8c63f0a7f83e9f97,"No, no, no. No. Please listen.",0,"No, no, no. No. Please listen.",0
+MoiraRight.wav,46b67eb1ba2c1c1775b02a543e326284995b2d487f6ff41588f4348704855bb6,"Rice. Rice. Right, right, please listen.",2,"Right, right, right, right, please listen.",0
+MoiraRide.wav,9931c73fb14b026570f2ce53e14884fbced4e4c1a25bdacc36501ba993934a2d,"Ride, ride, ride, ride, please listen.",0,=== Right. Right. Right. Right. Please listen.,4
+MoiraStop.wav,e0aafbd59d11eca795155f2c18dc1ffc3f5245a68f5b234aa4ec406632dfe6ce,"Stop, stop, stop, stop, please listen.",0,Stop. Stop. Stop. Stop. Please listen.,0
+MoiraStock.wav,0e0f9a22eaa62456fe10f297e6a77746f31074783ddc69419f277be0258b43c8,"stock, stock, stock, stock. Please listen.",0,Stock Stock Stock Stog Please listen.,1
+MoiraLeft.wav,7e81ce75d571b675eaa90ef15153e361718191ceb622440e3f9005dcc0b7c856,"Left, left, left, left. Please listen.",0,"Left, left, left, left, please listen.",0
+MoiraLast.wav,b504f63446031f3e1c9d4a4ddff46b84b004cefcdf3b5e1eade0059562062ad7,"Last, last, last, last. Please listen.",0,last. Last. last. Last. Please listen.,0
+MoiraGo.wav,024203178df467b412905978043c559ce675a5a52e94a5dae03622e1d50f90c5,"Go, go, go, go, please listen.",0,"Go, go, go, go, please listen.",0
+MoiraNo.wav,403a68332a7aa9bdace99c01cf6384d397d0e1139a64e88bff23891c66e9840c,"No, no, no, no, please listen.",0,"No, no, no, no, please listen.",0
+AmanRight.wav,5df9e67adc82042d86843d472018d30f32da8dc14a9623df73cc95d4683fc355,"Right, right, right, right. Please listen.",0,"Right, right, right, right. Please listen.",0
+AmanRide.wav,db303407634ce78b125cc09238eb3316c1ff321569ec9749a22504d3b9148581,"Ride, Ride, Ride, Please Listen. Ride, Ride, Please Listen. Listen.",4,"Ride, Ride, Ride, Please Listen.",1
+AmanStop.wav,3e77745a3a4975ebffcd5a99395b3b4adb3d2c1d94c00f16e17b41d4d3cdaf25,"Stop, stop, stop, stop, please listen.",0,"Stop, stop, stop, stop, please listen.",0
+AmanStock.wav,a54c60f4def146d39bcf2e252db16620087e4612fa33a3d0328b3259a5091ff5,"stock, stock, stock, stock. Please listen.",0,"Stock, stock, stock, stock. Please listen.",0
+AmanLeft.wav,b6005a49ad863a335be64708ff29c13d527fa095bf66f7fa4010c1b5c3360190,"Left, left, left, left, please listen.",0,"Left, left, left, left, please listen.",0
+AmanLast.wav,7632f6fadeee5ed02cab52870200f582cca43e4f98e05d6668bbcc2ab92156c1,"Last Last Last Last, please listen.",0,"Last last last last last, please listen.",1
+AmanGo.wav,ea43a797e8903ec667850ffcef8eb16ea702672a7b7c89998b2eb16ceae451ef,"Go, go, go, go, please listen.",0,"Go, go, go, go, please listen.",0
+AmanNo.wav,8b9875312d1ceaae58340b3ae1b8b8c7aed6fef695c86275f08daa84d53152fe,"No, no, no, no, please listen.",0,"No, no, no, no, please listen.",0
+TessaRight.wav,026b0f9a504b979f77a2dd0ccb582e689c8a32e5960413d8bf6313266897bb38,"Right, right, right, right, come back soon.",0,"Right, right, right, right, come back soon.",0
+TessaRide.wav,bc2449b3a07610840b553c390430e43287f53117ec58c391224b8e9cb22d97dc,"Ride, ride, ride, ride, come back soon.",0,Ride Ride Ride Ride. Come back soon.,0
+TessaStop.wav,6624a8b6da358970d2709fdb36a784d8b5406fa3b288fcce783bbb8ce4e42fcc,"Stop, stop, stop, stop, come back soon.",0,"Stop, stop, stop, stop, come back soon.",0
+TessaStock.wav,77c8bb8b87b62187041e3934309a2de72b69b2d67fabaf49901a0b13f0bf9f4b,"Stock, stock, stock, stock, come back soon.",0,"Stog. Stock? stock, stock, come back soon.",1
+TessaLeft.wav,c7d350a2a238f3db7557359b0f96ad856c6c2a514126306711b511e4b3326d76,"Lift, lift, lift, lift, come back soon.",4,Lift. Lift. List. Lift. Come back soon.,4
+TessaLast.wav,e65ba11166a9fcc63ec710baca6a5c7ca1aa7fcc5ecc3ecde763f96dad211baa,"Last, last, last, last, come back soon.",0,Last. Last? Last. Last. Come back soon.,0
+TessaGo.wav,780bf276be3210e9064625d0f47ea0c5132a1441df1ef9f1a1b50ae66b9d5c9b,come back soon.,4,"Go, go, go, go, come back soon.",0
+TessaNo.wav,5a9f62ea861774b058176c4287846af28641417b971c692aa20fc080991cf982,"No, no, no, no, come back soon.",0,"No, no, no, no, come back soon.",0
+RishiRight.wav,9dadce54b2eb28e40e1221e37f7c53fd2abb5b825aa2a6a41bb24ac34f2c0577,"Right, right, right, right, come back soon.",0,"Right, right, right, right, come back soon.",0
+RishiRide.wav,5d201278d21930407d6ba119f8586b90971b50656a6ddedee23525edcebe4699,"Ride, ride, ride, ride, come back soon.",0,"Ride, ride, ride, ride, come back soon.",0
+RishiStop.wav,1e4feb853f097df68b930d1c34ced7a24b1153e0d3a3184ad0e278f976552673,Stop. Stop. Stop. Stop. Come back soon. Soon.,1,Stop. Stop. Stop. Stop. Come back soon.,0
+RishiStock.wav,3280100c0fb4a3c2e1a087af68fdd0242ffa6138731f7106f1ca69bc4a051929,"stock, stock, stock come back soon.",1,"Stock, stock, stock, stock, come back soon.",0
+RishiLeft.wav,3f2fa050d693d036c9282baf882e9c4cbc0097c0c739b8ac55a43d0701b146b8,"Left, left, left, left, come back soon.",0,"Left, left, left, left, come back soon.",0
+RishiLast.wav,126e63b4544240ae7bb694344047f87cacd7b3eca808f85c3aed571719ba1265,"Last, last, last, last, come back soon.",0,"== Lost? Last, last, last, last, come back soon.",1
+RishiGo.wav,dccb09e6a1bf3c996ed4811650c408ff388da1bcfad1abb41506655fd3f4d579,"Go, go, go, come back soon.",1,"Go, go, go, go, come back soon.",0
+RishiNo.wav,cfe7987456a23acc56f3d2041c330b4c51ef6baae7a3ee997cdc9ba50d3aa3bc,"No, no, no, no, come back soon.",0,"No, no, no, no, come back soon.",0
+TaraRight.wav,ea2474b537992582e20551ee901459dfb752e86e614f78fb0aba37e414c58508,"Right, right, right, right, come back soon.",0,"Right, right, right, right, come back soon.",0
+TaraRide.wav,d9081563c7535b1f93c37e66bf24536c5cd1b328bf726538ce1c4d3e66c9a91c,"Right, right, right, right, come back soon.",4,"Right, right, right, right, come back soon.",4
+TaraStop.wav,10879fe6ef3c7a7aaf6bbc0a4f16bea6d74e5de0293727aba0a189491f45ecc0,"Stop, stop, stop. Stop, come back soon.",0,"Stop, stop, stop, stop, come back soon.",0
+TaraStock.wav,6197768e1125d03465d081abd873d0f4a1611a843e57aea2c3e1ff69e84cc50d,"Stop, stop, stop, stop, come back soon.",4,"Stop, stop, stop, stop, come back soon.",4
+TaraLeft.wav,e71c1e9ad96f4d77149aba7f9dc0a9ec591b5f130de531dc58fbbaaecbb146c3,"Left, left, left, left, come back soon.",0,"Left, left, left, left, come back soon.",0
+TaraLast.wav,f903035b75282043a0ac617345bd8f69cacb419c9a3357731eeab61f09c154f2,Last last last last last come back soon.,1,Last last last last last come back soon.,1
+TaraGo.wav,ebba8af4dae12272d8bd204559fc740dd3e4ab50afb1a7f621b3842d2413b86d,"Go, go, go, go, come back soon.",0,"Go, go, go, go, come back soon.",0
+TaraNo.wav,4651098163ee356cf416fa5652560b522bb2bacec4ed308e6f1024d556d14e41,"No, no, no, no, come back soon.",0,"No, no, no, no, come back soon.",0
+Eddy (English (US))Right.wav,2070adeb69e7f9f48cd8d9c1f3846f100543f7c348681df13ec046755c38c6ec,"Right, right, right, right. Check the time.",0,Right. write. Right. Right. check the time,1
+Eddy (English (US))Ride.wav,9f7321acdc6ff78c92e236b1d57b4cdae0a97f3fdae233964cbff2aa0e85cf45,"Right, right, right, right. Check the time.",4,Right. Right. Right. Right. Check the time.,4
+Eddy (English (US))Stop.wav,0892a0a8ce226a368bcecc4ea54891d2c21e0048cf021a97fbbd997a357052d4,"Stop, stop, stop, stop. Check the time.",0,Stop. Stop. Stop. Stop. Check the time!,0
+Eddy (English (US))Stock.wav,e69be6cbb4f292308587d32741536f05950b8d5479b853d1d1b3a6ea1259f2a7,"Stock, stock, stock, stock, check the time.",0,Stark. Stock. Stock. Stark. Check the time!,2
+Eddy (English (US))Left.wav,e74bfc065535e32a0722df0d29e4395b119ddb42e937f6bdde6fa14346304616,"Left, left, left, left. Check the time.",0,Left. Left. Left. Left. check the time,0
+Eddy (English (US))Last.wav,354df93767d7e4392071429b36ca88a6483313be728083230c754113f2626e9b,"Last, last, last, last. Check the time.",0,Last. Last. Last. Last. Check the time!,0
+Eddy (English (US))Go.wav,b9169a78bf159c2cbfe012819097b88a71b14f0316037a7ed86d11b17510f445,"Go, go, go, go, check the time!",0,Go! Go! Go! Go! check the time,0
+Eddy (English (US))No.wav,cea3179fc85c18292b075de7b322319dadb93dd2f619b18a2fdb2b05dfeccf5a,"No, no, no, no. Check the time.",0,No. No. No. No. check the time,0
+Flo (English (UK))Right.wav,c34484775459df10f26fd2d8a97eb5376130e27f24b5a9164332461bb77780fe,"Right, right, right, right. Check the time.",0,Right. Right. Right. Right. Check the time.,0
+Flo (English (UK))Ride.wav,fea5bccb0728049ec720f218c99132a2613c0e38ce5969ac86c16172e018b1dc,"Right, right, right, right. Check the time.",4,Right. Right. Ride. Right. Check the time,3
+Flo (English (UK))Stop.wav,590ccc504295905f40ecaf4e063fdd73fad6d66ba16d72b4ff2025e3a44a1030,"Stop! Stop! Stop, stop, check the time.",0,Stop! Stop! Stop! Stop! Check the time.,0
+Flo (English (UK))Stock.wav,80984f0953a651f601515bd0db5641e1009a720b6f2180fdf43c518d054da168,"Stock, stock, stock, stock, check the time.",0,Stocks. Stork. Stoch. Stoch. check the time,4
+Flo (English (UK))Left.wav,f68fdc330788eaf2e5e2599a999e54fa3f727fc41da6a2c546b22d7536e5cad3,"Left, left, left, left. Check the time.",0,Left. Left. Left. Live. Check the time.,1
+Flo (English (UK))Last.wav,28cd4bc5ce5c202296e33e9a208b6b3e2100c40a6bc012d016f584fa94fac906,"Lost, lost, lost, lost. Check the time.",4,Lost. Lost. Lost. Nosed Check the time.,4
+Flo (English (UK))Go.wav,a0fbafda88533cc8420561381c1807e6374743705e6779155e9c82f74178411b,"Go, go, go, go! Check the time!",0,Go. Go. Go. Go. Check the time.,0
+Flo (English (UK))No.wav,227c2b467d7b99ddcc07f79ac069185bce707bf3ffa873b769e243c044ffeea6,"No, no, no, no! Check the time!",0,No. No. No. No. check the time.,0
+Reed (English (US))Right.wav,6dfbddd76fb8b02894931ef296a9957154cbb3ffe2f1e1d61ccd32dba59e1e8c,"Right, right, right, right. Check the time.",0,Right. Right. Right. Right. Check the time,0
+Reed (English (US))Ride.wav,7779f284710ee0a72127cd65f4b6d4b97bac56e6cfaa9239bfa9c4e9a80e6a5c,"Right, right, right, right. Check the time.",4,Right. Ride. Ride. Right. Check the time.,2
+Reed (English (US))Stop.wav,c4548c9e1f5f6434e7ab02171ad75840a5f9dd85146d7cbc0a8944cf82ff91f1,Stop. Stop! Stop! Stop! Check the time!,0,Stop. Stop. Stop. Stop. Check the time!,0
+Reed (English (US))Stock.wav,3485d669ca73d50cedab67d606e6585a77ed9fdd0d29975ec8475ea52c531b95,"Stock, stock, stock, stock, check the time.",0,Stuck. Stag. Stuck. Stuck. Check the time.,4
+Reed (English (US))Left.wav,454c29b5ff467b70685fd99ee69f2fd2ff0fd0444afe886b1fc7d6a7ed9fbf6a,"Left, left, left, left. Check the time.",0,Left. Left. Left. Left. check the time,0
+Reed (English (US))Last.wav,d57cf73a911ce5bcf930598a82a92794e5d3140be6e64f4064fdc73a6ce42acb,"Last, last, last, last. Check the time.",0,Last. Last. Last. Last. Check the time!,0
+Reed (English (US))Go.wav,e7be8794bc4e65f42a82d37659034953759975240501fd730a1e9ec641a2703d,"Go, go, go, go, check the time!",0,Go! Go! Go! Go! check the time,0
+Reed (English (US))No.wav,ea19f130651f2ac7b64548b27aae230ed256285b33b757314b8ff739daa153f6,"No, no, no, no. Check the time.",0,No. No. No. No. Check the time,0
+Sandy (English (US))Right.wav,fea3335f9b37f5cfbd2cedff7210e48928951ba59ed8100763906abe32bbff20,"Right, right, right, right. Start now.",0,Right. Right. Right. Right. Start now.,0
+Sandy (English (US))Ride.wav,4d54190812e26b86d00e871d7bf71c603c875d1cd8cd9ecd7657d0a4b4c4d8f9,"Right, right, right, right, start now.",4,Right. Right. Right. Right. Start now.,4
+Sandy (English (US))Stop.wav,3fac99dff34eb68eb09243bf72bb51a15eae65d9444024781057d9a490f9c285,"Stop, stop, stop, stop. Start now.",0,Stop! Stop! Stop! Stop! Start now.,0
+Sandy (English (US))Stock.wav,0eb9cf0571c4293ebf286c6033c30475bab2e24a5a994aea5368d8e1b1c087e6,"Stuck, stuck, stuck, stuck. Start now.",4,Stuck. Stuck. Stuck. Stuck. Start now.,4
+Sandy (English (US))Left.wav,2a86ce7043f5daeb5513f18fbb4ae0ae0c42aefb88d6202adfe3ce350b9eeeae,"Left, left, left, left. Start now.",0,left. Left. left. Left. Start now.,0
+Sandy (English (US))Last.wav,dbd487fd6890d1cfaa838edf30567bdd9a897d4ed2552cfc2021d92dbc88d538,"Last, last, last, last, start now.",0,Last. Last. Last. Last. Start now.,0
+Sandy (English (US))Go.wav,043b58ffe77c51323836ee0124103d348426abb089c56c0547aac7a5d517c2d2,"Go, go, go, go, start now.",0,Go! Go. Go! Go. Start now.,0
+Sandy (English (US))No.wav,774cb6647ab6454919526e7042f733048e9cdaf5a27ad7a1c25b4fda4e3ceb50,"No, no, no, no, start now!",0,No. No. No. No. Start now.,0
+Shelley (English (UK))Right.wav,20068650e8d5cba6fc83d746caa7a3699003d6ebc0e4e8e5ea346649298cc1cc,"Right, right, right, right. Start now.",0,Right. Right. Right. Right. Start now.,0
+Shelley (English (UK))Ride.wav,eaa34b6b1c948cf87146d8480e3aa8502e6ea85811ab536f98a3689db68656f5,"Ride, ride, ride, ride, start now.",0,Ride. Ride. Ride. Ride. Snog now!,1
+Shelley (English (UK))Stop.wav,31f54a4643fb2e37745120745fc38ebb9120a6758655d96a767262cd64c7d1b0,"Stop, stop, stop, Stop now.",1,Stop! Stop. Stop! stop start now,0
+Shelley (English (UK))Stock.wav,113ed4294d5989f79b3e31b146b15c2dddec6f6c7eadf65ea8fd732ca3fec90d,"Stokes, stokes, stokes. stokes, now.",5,Stocks. Stork. Stoyck. Stoyc. start now,4
+Shelley (English (UK))Left.wav,abf86e02062dd266d05b9b446e27b17f26d71eb741c82ad34108f368ee96e0b2,"Left, left, left, left, stop now.",1,left. left. Left. left. start now,0
+Shelley (English (UK))Last.wav,826f47ff067550160d07906e206e3d294d451f522f660c29dd53c0fdfd7fdff7,"Lost, lost, lost, lost, stop now.",5,"NOST Nosed NOST lost, lost, lost, lost. start now",7
+Shelley (English (UK))Go.wav,14431715079b8f343b5719b7e3d5f41e9fc9fc30ae90be9651af615efdb9dda6,"Go, go, go, go, stop now!",1,Go. Go. Go. Go. Snelling now.,1
+Shelley (English (UK))No.wav,4a7859d4746f755194c362d48040998af23ba3941b9a103395ab3f5dd96021c1,"No, no, no, no, stop now!",1,No. No. No. No. start now,0
+Rocko (English (US))Right.wav,486e2000fe3295e58c94ad641307613aa78a58e875885533d44697caf2f5144e,"Right, right, right, right, start now.",0,Right. Right. Right. Right. Start now.,0
+Rocko (English (US))Ride.wav,7f0c3560ea477ae21097243964d019b6159cf57b30ce66359a399cfcd5f19178,"Right, right, right, right. Start now.",4,Right. Right. Right. Right. Start now.,4
+Rocko (English (US))Stop.wav,c9d3009de0954b0d846075ebe784ded3d1c7a06b52fafa27bae1669ed216d2a2,"Stop, stop, stop, stop, start now",0,Stop. Stop. Stop. Stop. Start now.,0
+Rocko (English (US))Stock.wav,1c12bf88423ed4d5499e79a3d7e3e17b9e2072cef03be7d551aa8191a89c7976,"Stock, stock, stock, stock. Start now.",0,Stock. Stark. Stock. Stock. Start now.,1
+Rocko (English (US))Left.wav,b7ceaaf380670ce4d739e29c3bdc7d5249f61a71e6aef023965897b573650a4c,"List, list, list, list, let's start now",5,Left. Left. Left. Left. Start now.,0
+Rocko (English (US))Last.wav,7c24dfc0168ad777d0aa4a356bd626c432ca3e167eb38057f3a6b1748c05ca0b,"Last, last, last, last. Store though.",2,Last time. Last two. Last. Lasted. Start now.,3
+Rocko (English (US))Go.wav,75568d2bded50f9246053c51634b6884f882a7bf0634079dc7b3083d9b1eb652,"Go, go, go, go, start now!",0,Go! Go! Go! Go! Start now.,0
+Rocko (English (US))No.wav,b3071a91aadd0944305553f5a00ff0df7f04aceeaabe5861c83535e728f07937,"Oh, oh, oh, oh, start now!",4,Oh. Oh. Oh. Oh. Start now.,4
+Grandpa (English (UK))Right.wav,62429ec99f0b04f5e75d6126ac408f07f86a45d2fdd17d0442adea5bc3dd4bab,"Right, right, right, right, start now.",0,Right. Right. Right. Right. Start now.,0
+Grandpa (English (UK))Ride.wav,8e663d799c7e65185893f64e36fb4445bd1611bfd1a6a09dd3a6ceb150c7ea71,"Right, right. Right, right, right, start now.",5,Right. Ride. Ride. Ride. start now,1
+Grandpa (English (UK))Stop.wav,3e3719fe1ae3ac554e71e5e3837480ad016262af980193f39d18a339e81682e9,"Stop. Stop. Stop, stop, stop now.",1,Stop. Stop. Stop. Stop. Start it out.,2
+Grandpa (English (UK))Stock.wav,010f24a9d23313211cd6235608e111bcd3421b90188d2c317330943a1f089403,"Stuck. Stuck. Stuck, stuck, stuck now.",5,Stock. Stipe. Stipe. Stuck. Start it out.,5
+Grandpa (English (UK))Left.wav,fceaec19e75260e1def463b6fc07cccd4d1b1c667eefe2e087bb2a5f80edff8e,"Left, left, left, left, start now",0,Left. Left. Left. Left. Start now.,0
+Grandpa (English (UK))Last.wav,ff566082aaa634ef934a48aa51faed1656cb5d92d7dec1f2e12942533447be3b,"Lost, lost, lost, lost. Start now.",4,Nast. lost lost lost Start now.,4
+Grandpa (English (UK))Go.wav,8e8bc41a9b1a945947694acc019fad8278b1495a4aa8de44c2f41445d73104c1,"Go, go, go, go, start now.",0,Go! Go! Go! dull. start now,1
+Grandpa (English (UK))No.wav,c13af67ec59ff6d0eb4fb02f32d20ce8b74630bfa772e76326ca769e220b6f1a,"So, so, so, so, start the aisle.",6,No. No. Low No. start now.,1

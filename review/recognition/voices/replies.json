@@ -1,0 +1,77 @@
+{
+  "tune": {
+    "return": {
+      "transitions": {
+        "correct_to_correct": 69,
+        "wrong_to_correct": 48,
+        "wrong_to_wrong": 1003
+      },
+      "changed": 48,
+      "changed_and_flagged": 48,
+      "flagged_before": 46,
+      "flagged_after": 113
+    },
+    "new": {
+      "transitions": {
+        "correct_to_correct": 1074,
+        "correct_to_wrong": 4,
+        "wrong_to_wrong": 42
+      },
+      "changed": 4,
+      "changed_and_flagged": 4,
+      "flagged_before": 20,
+      "flagged_after": 28
+    },
+    "choice": {
+      "transitions": {
+        "correct_to_correct": 67,
+        "new_to_correct": 46,
+        "new_to_new": 961,
+        "new_to_wrong": 4,
+        "wrong_to_wrong": 42
+      },
+      "changed": 50,
+      "changed_and_flagged": 50,
+      "flagged_before": 235,
+      "flagged_after": 265
+    }
+  },
+  "hold": {
+    "return": {
+      "transitions": {
+        "correct_to_correct": 64,
+        "wrong_to_correct": 81,
+        "wrong_to_wrong": 975
+      },
+      "changed": 81,
+      "changed_and_flagged": 81,
+      "flagged_before": 42,
+      "flagged_after": 151
+    },
+    "new": {
+      "transitions": {
+        "correct_to_correct": 1084,
+        "correct_to_wrong": 7,
+        "wrong_to_wrong": 29
+      },
+      "changed": 7,
+      "changed_and_flagged": 7,
+      "flagged_before": 23,
+      "flagged_after": 36
+    },
+    "choice": {
+      "transitions": {
+        "correct_to_correct": 61,
+        "new_to_correct": 78,
+        "new_to_new": 948,
+        "new_to_wrong": 6,
+        "wrong_to_correct": 1,
+        "wrong_to_wrong": 26
+      },
+      "changed": 85,
+      "changed_and_flagged": 85,
+      "flagged_before": 251,
+      "flagged_after": 298
+    }
+  }
+}

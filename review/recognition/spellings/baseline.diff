@@ -1,0 +1,419 @@
+--- a/src/decode/Transcriber.zig
++++ b/src/decode/Transcriber.zig
+@@ -648,65 +648,6 @@
+             self.t_retry_ns += self.dec_scratch.retry_ns;
+         }
+         return decoder.decodeWithScratch(self.allocator, self.model, cross, ms, options, &self.dec_scratch);
+-    }
+-
+-    fn usableSpelling(self: *Session, original: decoder.DecodedChunk, candidate: decoder.DecodedChunk, ms: u32, focused: bool) bool {
+-        if (candidate.incomplete() or candidate.failed_quality or decoder.suspicious(candidate.text, ms)) return false;
+-        const sp = self.model.tokenizer.special;
+-        const end = candidate.lastBoundary(sp, ms) orelse if (focused) focusedEnd(sp, candidate.tokens, ms) else null;
+-        return compatibleEnd(original.lastBoundary(sp, ms), end);
+-    }
+-
+-    // Reuse the acoustic features. Only timed hypotheses can supply
+-    // text or boundaries, and a window costs at most two extra searches.
+-    fn reviewNames(self: *Session, cross: *const kv_mod.CrossKVCache, ms: u32, original: decoder.DecodedChunk, options: decoder.DecodeOptions) !?decoder.DecodedChunk {
+-        const names = self.opts.hotwords;
+-        if (!possibleName(names, original.text)) return null;
+-        const a = self.allocator;
+-        var hinted = options;
+-        hinted.temperature_fallback = false;
+-        self.stats.spelling_checks += 1;
+-        const candidate = try self.timedSearch(cross, ms, hinted);
+-        var keep = false;
+-        defer if (!keep) candidate.deinit(a);
+-        if (!self.usableSpelling(original, candidate, ms, false)) return null;
+-        if (nameRevision(names, original.text, candidate.text)) {
+-            keep = true;
+-            return candidate;
+-        }
+-        if (nearbyName(names, original.text, candidate.text)) {
+-            hinted.without_timestamps = true;
+-            self.stats.spelling_checks += 1;
+-            const plain = try self.timedSearch(cross, ms, hinted);
+-            defer plain.deinit(a);
+-            if (plain.incomplete() or plain.failed_quality or !sameWords(candidate.text, plain.text)) return null;
+-            keep = true;
+-            return candidate;
+-        }
+-
+-        // A competing hint may have changed an unrelated word. Isolate
+-        // one close spelling. If it never surfaced, also try it as local
+-        // context, without modifying the caller's prompt or history.
+-        if (options.prompt_tokens.len != 0 or self.opts.hotword_boost < 2.5) return null;
+-        const match = focusName(names, original.text) orelse return null;
+-        const tok = &self.model.tokenizer;
+-        if (!weakSpelling(tok, original.text, original.tokens, original.token_probs, match.start, match.end)) return null;
+-        const name = match.name;
+-        var trie = try hotwords_mod.HotwordTrie.init(a, tok, &.{name}, self.opts.hotword_boost);
+-        defer trie.deinit(a);
+-        hinted.hotwords = &trie;
+-        var buf: [33]u8 = undefined;
+-        const cue = if (containsName(candidate.text, name)) null else tok.encode(a, try std.fmt.bufPrint(&buf, "{s}.", .{name})) catch |err| switch (err) {
+-            error.UnmappedByte => return null,
+-            else => return err,
+-        };
+-        defer if (cue) |tokens| a.free(tokens);
+-        if (cue) |tokens| hinted.prompt_tokens = tokens;
+-        self.stats.spelling_checks += 1;
+-        const focused = try self.timedSearch(cross, ms, hinted);
+-        if (self.usableSpelling(original, focused, ms, true) and focusedRevision(names, name, original.text, focused.text)) return focused;
+-        focused.deinit(a);
+-        return null;
+     }
+ 
+     // Compare token scores only between timed readings. The additional
+@@ -1155,9 +1096,17 @@
+                 }
+             }
+             if (spellings and !short and !expanded and !decoded.incomplete() and !decoded.failed_quality and decoded.temperature_used == 0 and
+-                decoded.no_speech_prob < opts.no_speech_threshold)
++                decoded.no_speech_prob < opts.no_speech_threshold and possibleName(opts.hotwords, decoded.text))
+             {
+-                if (try self.reviewNames(cross_kv, chunk_dur_ms, decoded, dec_opts)) |candidate| {
++                var hinted = dec_opts;
++                hinted.temperature_fallback = false;
++                self.stats.spelling_checks += 1;
++                const candidate = try self.timedSearch(cross_kv, chunk_dur_ms, hinted);
++                const sp = model.tokenizer.special;
++                if (!candidate.incomplete() and !candidate.failed_quality and !decoder.suspicious(candidate.text, chunk_dur_ms) and
++                    compatibleEnd(decoded.lastBoundary(sp, chunk_dur_ms), candidate.lastBoundary(sp, chunk_dur_ms)) and
++                    nameRevision(opts.hotwords, decoded.text, candidate.text))
++                {
+                     self.stats.spelling_revisions += 1;
+                     self.recovery.search_disagreements += 1;
+                     disagreement = true;
+@@ -1168,7 +1117,7 @@
+                     // spelling change can still leave a clipped final word.
+                     search.beam_size = 1;
+                     search.temperature_fallback = false;
+-                }
++                } else candidate.deinit(allocator);
+             }
+             // Failed timestamp searches sometimes repeat the start of
+             // a sentence after its last word. Require two complete
+@@ -2090,44 +2039,8 @@
+         for (name[1..]) |c| if (!std.ascii.isLower(c)) return false;
+     }
+     return true;
+-}
+-
+-// A completed timed search can leave its final phrase open. Caption
+-// splitting then ends it at the window edge. Use that same boundary
+-// for a single focused substitution only, and only for ordered times
+-// with room for the remaining speech. Never infer an untimed start.
+-fn focusedEnd(sp: @import("../model/tokenizer.zig").SpecialTokens, tokens: []const u32, ms: u32) ?decoder.DecodedChunk.Boundary {
+-    var last: ?u32 = null;
+-    var pending = false;
+-    for (tokens) |id| {
+-        if (sp.isTimestamp(id)) {
+-            const t = sp.timestampMs(id);
+-            if (t < (last orelse 0) or t > ms) return null;
+-            last = t;
+-            pending = false;
+-        } else if (id < sp.eot) {
+-            if (last == null) return null;
+-            pending = true;
+-        }
+-    }
+-    if (!pending or ms - (last orelse return null) < 80) return null;
+-    return .{ .tokens = tokens.len, .ms = ms };
+ }
+ 
+-test "only a timed open phrase can use the window edge for spelling review" {
+-    const sp = @import("../model/tokenizer.zig").SpecialTokens.fromVocabSize(51_864);
+-    const t = sp.timestamp_begin;
+-    const expect = std.testing.expect;
+-    const open = focusedEnd(sp, &.{ t, 12, t + 20, t + 21, 44 }, 500);
+-    try expect(compatibleEnd(.{ .tokens = 5, .ms = 200 }, open));
+-    try expect(!compatibleEnd(.{ .tokens = 5, .ms = 199 }, open));
+-    try expect(focusedEnd(sp, &.{ 10, 11 }, 500) == null);
+-    try expect(focusedEnd(sp, &.{ t, 10, t + 22, 11 }, 500) == null);
+-    try expect(focusedEnd(sp, &.{ t, 10, t + 21, t + 20, 11 }, 500) == null);
+-    try expect(focusedEnd(sp, &.{ t, 10, t + 26, 11 }, 500) == null);
+-    try expect(focusedEnd(sp, &.{ t, 10, t + 10 }, 500) == null);
+-}
+-
+ fn compatibleEnd(a: ?decoder.DecodedChunk.Boundary, b: ?decoder.DecodedChunk.Boundary) bool {
+     const first = (a orelse return false).ms;
+     const second = (b orelse return false).ms;
+@@ -2142,7 +2055,7 @@
+ // Skip a second decoder pass unless a word shares at least half
+ // its letters with a supplied spelling. Count each letter only once
+ // per occurrence. Both sides are bounded ASCII words.
+-fn overlapsName(before: []const u8, after: []const u8) bool {
++fn resemblesName(before: []const u8, after: []const u8) bool {
+     if (before.len < 3 or before.len > 32) return false;
+     const required = @max(3, (@max(before.len, after.len) + 1) / 2);
+     if (@min(before.len, after.len) < required) return false;
+@@ -2159,11 +2072,7 @@
+             shared += 1;
+         }
+     }
+-    return shared >= required;
+-}
+-
+-fn resemblesName(before: []const u8, after: []const u8) bool {
+-    if (!overlapsName(before, after)) return false;
++    if (shared < required) return false;
+     for (1..after.len) |i| {
+         if (std.ascii.findIgnoreCase(before, after[i - 1 .. i + 1]) != null) return true;
+     }
+@@ -2207,179 +2116,14 @@
+     return nextLetter(b, &y) == null;
+ }
+ 
+-fn nameRoot(word: []const u8) []const u8 {
+-    return if (std.ascii.endsWithIgnoreCase(word, "'s")) word[0 .. word.len - 2] else word;
+-}
+-
+-fn containsName(text: []const u8, name: []const u8) bool {
+-    var it = std.mem.tokenizeAny(u8, text, delimiters);
+-    while (it.next()) |word| if (std.ascii.eqlIgnoreCase(nameRoot(word), name)) return true;
+-    return false;
+-}
+-
+-fn lettersOnly(word: []const u8) bool {
+-    for (word) |c| if (!std.ascii.isAlphabetic(c)) return false;
+-    return word.len != 0;
+-}
+-
+-// Compare a capitalized token with a single supplied spelling. Allow
+-// one inserted or deleted letter, or up to two letter substitutions.
+-// The last letter may also be an extra ending on a longer word.
+-fn closeSpelling(word: []const u8, name: []const u8) bool {
+-    if (word.len < 5 or word.len > 32 or name.len < 5 or !std.ascii.isUpper(word[0]) or !lettersOnly(word)) return false;
+-    const longer = if (word.len >= name.len) word else name;
+-    const shorter = if (word.len >= name.len) name else word;
+-    const gap = longer.len - shorter.len;
+-    // A cue can supply a suffix with no acoustic evidence. If one
+-    // spelling already contains the other in full, trust the first pass.
+-    if (gap > 1 or std.ascii.startsWithIgnoreCase(longer, shorter)) return false;
+-    var errors: usize = gap;
+-    for (shorter, 0..) |c, i| {
+-        if (std.ascii.toLower(c) == std.ascii.toLower(longer[i])) continue;
+-        if (gap == 1 and errors == 1 and std.ascii.eqlIgnoreCase(shorter[i..], longer[i + 1 ..])) return true;
+-        errors += 1;
+-    }
+-    return errors <= (if (shorter.len >= 6) @as(usize, 2) else 1);
+-}
+-
+-// Check only the original, unboosted tokens that produced the word.
+-// Fail closed if text repair changed the relationship to token offsets.
+-fn weakSpelling(tokenizer: anytype, text: []const u8, ids: []const u32, probs: []const f32, start: usize, end: usize) bool {
+-    if (ids.len != probs.len or start >= end or end > text.len) return false;
+-    var pos: usize = 0;
+-    var sum: f32 = 0;
+-    var count: usize = 0;
+-    for (ids, probs) |id, p| {
+-        if (id >= tokenizer.special.eot) continue;
+-        const piece = tokenizer.tokenBytes(id);
+-        if (!std.mem.startsWith(u8, text[pos..], piece)) return false;
+-        pos += piece.len;
+-        if (pos <= start or piece.len == 0) continue;
+-        if (!(p >= 0 and p <= 1)) return false;
+-        sum += p;
+-        count += 1;
+-        if (pos >= end) return sum < 0.75 * @as(f32, @floatFromInt(count));
+-    }
+-    return false;
+-}
+-
+-const SpellingMatch = struct { name: []const u8, start: usize, end: usize };
+-
+-fn focusName(names: []const []const u8, text: []const u8) ?SpellingMatch {
+-    var selection: ?SpellingMatch = null;
+-    var it = std.mem.tokenizeAny(u8, text, delimiters);
+-    while (it.next()) |word| {
+-        const root = nameRoot(word);
+-        if (listed(names, root)) continue;
+-        for (names) |name| {
+-            if (!closeSpelling(root, name)) continue;
+-            const start = it.index - word.len;
+-            if (selection) |prior| {
+-                if (prior.start != start or !std.mem.eql(u8, prior.name, name)) return null;
+-            }
+-            selection = .{ .name = name, .start = start, .end = start + root.len };
+-        }
+-    }
+-    return selection;
+-}
+-
+-fn focusedRevision(names: []const []const u8, name: []const u8, original: []const u8, proposed: []const u8) bool {
+-    var a = std.mem.tokenizeAny(u8, original, delimiters);
+-    var b = std.mem.tokenizeAny(u8, proposed, delimiters);
+-    var changed = false;
+-    var shared: usize = 0;
+-    while (a.next()) |left| {
+-        const right = b.next() orelse return false;
+-        if (std.ascii.eqlIgnoreCase(left, right)) {
+-            shared += 1;
+-            continue;
+-        }
+-        const root = nameRoot(left);
+-        if (changed or listed(names, root) or !closeSpelling(root, name) or
+-            !std.ascii.eqlIgnoreCase(nameRoot(right), name) or
+-            left.len - root.len != right.len - name.len) return false;
+-        changed = true;
+-    }
+-    return changed and shared >= 2 and b.next() == null;
+-}
+-
+-fn matchingStart(word: []const u8, name: []const u8) bool {
+-    return word.len >= 4 and name.len >= 7 and std.ascii.eqlIgnoreCase(word[0..4], name[0..4]) and lettersOnly(word);
+-}
+-
+ fn possibleName(names: []const []const u8, text: []const u8) bool {
+     var it = std.mem.tokenizeAny(u8, text, delimiters);
+     while (it.next()) |word| {
+-        const root = nameRoot(word);
+-        if (root.len < 2 or listed(names, root)) continue;
++        const root = if (std.ascii.endsWithIgnoreCase(word, "'s")) word[0 .. word.len - 2] else word;
++        if (listed(names, root)) continue;
+         var next = it;
+         const second = next.next() orelse "";
+-        for (names) |name| {
+-            if (joinedName(word, second, name) or matchingStart(root, name)) return true;
+-            if (std.ascii.isUpper(root[0])) {
+-                if (overlapsName(root, name) or closeSpelling(root, name)) return true;
+-            } else if (root.len == name.len and lettersOnly(root)) {
+-                var errors: usize = 0;
+-                for (root, name) |c, d| {
+-                    if (std.ascii.toLower(c) != std.ascii.toLower(d)) errors += 1;
+-                }
+-                if (errors == 1) return true;
+-            }
+-        }
+-    }
+-    return false;
+-}
+-
+-// A misplaced word boundary can affect the next onset or split a
+-// long name into fragments. Require an unchanged context on top of
+-// the timed and untimed agreement checked by reviewNames.
+-fn nearbyName(names: []const []const u8, original: []const u8, proposed: []const u8) bool {
+-    var a = std.mem.tokenizeAny(u8, original, delimiters);
+-    var b = std.mem.tokenizeAny(u8, proposed, delimiters);
+-    var shared: usize = 0;
+-    while (a.next()) |left| {
+-        const right = b.next() orelse return false;
+-        if (std.ascii.eqlIgnoreCase(left, right)) {
+-            shared += 1;
+-            continue;
+-        }
+-        if (!listed(names, right) or listed(names, left) or !lettersOnly(left) or
+-            std.ascii.toLower(left[0]) != std.ascii.toLower(right[0])) return false;
+-        const split = a.index;
+-        const second = a.next() orelse return false;
+-        if (!lettersOnly(second) or listed(names, second) or
+-            std.mem.trim(u8, original[split .. a.index - second.len], " \t").len != 0) return false;
+-        if (std.ascii.isUpper(left[0]) and overlapsName(left, right) and second.len >= 4) {
+-            const boundary = b.index;
+-            const following = b.next() orelse return false;
+-            if (listed(names, following) or !lettersOnly(following) or
+-                std.mem.trim(u8, proposed[boundary .. b.index - following.len], " \t").len != 0 or
+-                std.ascii.toLower(second[0]) == std.ascii.toLower(following[0]) or
+-                !std.ascii.eqlIgnoreCase(second[1..], following[1..])) return false;
+-        } else {
+-            if (second.len > 3 or !matchingStart(left, right) or std.ascii.eqlIgnoreCase(left, second)) return false;
+-            const end = a.index;
+-            const last = a.next() orelse return false;
+-            if (last.len < 2 or !lettersOnly(last) or listed(names, last) or
+-                std.mem.trim(u8, original[end .. a.index - last.len], " \t").len != 0 or
+-                left.len + second.len + last.len > 2 * right.len or
+-                std.ascii.eqlIgnoreCase(last, second) or std.ascii.eqlIgnoreCase(last, left)) return false;
+-            // The last fragment must account for the final consonants.
+-            var hits: usize = 0;
+-            var tail = last;
+-            for (right[4..]) |c| {
+-                if (std.mem.findScalar(u8, "aeiou", std.ascii.toLower(c)) != null) continue;
+-                const i = std.ascii.findIgnoreCase(tail, &.{c}) orelse return false;
+-                tail = tail[i + 1 ..];
+-                hits += 1;
+-            }
+-            if (hits < 2) return false;
+-        }
+-        while (a.next()) |word| {
+-            if (!std.ascii.eqlIgnoreCase(word, b.next() orelse return false)) return false;
+-            shared += 1;
+-        }
+-        return shared >= 2 and b.next() == null;
++        for (names) |name| if (resemblesName(root, name) or joinedName(word, second, name)) return true;
+     }
+     return false;
+ }
+@@ -2456,71 +2200,6 @@
+     try expect(!compatibleEnd(.{ .ms = 2301, .tokens = 7 }, .{ .ms = 2000, .tokens = 9 }));
+ }
+ 
+-test "spelling confidence uses the unprompted word's tokens only" {
+-    const tok = @import("../model/tokenizer.zig");
+-    var tokenizer: tok.Tokenizer = undefined;
+-    tokenizer.special = tok.SpecialTokens.fromVocabSize(51_864);
+-    tokenizer.tokens = &.{ "Hi", " Law", "rence", "!" };
+-    const ids = &[_]u32{ tokenizer.special.eot + 1, 0, 1, 2, 3 };
+-    const text = "Hi Lawrence!";
+-    const expect = std.testing.expect;
+-    try expect(weakSpelling(&tokenizer, text, ids, &.{ 0, 1, 0.4, 0.9, 1 }, 3, 11));
+-    try expect(!weakSpelling(&tokenizer, text, ids, &.{ 0, 0, 0.6, 0.9, 0 }, 3, 11));
+-    try expect(!weakSpelling(&tokenizer, text, ids, &.{ 0, 0, 0.7, 0.9, 0 }, 3, 11));
+-    try expect(!weakSpelling(&tokenizer, text, ids, &.{ 0, 0, std.math.nan(f32), 0, 0 }, 3, 11));
+-    try expect(!weakSpelling(&tokenizer, text, ids, &.{ 0, 0 }, 3, 11));
+-    try expect(!weakSpelling(&tokenizer, "Hi Laurance!", ids, &.{ 0, 0, 0.2, 0.2, 0 }, 3, 11));
+-}
+-
+-test "a focused spelling needs one unambiguous match and two unchanged words" {
+-    const expect = std.testing.expect;
+-    const names = &[_][]const u8{ "Laurence", "Karen", "Karin", "Josiah" };
+-    try std.testing.expectEqualStrings("Laurence", focusName(names, "I met Lawrence's family").?.name);
+-    try std.testing.expectEqualStrings("Laurence", focusName(names, "We saw Laurennce").?.name);
+-    try std.testing.expectEqualStrings("Laurence", focusName(names, "I saw Lauence").?.name);
+-    try expect(focusName(names, "Lawrence and Lawrence") == null);
+-    try expect(!closeSpelling("Peters", "Peter"));
+-    try expect(!closeSpelling("Peter", "Peters"));
+-    try expect(!closeSpelling("PETER", "Peters"));
+-    try expect(closeSpelling("Peeter", "Peter"));
+-    try expect(focusName(names, "Meet Karon here") == null);
+-    try expect(focusName(names, "Lawrence and Josaih") == null);
+-    try expect(focusName(names, "Meet laurence and Karen") == null);
+-    try expect(focusName(names, "See Laur3nce tomorrow") == null);
+-    try expect(!possibleName(names, "they learned to read"));
+-    try expect(possibleName(names, "we saw karan yesterday"));
+-    try expect(containsName("My friend Lawrence's family", "Lawrence"));
+-    try expect(!containsName("My friend Lawrenceville", "Lawrence"));
+-    try expect(focusedRevision(names, "Laurence", "I met Lawrence's family", "I met Laurence's family"));
+-    try expect(!focusedRevision(names, "Laurence", "I met Lawrence's family", "I met Laurence family"));
+-    try expect(!focusedRevision(names, "Laurence", "I met Lawrence's family", "I met Laurence's friends"));
+-    try expect(!focusedRevision(names, "Laurence", "I met Lawrence", "I met Laurence twice"));
+-    try expect(!focusedRevision(names, "Laurence", "Meet Lawrence", "Meet Laurence"));
+-    try expect(!focusedRevision(names, "Laurence", "I met Lawrence and Lawrence", "I met Laurence and Laurence"));
+-    try expect(!focusedRevision(names, "Karen", "I met Karin", "I met Karen"));
+-    try expect(!focusedRevision(names, "Laurence", "We saw houses in Lawrence", "We saw Laurence in Lawrence"));
+-}
+-
+-test "a boundary correction stays local and protects existing names and numbers" {
+-    const expect = std.testing.expect;
+-    const names = &[_][]const u8{ "Alfred", "Woodstock", "Daniel", "Mary" };
+-    try expect(nearbyName(names, "Did you see Albert fall?", "Did you see Alfred call?"));
+-    try expect(!nearbyName(names, "Did you see Albert fall?", "Did you see Alfred jump?"));
+-    try expect(!nearbyName(names, "Did you see Albert fall?", "Did you see Alfred call later?"));
+-    try expect(!nearbyName(names, "Did you see Albert. Fall?", "Did you see Alfred call?"));
+-    try expect(!nearbyName(names, "Did you see Albert fall?", "Did you see Alfred. Call?"));
+-    try expect(!nearbyName(names, "Did you see Albert Mary?", "Did you see Alfred vary?"));
+-    try expect(!nearbyName(names, "Did you see Albert 1999?", "Did you see Alfred 2999?"));
+-    try expect(!nearbyName(names, "Albert fall", "Alfred call"));
+-    try expect(nearbyName(names, "We heard wood a stock today", "We heard Woodstock today"));
+-    try expect(!nearbyName(names, "We heard wood. A stock today", "We heard Woodstock today"));
+-    try expect(!nearbyName(names, "We heard wood a. Stock today", "We heard Woodstock today"));
+-    try expect(!nearbyName(names, "We heard wood a Daniel today", "We heard Woodstock today"));
+-    try expect(!nearbyName(names, "We heard wood 2 stock today", "We heard Woodstock today"));
+-    try expect(!nearbyName(names, "We heard wood a stone today", "We heard Woodstock today"));
+-    try expect(!nearbyName(names, "We heard wood a stock tomorrow", "We heard Woodstock today"));
+-}
+-
+ test "zero boost validates hints and leaves normal recovery enabled" {
+     const a = std.testing.allocator;
+     var m = try wm_mod.initSynthetic(a, .{ .n_vocab = 256, .n_audio_ctx = 128, .n_audio_state = 16, .n_audio_head = 2, .n_audio_layer = 1, .n_text_ctx = 16, .n_text_state = 16, .n_text_head = 2, .n_text_layer = 1, .n_mels = 80 });

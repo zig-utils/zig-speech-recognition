@@ -1,0 +1,334 @@
+--- a/src/decode/stream.zig
++++ b/src/decode/stream.zig
+@@ -560,18 +560,15 @@
+         return tokens.len != 0 and probabilities.len == tokens.len;
+     }
+ 
+-    fn decodeSpan(self: *StreamSession, pcm: []const f32, context: usize, offset: u64, cache: ?*mel_mod.FrameCache, mode: enum { usual, expanded, alternate, series, loop_retry }) !decoder.DecodedChunk {
+-        const expanded = mode == .expanded or mode == .loop_retry;
+-        const alternate = mode == .alternate or mode == .series or mode == .loop_retry;
++    fn decodeSpan(self: *StreamSession, pcm: []const f32, context: usize, offset: u64, cache: ?*mel_mod.FrameCache, expanded: bool, alternate: bool) !decoder.DecodedChunk {
+         const h = self.model.hparams;
+         // Dynamic audio_ctx: compute Mel + encode ONLY active speech length + 1.5s margin!
+         const isolated = context == 0 and pcm.len <= 18400 and h.n_audio_ctx >= 1000;
+-        const active_enc_frames = if (expanded) @as(usize, h.n_audio_ctx) else if (isolated or mode == .series) @max(@as(usize, 150), (pcm.len / 320) + 100) else @min(@as(usize, h.n_audio_ctx), @max(@as(usize, 100), (pcm.len / 320) + 75));
++        const active_enc_frames = if (expanded) @as(usize, h.n_audio_ctx) else if (isolated) @max(@as(usize, 150), (pcm.len / 320) + 100) else @min(@as(usize, h.n_audio_ctx), @max(@as(usize, 100), (pcm.len / 320) + 75));
+         self.work.decoded_samples += pcm.len;
++        self.work.encoder_frames += active_enc_frames;
+         const mel = if (self.model.mel_ranges.len != 0) try mel_mod.computeCached(self.allocator, pcm, self.model.mel_filters, self.model.mel_ranges, active_enc_frames * 2, self.opts.decode.n_threads, cache) else try self.model.logMel(self.allocator, pcm, active_enc_frames * 2, self.opts.decode.n_threads);
+         defer mel.deinit(self.allocator);
+-        if (mode == .series and !transcriber.similarBeats(pcm, mel)) return error.DistinctBeats;
+-        self.work.encoder_frames += active_enc_frames;
+ 
+         self.enc_ws.reuse_output = true;
+         self.enc_ws.cancelled = self.opts.decode.cancelled;
+@@ -603,20 +600,8 @@
+         dec_opts.prompt_tokens = if (expanded) &.{} else try self.prompt();
+         // Timestamped decoding provides an independent termination signal
+         // for short loops during final recovery.
+-        if (mode == .series or (expanded or isolated) and pcm.len < 64000 and self.model.hparams.n_audio_ctx >= 1000) dec_opts.without_timestamps = false;
++        if ((expanded or isolated) and pcm.len < 64000 and self.model.hparams.n_audio_ctx >= 1000) dec_opts.without_timestamps = false;
+         dec_opts.on_page = nextPage;
+-        if (mode == .loop_retry) {
+-            dec_opts.without_timestamps = false;
+-            dec_opts.temperature_fallback = false;
+-            dec_opts.on_page = null;
+-            dec_opts.max_tokens = @min(dec_opts.max_tokens, 40);
+-        }
+-        if (mode == .series) {
+-            // One short word per beat, with room for punctuation and times.
+-            dec_opts.max_tokens = @min(dec_opts.max_tokens, 32);
+-            dec_opts.on_page = null;
+-            dec_opts.temperature_fallback = false;
+-        }
+         dec_opts.window_offset = offset;
+ 
+         const dur_ms: u32 = @intCast((pcm.len - context) / 16);
+@@ -629,7 +614,7 @@
+             res.deinit(self.allocator);
+             res = fresh;
+         }
+-        if (mode == .expanded and dec_opts.beam_size > 1 and transcriber.rhythmMismatch(pcm[context..], res.text)) {
++        if (expanded and dec_opts.beam_size > 1 and transcriber.rhythmMismatch(pcm[context..], res.text)) {
+             // Compare alternate constraints on the same encoded speech.
+             // A narrower beam can recover a pulse missing at the wider width.
+             const width = dec_opts.beam_size;
+@@ -666,7 +651,7 @@
+         for ([_]usize{ 0, cut }, [_]usize{ cut, pcm.len }) |start, end| {
+             const part = pcm[start..end];
+             if (std.mem.allEqual(f32, part, 0)) continue;
+-            const result = try self.decodeSpan(part, 0, offset + start, null, if (part.len < 32000 and self.model.hparams.n_audio_ctx >= 1000) .expanded else .usual);
++            const result = try self.decodeSpan(part, 0, offset + start, null, part.len < 32000 and self.model.hparams.n_audio_ctx >= 1000, false);
+             defer result.deinit(self.allocator);
+             if (result.incomplete()) try self.retrySplit(part, offset + start, result.stopped_on_loop, joined) else try appendText(self.allocator, joined, result.text);
+         }
+@@ -717,10 +702,10 @@
+             history = 0;
+             spectra = null;
+         }
+-        var result = try self.decodeSpan(samples, history, offset, spectra, .usual);
++        var result = try self.decodeSpan(samples, history, offset, spectra, false, false);
+         errdefer result.deinit(self.allocator);
+         if (final and self.opts.recovery_beam > 1 and turn.len <= 16800 and self.model.hparams.n_audio_ctx >= 1000 and transcriber.uncertainCommand(result.text)) {
+-            const other = try self.decodeSpan(turn, 0, offset, null, .alternate);
++            const other = try self.decodeSpan(turn, 0, offset, null, false, true);
+             if (!other.incomplete() and other.text.len > 0) {
+                 result.deinit(self.allocator);
+                 result = other;
+@@ -747,65 +732,12 @@
+                     for (buf) |*x| x.* = @round(x.* * 32768) / 32768;
+                 }
+             }
+-            const next = try self.decodeSpan(filtered orelse samples, history, offset, if (filtered == null) spectra else null, .expanded);
++            const next = try self.decodeSpan(filtered orelse samples, history, offset, if (filtered == null) spectra else null, true, false);
+             result.deinit(self.allocator);
+             result = next;
+             if (!result.incomplete() and result.failed_quality and (self.opts.decode.beam_size > 1 or result.compression_ratio > self.opts.decode.compression_ratio_threshold)) return error.LowQualityTranscript;
+         }
+         return result;
+-    }
+-
+-    fn automaticRecovery(self: *const StreamSession) bool {
+-        const options = self.opts.decode;
+-        return self.confirmed_prefix_len == 0 and self.opts.recovery_beam >= 2 and
+-            options.beam_size == 1 and options.temperature == 0 and options.best_of == 1 and
+-            options.prompt_tokens.len == 0 and options.hotwords == null and options.opening_tokens == null and
+-            options.task == .transcribe and options.draft_model == null and !self.model.tokenizer.special.is_multilingual;
+-    }
+-
+-    // A recursive split can end inside a repeated word. Only after it
+-    // fails, re-encode the whole short turn and compare two bounded
+-    // searches on the same features. Discard any partial split output.
+-    fn recoverLoop(self: *StreamSession, active: []const f32, offset: u64, loop: []const u8, joined: *std.ArrayList(u8)) !void {
+-        if (!self.automaticRecovery() or self.model.hparams.n_audio_ctx < 1000 or
+-            active.len < 16000 or active.len > 128000 or !transcriber.repeatedOpening(loop)) return error.RepetitionLoop;
+-        const timed = try self.decodeSpan(active, 0, offset, null, .loop_retry);
+-        defer timed.deinit(self.allocator);
+-        const ms: u32 = @intCast(active.len / 16);
+-        if (timed.incomplete() or timed.failed_quality or decoder.suspicious(timed.text, ms)) return error.RepetitionLoop;
+-        var opts = self.opts.decode;
+-        opts.window_offset = offset;
+-        opts.beam_size = @min(self.opts.recovery_beam, 3);
+-        opts.temperature_fallback = false;
+-        opts.without_timestamps = true;
+-        opts.on_page = null;
+-        opts.max_tokens = @min(opts.max_tokens, 40);
+-        const other = try decoder.decodeWithScratch(self.allocator, self.model, &self.cross_kv.?, ms, opts, &self.dec_scratch);
+-        defer other.deinit(self.allocator);
+-        if (other.incomplete() or other.failed_quality or decoder.suspicious(other.text, ms) or
+-            !transcriber.confirmsLoopRecovery(loop, timed.text, other.text)) return error.RepetitionLoop;
+-        joined.clearRetainingCapacity();
+-        try appendText(self.allocator, joined, timed.text);
+-    }
+-
+-    // The separate readings can disagree when a small shift in the
+-    // onset changes a short word. Only accept a complete joint decode
+-    // that independently confirms both the word and the acoustic count.
+-    fn checkSeries(self: *StreamSession, active: []const f32, offset: u64, joined: *std.ArrayList(u8), ends: []const usize) !void {
+-        const parts = ends.len;
+-        if (parts < 4 or parts > 8 or !self.automaticRecovery()) return;
+-        const word = transcriber.disputedBeat(joined.items, ends) orelse return;
+-        if (transcriber.isolatedBeats(active) != parts) return;
+-        const candidate = self.decodeSpan(active, 0, offset, null, .series) catch |err| switch (err) {
+-            error.DistinctBeats => return,
+-            else => return err,
+-        };
+-        defer candidate.deinit(self.allocator);
+-        if (candidate.incomplete() or candidate.failed_quality or !transcriber.confirmsBeats(candidate.text, parts, word)) return;
+-        try self.capture(candidate.tokens, candidate.discardHistory(), self.model.tokenizer.special.eot);
+-        self.candidate_language = candidate.language;
+-        joined.clearRetainingCapacity();
+-        try appendText(self.allocator, joined, std.mem.trim(u8, candidate.text, " \r\n\t"));
+     }
+ 
+     fn decodeCurrentBuffer(self: *StreamSession, slide: bool, forced: bool, committed: *std.ArrayList(u8)) !void {
+@@ -828,7 +760,6 @@
+                 var pos: usize = 0;
+                 var index: usize = 0;
+                 var reused = false;
+-                var ends: [8]usize = undefined;
+                 while (pos < active.len) {
+                     var scan: GapScan = .{};
+                     const cut = if (pos == 0) first_cut else transcriber.isolatedTurn(active[pos..]) orelse scan.advance(active[pos..]);
+@@ -840,7 +771,6 @@
+                             try joined.appendSlice(self.allocator, self.closed_text.items[joined.items.len..prev.bytes]);
+                             self.work.cache_hits +|= 1;
+                             reused = true;
+-                            if (index < ends.len) ends[index] = joined.items.len;
+                             pos = prev.end;
+                             index += 1;
+                             continue;
+@@ -872,10 +802,8 @@
+                         try self.closed_text.appendSlice(self.allocator, joined.items[self.closed_text.items.len..]);
+                         try self.closed_turns.append(self.allocator, .{ .end = pos, .bytes = joined.items.len });
+                     }
+-                    if (index < ends.len) ends[index] = joined.items.len;
+                     index += 1;
+                 }
+-                if (!slide and index <= ends.len) try self.checkSeries(active, offset, &joined, ends[0..index]);
+                 self.needs_final = slide and !forced;
+                 try self.observe(try joined.toOwnedSlice(self.allocator), committed);
+                 return;
+@@ -900,13 +828,7 @@
+             // the cursor. Reconcile once so already confirmed words stay put.
+             var joined: std.ArrayList(u8) = .empty;
+             defer joined.deinit(self.allocator);
+-            self.retrySplit(active, offset, res.stopped_on_loop, &joined) catch |err| switch (err) {
+-                error.RepetitionLoop => if (!slide and res.stopped_on_loop)
+-                    try self.recoverLoop(active, offset, res.text, &joined)
+-                else
+-                    return err,
+-                else => return err,
+-            };
++            try self.retrySplit(active, offset, res.stopped_on_loop, &joined);
+             const recovered = try self.model.tokenizer.encode(self.allocator, joined.items);
+             defer self.allocator.free(recovered);
+             try self.capture(recovered, false, self.model.tokenizer.special.eot);
+--- a/src/decode/Transcriber.zig
++++ b/src/decode/Transcriber.zig
+@@ -2927,79 +2927,6 @@
+     return measurePulses(pcm, null);
+ }
+ fn measurePulses(pcm: []const f32, pulses: ?*[8]PulseFrames) ?Rhythm {
+-    return scanPulses(pcm, pulses, false);
+-}
+-
+-// The last sound at a live endpoint can be another short beat, without
+-// the longer closing phrase required by regularPulses.
+-pub fn isolatedBeats(pcm: []const f32) usize {
+-    const run = scanPulses(pcm, null, true) orelse return 0;
+-    return run.count;
+-}
+-
+-pub fn similarBeats(pcm: []const f32, mel: mel_mod.MelSpectrogram) bool {
+-    var pulses: [8]PulseFrames = undefined;
+-    const run = scanPulses(pcm, &pulses, true) orelse return false;
+-    if (mel.n_mels == 0 or pulses[run.count - 1].end > mel.n_frames) return false;
+-    // Require all attacks, vowels and releases to be close. Even one
+-    // dissimilar pair can indicate a deliberate change of command.
+-    for (pulses[0..run.count], 0..) |beat, i| {
+-        for (pulses[0..i]) |prev| {
+-            if (!(pulseDistance(mel, beat, prev) <= 0.06 * 0.06)) return false;
+-        }
+-    }
+-    return true;
+-}
+-
+-// Require one plain word per isolated turn, including any reused
+-// turns. An omitted word in one turn and two in another could otherwise
+-// add up to the expected count. Ties never supply a candidate.
+-pub fn disputedBeat(text: []const u8, ends: []const usize) ?[]const u8 {
+-    if (ends.len < 4 or ends.len > 8 or ends[ends.len - 1] != text.len) return null;
+-    var words: [8][]const u8 = undefined;
+-    var start: usize = 0;
+-    for (ends, 0..) |end, i| {
+-        if (end <= start or end > text.len) return null;
+-        words[i] = std.mem.trim(u8, text[start..end], delimiters);
+-        if (!plainWord(words[i])) return null;
+-        start = end;
+-    }
+-    // With only one outlier, the common word must occur at least
+-    // twice in the first three turns.
+-    const word = if (std.ascii.eqlIgnoreCase(words[0], words[1])) words[0] else words[2];
+-    var different: usize = 0;
+-    for (words[0..ends.len]) |w| different += @intFromBool(!std.ascii.eqlIgnoreCase(w, word));
+-    return if (different == 1) word else null;
+-}
+-
+-// Once all shorter-span retries have failed, two complete readings
+-// must agree on the run and the following instruction. Another bare
+-// run is insufficient evidence that decoding escaped the loop.
+-pub fn confirmsLoopRecovery(loop: []const u8, timed: []const u8, untimed: []const u8) bool {
+-    const old = repeatEdges(loop);
+-    const next = repeatEdges(timed);
+-    return old.first >= 4 and old.first == old.n and next.first >= 3 and
+-        next.first <= old.first and next.n >= next.first + 2 and
+-        sameFirst(loop, timed) and sameWords(timed, untimed);
+-}
+-
+-test "a failed loop needs agreement on both the count and the closing words" {
+-    const loop = "go go go go go";
+-    const full = "Go, go, go, go. Start now.";
+-    try std.testing.expect(confirmsLoopRecovery(loop, full, "go go go go start now"));
+-    try std.testing.expect(!confirmsLoopRecovery(loop, full, "go go go start now"));
+-    try std.testing.expect(!confirmsLoopRecovery(loop, full, "go go go go stop now"));
+-    try std.testing.expect(!confirmsLoopRecovery(loop, loop, loop));
+-    try std.testing.expect(!confirmsLoopRecovery("no no no no", full, full));
+-    try std.testing.expect(!confirmsLoopRecovery("go go go go wait", full, full));
+-}
+-
+-pub fn confirmsBeats(text: []const u8, count: usize, word: []const u8) bool {
+-    const runs = repeatEdges(text);
+-    return runs.first == count and runs.n == count and sameFirst(text, word);
+-}
+-
+-fn scanPulses(pcm: []const f32, pulses: ?*[8]PulseFrames, include_last: bool) ?Rhythm {
+     if (pcm.len < 22000 or pcm.len > 128000) return null;
+     const threshold = @max(0.00015, @min(0.0012, (std.mem.max(f32, pcm) - std.mem.min(f32, pcm)) * 0.01));
+     var start: usize = 0;
+@@ -3023,12 +2950,6 @@
+             start = i;
+         }
+         last = i + 160;
+-    }
+-    if (include_last) {
+-        const w = last - start;
+-        if (n < 3 or n >= 8 or w < 2400 or w > 12160 or w * 3 < width * 2 or w * 2 > width * 3) return null;
+-        if (pulses) |bounds| bounds[n] = .{ .start = start / 160, .end = last / 160 };
+-        return .{ .count = n + 1, .tail = last, .last_pair = prior };
+     }
+     if (n < 2 or last - start < width * 5 / 4) return null;
+     return .{ .count = n, .tail = start, .last_pair = last_pair };
+@@ -3580,52 +3501,9 @@
+         try trimAlignedReplay(a, &text, &words);
+         try std.testing.expectEqual(@as(usize, if (step == 40) 4 else 8), words.len);
+         try std.testing.expectEqualStrings(if (step == 40) "One two turn left." else "One two turn left. One two turn left.", text);
+-    }
+-}
+-
+-test "a disputed beat needs one word per turn and independent confirmation" {
+-    const ends = [_]usize{ 3, 6, 9, 12 };
+-    for ([_][]const u8{ "no GO go Go.", "Go no go Go.", "Go GO no Go.", "Go GO go no." }) |text| {
+-        const vote = disputedBeat(text, &ends).?;
+-        try std.testing.expect(confirmsBeats("go, go, go, go!", ends.len, vote));
+-        try std.testing.expect(!confirmsBeats("no no no no", ends.len, vote));
+-        try std.testing.expect(!confirmsBeats("go go go go go", ends.len, vote));
+-        try std.testing.expect(!confirmsBeats("go go go now", ends.len, vote));
+-    }
+-    for ([_][]const u8{ "Go go go Go.", "Go go no no.", "Go no go on.", "Go 12 go Go." }) |text| {
+-        try std.testing.expect(disputedBeat(text, &ends) == null);
+     }
+-    try std.testing.expect(disputedBeat("go go no go.", &.{ 3, 3, 9, 12 }) == null);
+-    try std.testing.expect(disputedBeat("go go no go.", &.{ 3, 6, 12 }) == null);
+-    try std.testing.expect(disputedBeat("go go no go.", &.{ 3, 6, 9, 11 }) == null);
+ }
+ 
+-test "isolated beats exclude dissimilar spectra and longer closing phrases" {
+-    var pcm: [360 * 160]f32 = @splat(0);
+-    for (0..9) |i| {
+-        for (0..24) |j| pcm[(i * 40 + j) * 160 + 1] = 0.05;
+-    }
+-    const four = pcm[0 .. 160 * 160];
+-    try std.testing.expectEqual(0, isolatedBeats(pcm[0 .. 120 * 160]));
+-    try std.testing.expectEqual(4, isolatedBeats(four));
+-    try std.testing.expectEqual(8, isolatedBeats(pcm[0 .. 320 * 160]));
+-    try std.testing.expectEqual(0, isolatedBeats(&pcm));
+-    try std.testing.expect(!rhythmicPhrase(four));
+-    var data: [4 * 160]f32 = @splat(0);
+-    var mel = mel_mod.MelSpectrogram{ .data = &data, .n_frames = 160, .n_mels = 4 };
+-    try std.testing.expect(similarBeats(four, mel));
+-    for (0..4) |i| {
+-        @memset(data[i * 40 ..][0..24], 0.5);
+-        try std.testing.expect(!similarBeats(four, mel));
+-        @memset(data[i * 40 ..][0..24], 0);
+-    }
+-    mel.n_frames = 143;
+-    try std.testing.expect(!similarBeats(four, mel));
+-    for (144..160) |j| four[j * 160 + 1] = 0.05;
+-    try std.testing.expectEqual(0, isolatedBeats(four));
+-    try std.testing.expect(rhythmicPhrase(four));
+-}
+-
+ test "spectral change moves the opening boundary only after three similar pulses" {
+     // Alternating bands distinguish two spectra. Per-pulse gain changes
+     // in log space alone must leave the measured count intact.

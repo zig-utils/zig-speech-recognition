@@ -1,0 +1,244 @@
+voice,word,count,tempo,gain,pad,cap,pcmHash,group,text,edits,lowConfidence,beam,expandedBeam
+Samantha,Wait,2,1,1,0,0,3b1183ec94399261eb8334f627bfe2d43349d09443d5397fd1d536b83da4a4cc,ordinary,"Wait, wait, I said go.",0,0,0,1
+Samantha,Wait,3,1,1,0,0,9dbc216f47b6b5b11b624fb47c75737845d67aa515c6aedf1980fbcff3e66eb0,ordinary,"Wait, wait, wait, I said go.",0,1,2,2
+Samantha,Wait,4,1,1,0,0,52552095e893e130265dfc4884e4129405e9fee52774a17264bb567280873e65,ordinary,"Wait, wait, wait, wait. I said go.",0,1,3,1
+Samantha,Wait,4,1,1,0,1,52552095e893e130265dfc4884e4129405e9fee52774a17264bb567280873e65,stress,"Wait, wait, wait. Wait, I said go.",0,1,1,1
+Samantha,Wait,4,1,1,80,0,1597c27d1852f2847340db9fcf0c8d3a8680c280c95ea158c7bea340bf6865b7,stress,"Wait, wait, wait, wait, I said go.",0,0,3,1
+Samantha,Wait,4,1,0.2,0,0,c1a0e68521b775094e867bbaff38897716537b67cb0437afcfed454cfc94503f,stress,"Wait, wait, wait, wait. I said go.",0,1,3,1
+Samantha,Wait,4,0.9,1,0,0,1cd83e67990c3b03ce4ef76c744a19d522d0217b405d25fb7847420d110d7349,stress,"Wait, wait, wait, wait, I said go.",0,0,3,1
+Samantha,Wait,4,1.1,1,0,0,4b4e644e66258d6c7c50d41bd2db35865cf33e1fd0591386054ba03bfe20363e,stress,"Wait, wait, wait, wait, I said go...",0,1,3,1
+Samantha,Wait,4,1,1,0,2,52552095e893e130265dfc4884e4129405e9fee52774a17264bb567280873e65,stress,"Wait, wait, wait, wait. I said go.",0,1,2,1
+Samantha,Wait,4,1,1,0,3,52552095e893e130265dfc4884e4129405e9fee52774a17264bb567280873e65,stress,"Wait, wait, wait, wait. I said go.",0,1,3,1
+Samantha,Wait,5,1,1,0,0,4f452b28b860ce37e037be085b292536949662b780c7c6b3f4de9941b9b6d81d,ordinary,"Wait, wait, wait. Wait, wait, I said go.",0,3,2,2
+Samantha,Wait,5,1,1,0,1,4f452b28b860ce37e037be085b292536949662b780c7c6b3f4de9941b9b6d81d,stress,"Wait, wait, wait. Wait, wait, I said go.",0,3,1,1
+Samantha,Wait,5,1,1,80,0,7861b495f973ed91cbe1542e9d3d8f0165be9322cbbc2d34411f2493dfd6c4e9,stress,"Wait, wait, wait. Wait, wait, I said go.",0,3,2,2
+Samantha,Wait,5,0.9,1,0,0,fb3cc18ea7e74762daab94815ab0c51f7ce9d43be771323f5fc21f71297f8c7b,stress,"Wait, wait, wait. Wait, wait, I said go.",0,3,2,2
+Samantha,Wait,5,1.1,1,0,0,8b59e24912dba5f1e5dd4327c61172afd30a6e0ec47c713a1df61a81fe85a46a,stress,wait wait wait wait wait I said go,0,1,2,2
+Samantha,Wait,5,1,1,0,2,4f452b28b860ce37e037be085b292536949662b780c7c6b3f4de9941b9b6d81d,stress,"Wait, wait, wait. Wait, wait, I said go.",0,3,2,2
+Samantha,Wait,5,1,1,0,3,4f452b28b860ce37e037be085b292536949662b780c7c6b3f4de9941b9b6d81d,stress,"Wait, wait, wait. Wait, wait, I said go.",0,3,3,3
+Samantha,Wait,6,1,1,0,0,0f474c2d93b4a279f190fe03397ed637c1161bd4b2ce9a082d988a5ef55a9b54,ordinary,"Wait, wait, wait, wait, Wait, wait, I said go.",0,1,2,2
+Samantha,Stop,4,1,1,0,0,f36ae3b748569c4cba0e8e6c0ba5e8d48251d168d6dddd05b5589b5ffe52edd8,ordinary,"Stop, stop, stop, stop, please listen.",0,1,3,3
+Samantha,Stop,4,1,1,0,1,f36ae3b748569c4cba0e8e6c0ba5e8d48251d168d6dddd05b5589b5ffe52edd8,stress,Stop. Stop. Stop. Stop. Please listen.,0,1,1,1
+Samantha,Stop,4,1,1,80,0,413dcd225c5a361453dd802093111a811ac91eed1c546626f4b63f06c8470180,stress,"Stop, stop, stop, stop, please listen.",0,1,3,3
+Samantha,Stop,4,0.9,1,0,0,39ad1e28c344a0d3764832610976a3e276307056bc4ac002a49c9df1edb5c22e,stress,"Stop, stop, stop, stop, please listen.",0,1,3,1
+Samantha,Stop,4,1.1,1,0,0,f9fe5460b56cb267c8f4f1e40da55935349140ccbf1519aa27b8be3f27e4fa4c,stress,"Stop, stop, stop, stop, please listen.",0,1,3,1
+Samantha,Stop,4,1,1,0,2,f36ae3b748569c4cba0e8e6c0ba5e8d48251d168d6dddd05b5589b5ffe52edd8,stress,"Stop, stop, stop, stop, please listen.",0,1,2,2
+Samantha,Stop,4,1,1,0,3,f36ae3b748569c4cba0e8e6c0ba5e8d48251d168d6dddd05b5589b5ffe52edd8,stress,"Stop, stop, stop, stop, please listen.",0,1,3,3
+Samantha,Go,4,1,1,0,0,ccee7a03308eb29cb84b0da6057fe417b418a919d8a34d9ef583c17a9b30f824,ordinary,"Go, go, go, go, please listen.",0,1,3,1
+Samantha,Go,4,1,1,0,1,ccee7a03308eb29cb84b0da6057fe417b418a919d8a34d9ef583c17a9b30f824,stress,"Go, go, go, go, please listen.",0,1,1,1
+Samantha,Go,4,1,1,80,0,bc9919cdd464797e57b47aff84b94cd8eb7eedfaceced837b775ca5571e4364f,stress,"Go, go, go, go, please listen.",0,0,3,1
+Samantha,Go,4,0.9,1,0,0,84bdc018eb724c1c9afe506b9e521bfdbd2bc7f0616dc841783ea24668d7e5f4,stress,"Go, go, go, go, please listen.",0,1,3,3
+Samantha,Go,4,1.1,1,0,0,9e61121a5393d7a34681cb3b33effc31afd131ed11ebd679291d0c0489afed8d,stress,"Go, go, go, go, please listen.",0,1,3,1
+Samantha,Go,4,1,1,0,2,ccee7a03308eb29cb84b0da6057fe417b418a919d8a34d9ef583c17a9b30f824,stress,"Go, go, go, go, please listen.",0,1,2,1
+Samantha,Go,4,1,1,0,3,ccee7a03308eb29cb84b0da6057fe417b418a919d8a34d9ef583c17a9b30f824,stress,"Go, go, go, go, please listen.",0,1,3,1
+Samantha,No,4,1,1,0,0,c0139c17b83ce5e4f32949dfe94c8788ea1c182bc66e2dd03cf862ba12ec982d,ordinary,"No, no, no, no, please listen.",0,0,3,1
+Samantha,No,4,1,1,0,1,c0139c17b83ce5e4f32949dfe94c8788ea1c182bc66e2dd03cf862ba12ec982d,stress,"No, no, no, no, please listen.",0,1,1,1
+Samantha,No,4,1,1,80,0,96f2bd5fedb091c4e82673dbe5fdfb45d61ba5bab2f7d5b395b570405581b0a7,stress,"No, no, no, no, please listen.",0,0,3,1
+Samantha,No,4,0.9,1,0,0,7caf7829dcabeaa3ed8b7037eba218d2f2a42e06d8a1821bf531dae0a68e37d0,stress,"No, no, no, no, please listen.",0,0,3,1
+Samantha,No,4,1.1,1,0,0,3ec1edea9f5f6f065cd371b879309e8c9c9dcb3db90956dd5af88aaaf49cd6f3,stress,"No, no, no, no, please listen.",0,0,3,1
+Samantha,No,4,1,1,0,2,c0139c17b83ce5e4f32949dfe94c8788ea1c182bc66e2dd03cf862ba12ec982d,stress,"No, no, no, no, please listen.",0,0,2,1
+Samantha,No,4,1,1,0,3,c0139c17b83ce5e4f32949dfe94c8788ea1c182bc66e2dd03cf862ba12ec982d,stress,"No, no, no, no, please listen.",0,0,3,1
+Samantha,Yes,4,1,1,0,0,b0d06dbe2eaaac39b4aab469ab6554542d2c949b227c5e3bd4f5cbee6479c9bf,ordinary,"Yes, yes, yes, yes, please listen.",0,1,3,1
+Samantha,Yes,4,1,1,0,1,b0d06dbe2eaaac39b4aab469ab6554542d2c949b227c5e3bd4f5cbee6479c9bf,stress,"Yes, yes, yes, yes, please listen.",0,1,1,1
+Samantha,Yes,4,1,1,80,0,179c2dae23e3adee99e3d6d4fee0322f86d1d9f1cb2716ab96cebbe5bf410a36,stress,"Yes, yes, yes, yes, please listen.",0,0,3,1
+Samantha,Yes,4,0.9,1,0,0,64d59c85f46afee95a67b4938a119a535155c68832a2f65657b621eaac5e2b11,stress,"Yes, yes, yes, yes, please listen.",0,1,3,1
+Samantha,Yes,4,1.1,1,0,0,2877db410e44ef5b5c3edc07adbb458491547684b075cd3012a1d8f0270cbc11,stress,"Yes, yes, yes, yes, please listen.",0,1,3,1
+Samantha,Yes,4,1,1,0,2,b0d06dbe2eaaac39b4aab469ab6554542d2c949b227c5e3bd4f5cbee6479c9bf,stress,"Yes, yes, yes, yes, please listen.",0,1,2,1
+Samantha,Yes,4,1,1,0,3,b0d06dbe2eaaac39b4aab469ab6554542d2c949b227c5e3bd4f5cbee6479c9bf,stress,"Yes, yes, yes, yes, please listen.",0,1,3,1
+Samantha,Right,4,1,1,0,0,b2039bd53d2b58c1000a7cc6a5c32e9c83abbb87b87160ac1424befaeb013c64,ordinary,"Right, right, right, right, please listen.",0,1,3,3
+Samantha,Right,4,1,1,0,1,b2039bd53d2b58c1000a7cc6a5c32e9c83abbb87b87160ac1424befaeb013c64,stress,"Right, right, right. Right. Please listen.",0,1,1,1
+Samantha,Right,4,1,1,80,0,f6c2d515c4c3b9977e01245277887d0081c7abfe7e88051e2576eae5a841b5a5,stress,"Right, right, right, right, please listen.",0,1,3,3
+Samantha,Right,4,0.9,1,0,0,b860aa9497585db44001da4808578023647f4ac2d6c3f253552a13fcd2779e26,stress,"Right, right, right, right, please listen.",0,1,3,3
+Samantha,Right,4,1.1,1,0,0,06977715e6f16b31f29bc478840287d440428aa7ec53523114303e8ce6ae234c,stress,"Right, right, right, right, please listen.",0,1,3,3
+Samantha,Right,4,1,1,0,2,b2039bd53d2b58c1000a7cc6a5c32e9c83abbb87b87160ac1424befaeb013c64,stress,"Right, right, right, right, please listen.",0,1,2,2
+Samantha,Right,4,1,1,0,3,b2039bd53d2b58c1000a7cc6a5c32e9c83abbb87b87160ac1424befaeb013c64,stress,"Right, right, right, right, please listen.",0,1,3,3
+Samantha,Left,4,1,1,0,0,3dbeaaede2a9f4733142d9850a2378c1c2821163ec505b2267cdca31fdfb199c,ordinary,"Left, left, left, left, please listen.",0,1,3,3
+Samantha,Left,4,1,1,0,1,3dbeaaede2a9f4733142d9850a2378c1c2821163ec505b2267cdca31fdfb199c,stress,"Last, last, last. Left, please listen.",3,1,1,1
+Samantha,Left,4,1,1,80,0,8245b6acdb293e62d09b61423cf0d51055bb0b6b76386c6e2e9f32a53db12b05,stress,"Left, left, left, left, please listen.",0,1,3,3
+Samantha,Left,4,0.9,1,0,0,00f3466b0a9eae423fe32f035029c349905cc0a8a6494820bc3315aa952dcdb0,stress,"Left, left, left, left, please listen.",0,1,3,3
+Samantha,Left,4,1.1,1,0,0,36411b97157b40345e1c09138a04c44cc032fcf4f23a8a7ff6ef8719ba86dadf,stress,"Left, left, left, left, please listen.",0,1,3,3
+Samantha,Left,4,1,1,0,2,3dbeaaede2a9f4733142d9850a2378c1c2821163ec505b2267cdca31fdfb199c,stress,"Left, left, left, left, please listen.",0,1,2,2
+Samantha,Left,4,1,1,0,3,3dbeaaede2a9f4733142d9850a2378c1c2821163ec505b2267cdca31fdfb199c,stress,"Left, left, left, left, please listen.",0,1,3,3
+Samantha,Red,4,1,1,0,0,4dc935744a788a8d097c1b27c41fdc01a6ad3400bbd5f328c6ad4b8edf975daa,ordinary,"Red, red, red, red, please listen.",0,1,3,3
+Samantha,Red,4,1,1,0,1,4dc935744a788a8d097c1b27c41fdc01a6ad3400bbd5f328c6ad4b8edf975daa,stress,"Red, red, red. Red, Please Listen. Red, Please Listen.",3,1,1,1
+Samantha,Red,4,1,1,80,0,75259dbe24efea06d4e6eb5a8f10edd8ad9a8bbd645ca9e3ca03757c63d210c5,stress,"Red, red, red, red, please listen.",0,1,3,3
+Samantha,Red,4,0.9,1,0,0,8c073105704c45ac2803726c633d5b625ac24cd3ac8486a5a7fae8a4d525a80c,stress,"Red, red, red, red, please listen.",0,1,3,3
+Samantha,Red,4,1.1,1,0,0,16614106c5f48542296e0185d575368d1ed9277082dbcd413523365429b62e05,stress,"Red, red, red, red, please listen.",0,1,3,3
+Samantha,Red,4,1,1,0,2,4dc935744a788a8d097c1b27c41fdc01a6ad3400bbd5f328c6ad4b8edf975daa,stress,"Red, red, red, red, please listen.",0,1,2,2
+Samantha,Red,4,1,1,0,3,4dc935744a788a8d097c1b27c41fdc01a6ad3400bbd5f328c6ad4b8edf975daa,stress,"Red, red, red, red, please listen.",0,1,3,3
+Samantha,Five,4,1,1,0,0,eb4ab04843ce56970e5e0cb2deebc356b2f8c689a46cb774aab0788c49d9d042,ordinary,"5, 5, 5, 5. Please listen.",0,0,3,1
+Samantha,Five,4,1,1,0,1,eb4ab04843ce56970e5e0cb2deebc356b2f8c689a46cb774aab0788c49d9d042,stress,"5, 5, 5.",3,1,1,1
+Samantha,Five,4,1,1,80,0,424531018a389737316d5ab1ec5b449811cc57f8500703f83b50b2266d63241d,stress,"5, 5, 5, 5. Please listen.",0,0,3,1
+Samantha,Five,4,0.9,1,0,0,f89ea9e6f5f0e98014132e3182d4398048dfb7bb5851036819b59172809b5126,stress,5-5-5-5 Please listen.,0,1,3,3
+Samantha,Five,4,1.1,1,0,0,174fa9a4202aa33c51ae4380914ca9a6142fabe639f7d750b46338a91d4afd8e,stress,"5, 5, 5, 5. Please listen.",0,1,3,3
+Samantha,Five,4,1,1,0,2,eb4ab04843ce56970e5e0cb2deebc356b2f8c689a46cb774aab0788c49d9d042,stress,"5, 5, 5.",3,1,2,2
+Samantha,Five,4,1,1,0,3,eb4ab04843ce56970e5e0cb2deebc356b2f8c689a46cb774aab0788c49d9d042,stress,"5, 5, 5, 5. Please listen.",0,0,3,1
+Samantha,Don’t,4,1,1,0,0,1db809f4bbdbdd9e2dac475bc14e7e38f762a5fe7f3e3c7c16060a336ed4dd78,ordinary,Don't. Don't. Don't. Don't. Please listen.,0,2,3,3
+Samantha,Don’t,4,1,1,0,1,1db809f4bbdbdd9e2dac475bc14e7e38f762a5fe7f3e3c7c16060a336ed4dd78,stress,Don't. Don't. Don't. Don't. Please listen.,0,3,1,1
+Samantha,Don’t,4,1,1,80,0,89746991e6819bf953b64fd720a46034b500a7825209ccce0da9b30b80742494,stress,"Don't, don't. Don't. Don't. Please listen.",0,1,3,3
+Samantha,Don’t,4,0.9,1,0,0,6ca61faa7d7bf6df281cd573f169b2798a3b7bb5cc4393892fc4a67e2ff2b771,stress,Don't. Don't. Don't. Don't. Please listen.,0,2,3,3
+Samantha,Don’t,4,1.1,1,0,0,d6c152f4ed0d5dee71d145ce0c870cd7c801eb082de6ef87025e4ea131dfbd9a,stress,"Don't, don't. Don't, don't, please listen.",0,2,3,3
+Samantha,Don’t,4,1,1,0,2,1db809f4bbdbdd9e2dac475bc14e7e38f762a5fe7f3e3c7c16060a336ed4dd78,stress,Don't. Don't. Don't. Don't. Please listen.,0,2,2,2
+Samantha,Don’t,4,1,1,0,3,1db809f4bbdbdd9e2dac475bc14e7e38f762a5fe7f3e3c7c16060a336ed4dd78,stress,Don't. Don't. Don't. Don't. Please listen.,0,2,3,3
+Karen,Wait,2,1,1,0,0,36311cc67a2c416429bc347f1a28397bfc8c6c8a31d05c369ebc37522a38fe05,ordinary,"Wait, wait, I said go.",0,0,0,1
+Karen,Wait,3,1,1,0,0,017214193b0608c5f945160abc9255587ff91fb692dceee4caa37238c169e2b9,ordinary,"Wait, wait, wait, I said go.",0,1,2,2
+Karen,Wait,4,1,1,0,0,fbe913d091be4c61ec7d00fac8cbfd52d54e3a45ed5a442aaea1d263784eca3b,ordinary,"Wait, wait, wait, wait. I said go.",0,1,3,1
+Karen,Wait,4,1,1,0,1,fbe913d091be4c61ec7d00fac8cbfd52d54e3a45ed5a442aaea1d263784eca3b,stress,"Wade, Wade, Wade. Wade, I said go.",4,1,1,1
+Karen,Wait,4,1,1,80,0,b14eeec0240cdb5403583b61f88b7e6a4c4ae6c338c28b1b2410c7e1676f59e0,stress,"Wait, wait, wait, wait, I said go.",0,1,3,1
+Karen,Wait,4,1,0.2,0,0,c30e5d9ec07b8461f82ea079b6d6125ccc71f19d8421343c448942ca4b319769,stress,"Wait, wait, wait, wait. I said go.",0,1,3,1
+Karen,Wait,4,0.9,1,0,0,b4cb835c8d62c029eedaaa7d66ddf182ddbda2bcb78f3bcfb26d27d775096ec8,stress,"Wait, wait, wait, wait, I said go.",0,1,3,3
+Karen,Wait,4,1.1,1,0,0,0847f823a7eb4c5d13f4d985ee68fa7221003c3af679b11495bbd15346d9e37a,stress,"Wait, wait, wait, wait, I said go.",0,1,3,3
+Karen,Wait,4,1,1,0,2,fbe913d091be4c61ec7d00fac8cbfd52d54e3a45ed5a442aaea1d263784eca3b,stress,"Wait, wait, wait, wait, I said go.",0,1,2,1
+Karen,Wait,4,1,1,0,3,fbe913d091be4c61ec7d00fac8cbfd52d54e3a45ed5a442aaea1d263784eca3b,stress,"Wait, wait, wait, wait. I said go.",0,1,3,1
+Karen,Wait,5,1,1,0,0,92fd363bee27c4019de42ee9363d67f6d60fd584b9601aa19be5ba231e9216c0,ordinary,"Wait, wait, wait, wait, wait, I said go.",0,1,2,2
+Karen,Wait,5,1,1,0,1,92fd363bee27c4019de42ee9363d67f6d60fd584b9601aa19be5ba231e9216c0,stress,"Wade, Wade, Wade. Wait, wait, I said go.",3,3,1,1
+Karen,Wait,5,1,1,80,0,c79d4bf580a1fbd3455c03768c0daf8e606d4e9598eddd053d2a2063759ca5f0,stress,"Wait, wait, wait, Wait, wait, I said go.",0,3,2,2
+Karen,Wait,5,0.9,1,0,0,82a83302d9ba1dc10eba61118870b4169679e391482904d61a08a8dc664989f7,stress,"Wait, wait, wait, wait, wait, I said go.",0,1,2,2
+Karen,Wait,5,1.1,1,0,0,e71f4b490b1058d35f8c9c8d54c527cf774b51c65fb268e10ea40fce7b4d15e5,stress,"Wait, wait, wait, wait, wait, I said go!",0,1,2,2
+Karen,Wait,5,1,1,0,2,92fd363bee27c4019de42ee9363d67f6d60fd584b9601aa19be5ba231e9216c0,stress,"Wait, wait, wait, wait, wait, I said go.",0,1,2,2
+Karen,Wait,5,1,1,0,3,92fd363bee27c4019de42ee9363d67f6d60fd584b9601aa19be5ba231e9216c0,stress,"Wait, wait, wait, wait, wait, I said go.",0,1,3,3
+Karen,Wait,6,1,1,0,0,04e097395a0f55d1a758b7ea6c7538bba54ff655008df25fc3127ba1c217a226,ordinary,"Wait, wait, wait, wait, Wait, wait, I said go.",0,1,2,2
+Karen,Stop,4,1,1,0,0,8a509851c1c2e38d90794f7544892816493deac8dad1005d5a81613fd7685dc6,ordinary,"Stop, stop, stop, stop, please listen.",0,1,3,1
+Karen,Stop,4,1,1,0,1,8a509851c1c2e38d90794f7544892816493deac8dad1005d5a81613fd7685dc6,stress,"Stop, stop, stop, stop, please listen.",0,1,1,1
+Karen,Stop,4,1,1,80,0,96f1101dec5fb97e75a09330b5de6e117a5a7197fbf066606a7263aa28674932,stress,"Stop, stop, stop, stop, please listen.",0,0,3,1
+Karen,Stop,4,0.9,1,0,0,39c3771e8863142606eeb0226b09d1f82e6aadfbfba90dbf458191e0c5bf503a,stress,"Stop, stop, stop, stop, please listen.",0,1,3,3
+Karen,Stop,4,1.1,1,0,0,3bb800cb3fc760de8caafc2a7cba01d7131670f09ba218e3c1654ffc3aaa8969,stress,"Stop, stop, stop, stop, please listen.",0,0,3,1
+Karen,Stop,4,1,1,0,2,8a509851c1c2e38d90794f7544892816493deac8dad1005d5a81613fd7685dc6,stress,"Stop, stop, stop, stop, please listen.",0,1,2,1
+Karen,Stop,4,1,1,0,3,8a509851c1c2e38d90794f7544892816493deac8dad1005d5a81613fd7685dc6,stress,"Stop, stop, stop, stop, please listen.",0,1,3,1
+Karen,Go,4,1,1,0,0,570915615ddad6ec0fbf2ac5d17335fc467e8a627e570e687223d2f44ded4c77,ordinary,"Go, go, go, go, please listen.",0,0,3,1
+Karen,Go,4,1,1,0,1,570915615ddad6ec0fbf2ac5d17335fc467e8a627e570e687223d2f44ded4c77,stress,"Go, go, go, go, please listen.",0,1,1,1
+Karen,Go,4,1,1,80,0,7282de1be611093e31d8b7fe5be4475f75cbf74c34b33d41d5d9cdf6f5dce49e,stress,"Go, go, go, go, please listen.",0,0,3,1
+Karen,Go,4,0.9,1,0,0,41025ae9fad7ddb7cdce66af67a19e272ff12b8cc793b0fc27eaf7e8a1b6d5d4,stress,"Go, go, go, go, please listen.",0,0,3,1
+Karen,Go,4,1.1,1,0,0,3bc003ec2a9aed58b3e5c55774532681e36d06a5c6c6681f78b8df825297064b,stress,"Go, go, go, go, please listen.",0,0,3,1
+Karen,Go,4,1,1,0,2,570915615ddad6ec0fbf2ac5d17335fc467e8a627e570e687223d2f44ded4c77,stress,"Go, go, go, go, please listen.",0,0,2,1
+Karen,Go,4,1,1,0,3,570915615ddad6ec0fbf2ac5d17335fc467e8a627e570e687223d2f44ded4c77,stress,"Go, go, go, go, please listen.",0,0,3,1
+Karen,No,4,1,1,0,0,d8d3a7bf88619a20b597c39b0cfe18eee3a1ee4ba57b47f30f90e004b9baf1c4,ordinary,"No, no, no, no, please listen.",0,1,3,3
+Karen,No,4,1,1,0,1,d8d3a7bf88619a20b597c39b0cfe18eee3a1ee4ba57b47f30f90e004b9baf1c4,stress,"No, no, no, no, please listen.",0,1,1,1
+Karen,No,4,1,1,80,0,0234ea65851f3354a9ed5344c9b6def10615bc3a0390f32cdc71cf75a8f6cfd9,stress,"No, no, no, no, please listen.",0,1,3,3
+Karen,No,4,0.9,1,0,0,6198436b07b0565baabdfae66aa7c8a446d7ff87d15e04b4ade27030bf17e164,stress,"No, no, no, no, please listen.",0,1,3,3
+Karen,No,4,1.1,1,0,0,cdb9474b96647f0eabf53c2ec7872f2b302da99b692ab04e38a6e30629c6e72d,stress,"No, no, no, no, please listen.",0,1,3,3
+Karen,No,4,1,1,0,2,d8d3a7bf88619a20b597c39b0cfe18eee3a1ee4ba57b47f30f90e004b9baf1c4,stress,"No, no, no, no, please listen.",0,1,2,2
+Karen,No,4,1,1,0,3,d8d3a7bf88619a20b597c39b0cfe18eee3a1ee4ba57b47f30f90e004b9baf1c4,stress,"No, no, no, no, please listen.",0,1,3,3
+Karen,Yes,4,1,1,0,0,3011336a8a3a9edb9089f842a66f02e3c2073ca69a04ea034bda71b02d661068,ordinary,"Yes, yes, yes, yes, please listen.",0,0,3,1
+Karen,Yes,4,1,1,0,1,3011336a8a3a9edb9089f842a66f02e3c2073ca69a04ea034bda71b02d661068,stress,"Yes, yes, yes, yes, please listen.",0,1,1,1
+Karen,Yes,4,1,1,80,0,e9895860e25f4a8bfd735c8ce5df3614bf0e5f246d7da93ec2cc69952567b8ce,stress,"Yes, yes, yes, yes, please listen.",0,0,3,1
+Karen,Yes,4,0.9,1,0,0,e9d5120ade9036367852501e8179f1bc9dd2fba8eeace9205d5bb4f984128e65,stress,"Yes, yes, yes, yes, please listen.",0,0,3,1
+Karen,Yes,4,1.1,1,0,0,4db1fb86d0e7e98beb57fe26162cac3f7a007b354b2ef31c8fc6fc6368b260f0,stress,"Yes, yes, yes, yes, please listen.",0,0,3,1
+Karen,Yes,4,1,1,0,2,3011336a8a3a9edb9089f842a66f02e3c2073ca69a04ea034bda71b02d661068,stress,"Yes, yes, yes, yes, please listen.",0,0,2,1
+Karen,Yes,4,1,1,0,3,3011336a8a3a9edb9089f842a66f02e3c2073ca69a04ea034bda71b02d661068,stress,"Yes, yes, yes, yes, please listen.",0,0,3,1
+Karen,Right,4,1,1,0,0,a585cf8f35cf7df403d58ab5a31d7568119163e6259614c592e936a0508983d0,ordinary,"Right, right, right, right, please listen.",0,1,3,3
+Karen,Right,4,1,1,0,1,a585cf8f35cf7df403d58ab5a31d7568119163e6259614c592e936a0508983d0,stress,"Ride, ride, ride, ride, please listen.",4,1,1,1
+Karen,Right,4,1,1,80,0,d02e29a46f94c325208f47b39a975d72dc530b7b89e5d2af603b008da062d47b,stress,"Right, right, right, right, please listen.",0,1,3,3
+Karen,Right,4,0.9,1,0,0,2a567cf5f39686d9e2715ee6bdd5a1cbc077b32a22caf829ca7bf5115d53e12f,stress,"Ride, ride, ride, ride, please listen.",4,1,3,3
+Karen,Right,4,1.1,1,0,0,0ab69eac0d6febfdc2843997917832a189125bab0bf53452fb560594ff9f4ee1,stress,"Right, right, right, right, please listen.",0,1,3,3
+Karen,Right,4,1,1,0,2,a585cf8f35cf7df403d58ab5a31d7568119163e6259614c592e936a0508983d0,stress,"Ride, ride, ride, ride, please listen.",4,1,2,2
+Karen,Right,4,1,1,0,3,a585cf8f35cf7df403d58ab5a31d7568119163e6259614c592e936a0508983d0,stress,"Ride, ride, ride, ride, please listen.",4,1,3,3
+Karen,Left,4,1,1,0,0,e488a52be450fc3de007511a9924264153a2d1b2effb7486d12e39738b493894,ordinary,"Left, left, left, left, please listen.",0,1,3,3
+Karen,Left,4,1,1,0,1,e488a52be450fc3de007511a9924264153a2d1b2effb7486d12e39738b493894,stress,"Left, left, left. Left, please listen.",0,1,1,1
+Karen,Left,4,1,1,80,0,b610a62f7835367e8b675fb69cc81135f156dd90c99f0e37a6309067ece3fff6,stress,"Left, left, left, left, please listen.",0,1,3,3
+Karen,Left,4,0.9,1,0,0,90bc8c9da0cfeb2467150b001b795b6aaa7a03f67706d4b5cd51f1f5d50fc02e,stress,"Left, left, left, left, please listen.",0,1,3,3
+Karen,Left,4,1.1,1,0,0,0fb97716d6a3439c92c1b99fa061da9cbc9b1145c80dce6080d1d2c9a08e3615,stress,"Left, left, left, left, please listen.",0,1,3,3
+Karen,Left,4,1,1,0,2,e488a52be450fc3de007511a9924264153a2d1b2effb7486d12e39738b493894,stress,"Left, left, left, left, please listen",0,1,2,2
+Karen,Left,4,1,1,0,3,e488a52be450fc3de007511a9924264153a2d1b2effb7486d12e39738b493894,stress,"Left, left, left, left, please listen.",0,1,3,3
+Karen,Red,4,1,1,0,0,5c1cef409d0d6eb53b142f98875a83c373e0649a863b2a3ffd6208b1725023cc,ordinary,"Red, red, red, red, please listen.",0,1,3,3
+Karen,Red,4,1,1,0,1,5c1cef409d0d6eb53b142f98875a83c373e0649a863b2a3ffd6208b1725023cc,stress,"Red, red, red. Red, please listen.",0,1,1,1
+Karen,Red,4,1,1,80,0,09a0c61422f15f1cd6290849e071ac585812da92314447d854462ec80101e316,stress,"Red, red, red, red, please listen.",0,1,3,3
+Karen,Red,4,0.9,1,0,0,4c77a30fcc456f4c6b5cde3038607809c087dff07edfb018289c1d944323fa52,stress,"Red, Red. Red, Red, Please Listen. Read, Read, Please Listen.",4,2,3,3
+Karen,Red,4,1.1,1,0,0,6d6ebcc879324a14d8270fbb06bd52feef5ce9ec4d240a13cb7bf9cfac100bdd,stress,"Red, red, red, red, please listen.",0,1,3,3
+Karen,Red,4,1,1,0,2,5c1cef409d0d6eb53b142f98875a83c373e0649a863b2a3ffd6208b1725023cc,stress,"Red, red, red, red, please listen.",0,1,2,2
+Karen,Red,4,1,1,0,3,5c1cef409d0d6eb53b142f98875a83c373e0649a863b2a3ffd6208b1725023cc,stress,"Red, red, red, red, please listen.",0,1,3,3
+Karen,Five,4,1,1,0,0,bb18ae3fb8f0c3cad99ff82834b02a7711c0ae11a63dcd996dcb0d528debe95f,ordinary,5 5 5 5 Please listen,0,0,3,1
+Karen,Five,4,1,1,0,1,bb18ae3fb8f0c3cad99ff82834b02a7711c0ae11a63dcd996dcb0d528debe95f,stress,5 5 5 5 Please listen,0,1,1,1
+Karen,Five,4,1,1,80,0,f96a230fbbe6a9ba030def85050fa3d4c441d6c299d9414e80a53c0ab7af22ac,stress,"5, 5, 5, 5. Please listen.",0,0,3,1
+Karen,Five,4,0.9,1,0,0,9e08f6d3667b4e73b6b1a38ff5087828049e1c81ddc3bbc40c1bcdd046157938,stress,5 5 5 5 Please listen,0,0,3,1
+Karen,Five,4,1.1,1,0,0,73c1b5bfe0bfa3c2c5fe61ce5e771ef6964a08d156342a0b8fcb4cdfac767e2c,stress,5 5 5 5 Please listen.,0,0,3,1
+Karen,Five,4,1,1,0,2,bb18ae3fb8f0c3cad99ff82834b02a7711c0ae11a63dcd996dcb0d528debe95f,stress,5 5 5 5 Please listen,0,0,2,1
+Karen,Five,4,1,1,0,3,bb18ae3fb8f0c3cad99ff82834b02a7711c0ae11a63dcd996dcb0d528debe95f,stress,5 5 5 5 Please listen,0,0,3,1
+Karen,Don’t,4,1,1,0,0,32027f2943c2624296eac9613c9ab22e4f1f0d75a5b507518946bc7a9ce755b0,ordinary,"Don't. Don't. Don't, don't. Please listen.",0,1,3,3
+Karen,Don’t,4,1,1,0,1,32027f2943c2624296eac9613c9ab22e4f1f0d75a5b507518946bc7a9ce755b0,stress,"Don't. Don't. Don't, don't. Please listen.",0,3,1,1
+Karen,Don’t,4,1,1,80,0,182b341d5968ed57a47690c0ceb522372aeed361795493775725b9de2914fd88,stress,"Don't, don't. Don't, don't. Please listen.",0,1,3,3
+Karen,Don’t,4,0.9,1,0,0,7628127a44c490c07416d52b4f562b297ec1505ccf6fe58c3a435a00c65918c7,stress,"Don't. Don't. Don't, don't. Please listen.",0,1,3,3
+Karen,Don’t,4,1.1,1,0,0,31dd99499e50f48ea2be9ace2d4541e8b7a666790f47d0d5b8603cc80159228f,stress,"Don't. Don't. Don't, don't. Please listen.",0,1,3,3
+Karen,Don’t,4,1,1,0,2,32027f2943c2624296eac9613c9ab22e4f1f0d75a5b507518946bc7a9ce755b0,stress,"Don't. Don't. Don't, don't. Please listen.",0,1,2,2
+Karen,Don’t,4,1,1,0,3,32027f2943c2624296eac9613c9ab22e4f1f0d75a5b507518946bc7a9ce755b0,stress,"Don't. Don't. Don't, don't. Please listen.",0,1,3,3
+Daniel,Wait,2,1,1,0,0,b3fdffdf94453e6d512b0427f06c1cc9c46e1ef5bffc01204c202eb9c67d59d5,ordinary,"Wait, wait, I said go.",0,0,0,1
+Daniel,Wait,3,1,1,0,0,1166be6051a66b7f1e656de4571cd57d67356ff0b7c1e4f63a6dd67e3c273f7a,ordinary,"Wait, wait, wait, I said go.",0,1,2,2
+Daniel,Wait,4,1,1,0,0,2081fa91839aeb093793e874a1c2271a00fe53da87a8f335663b80a2185e560c,ordinary,"Wait, wait, wait, wait. I said go.",0,1,3,3
+Daniel,Wait,4,1,1,0,1,2081fa91839aeb093793e874a1c2271a00fe53da87a8f335663b80a2185e560c,stress,"Wait, wait, wait. Wait, I said go.",0,1,1,1
+Daniel,Wait,4,1,1,80,0,feb66a13712df2eee6b7f76023ba286e17a28c51694536e74d6ae0a3fb8fb4aa,stress,"Wait, wait, wait, wait. I said go.",0,1,3,3
+Daniel,Wait,4,1,0.2,0,0,801c367fe49631f1b2e4fb2224396ffe58cb64e8b2a8f386e07d700d2707eddb,stress,"Wait, wait, wait, wait. I said go.",0,1,3,3
+Daniel,Wait,4,0.9,1,0,0,02b9f15cc922882eaf21b542a115d43738909d835660679a3afe10097aa1ca50,stress,"Wait, wait, wait, wait. I said go.",0,1,3,3
+Daniel,Wait,4,1.1,1,0,0,59f64f0c45bb1f1f2b5d248f6ba6db60a7a0a2e6a63692a348692afd823b7b35,stress,"Wait, wait, wait, wait. I said go.",0,1,3,3
+Daniel,Wait,4,1,1,0,2,2081fa91839aeb093793e874a1c2271a00fe53da87a8f335663b80a2185e560c,stress,"Wait, wait, wait, wait, I said go.",0,1,2,2
+Daniel,Wait,4,1,1,0,3,2081fa91839aeb093793e874a1c2271a00fe53da87a8f335663b80a2185e560c,stress,"Wait, wait, wait, wait, I said go.",0,1,3,3
+Daniel,Wait,5,1,1,0,0,db34048895eafab7d662fe54d60cb15d317d7c833b13d05b4b71fa7406e36d52,ordinary,"Wait, wait, wait. Wait, wait, I said go.",0,3,2,2
+Daniel,Wait,5,1,1,0,1,db34048895eafab7d662fe54d60cb15d317d7c833b13d05b4b71fa7406e36d52,stress,"Wait, wait, wait. Wait, wait, I said go.",0,3,1,1
+Daniel,Wait,5,1,1,80,0,d6d35ccbd0def9f5b49c39fcf0f29f9e3855f1e28c223e8a596e41241f08183e,stress,"Wait, wait, wait. Wait, wait, I said go.",0,3,2,2
+Daniel,Wait,5,0.9,1,0,0,6ed646c0d30e35bd3df982cf607237479de791289d39ae769c087068ea7b755a,stress,"Wait, wait, wait. Wait, wait, I said go.",0,2,2,2
+Daniel,Wait,5,1.1,1,0,0,c7d57c50b7b7d5d22001f3a66449a4d6f740dc787a8e69170a5045f94b02d355,stress,"Wait, wait, wait. Wait, wait, I said go.",0,3,2,2
+Daniel,Wait,5,1,1,0,2,db34048895eafab7d662fe54d60cb15d317d7c833b13d05b4b71fa7406e36d52,stress,"Wait, wait, wait. Wait, wait, I said go.",0,3,2,2
+Daniel,Wait,5,1,1,0,3,db34048895eafab7d662fe54d60cb15d317d7c833b13d05b4b71fa7406e36d52,stress,"Wait, wait, wait, Wait, wait, I said go.",0,3,3,3
+Daniel,Wait,6,1,1,0,0,4e5868b513ae571c9310d298b487592fca20e13ab455b82d542bdf86d2c05085,ordinary,"Wait, wait, wait, wait. Wait, wait. I said go.",0,1,2,2
+Daniel,Stop,4,1,1,0,0,eee4702365ada2cd46c138f76821232c39bdb44dce15f5b2d815078e04eb6aa2,ordinary,"Stop, stop, stop, stop, please listen.",0,1,3,1
+Daniel,Stop,4,1,1,0,1,eee4702365ada2cd46c138f76821232c39bdb44dce15f5b2d815078e04eb6aa2,stress,"stock, stock, stock, stock. Please listen.",4,1,1,1
+Daniel,Stop,4,1,1,80,0,1d891ab985d18e8e215a2cb416c8bac53ff45b17360ada2b366aad4aa048df00,stress,"Stop, stop, stop, stop, please listen.",0,1,3,1
+Daniel,Stop,4,0.9,1,0,0,ba007988421c601162b1e2ffd98df27d8bb5d76d468febc955b2a150b16fa285,stress,Stop. Stop. Stop. Stop. Please listen.,0,4,2,1
+Daniel,Stop,4,1.1,1,0,0,7f4d8a79723256ccb86fbb00d03ba25d60098f71c88d1c2e28e6a79a68f57615,stress,"Stop, stop, stop, stop, please listen.",0,1,3,1
+Daniel,Stop,4,1,1,0,2,eee4702365ada2cd46c138f76821232c39bdb44dce15f5b2d815078e04eb6aa2,stress,"stock, stock, stock, stock. Please listen.",4,1,2,2
+Daniel,Stop,4,1,1,0,3,eee4702365ada2cd46c138f76821232c39bdb44dce15f5b2d815078e04eb6aa2,stress,"stock, stock, stock, stock. Please listen.",4,1,3,1
+Daniel,Go,4,1,1,0,0,08e4e6eeffd42e4e5bf5c0efe00e7c25798e9ac45bd1df0938c1c40032143e9d,ordinary,"Go, go, go, go, please listen.",0,1,3,3
+Daniel,Go,4,1,1,0,1,08e4e6eeffd42e4e5bf5c0efe00e7c25798e9ac45bd1df0938c1c40032143e9d,stress,"Go, go, go. Go! Please listen!",0,1,1,1
+Daniel,Go,4,1,1,80,0,3063171e0626eecf4ed20a431a7a25516077e9a925b68687e2fc0280823432a5,stress,"Go, go, go, go. Please listen.",0,1,3,3
+Daniel,Go,4,0.9,1,0,0,32d4209c6fb19cfc1bdc883775fec7d82b7a691d7e4cd6f05f68a4ff0025e0bc,stress,"Go, go, go, go. Please listen.",0,1,3,3
+Daniel,Go,4,1.1,1,0,0,dca0429bd89fe24569cdfc80fd1091a67cd9cfc0fd039cdaa3bc236f3498f13f,stress,"Go, go, go, go, please listen.",0,1,3,3
+Daniel,Go,4,1,1,0,2,08e4e6eeffd42e4e5bf5c0efe00e7c25798e9ac45bd1df0938c1c40032143e9d,stress,"Go, go. Go, go. Please listen.",0,3,2,2
+Daniel,Go,4,1,1,0,3,08e4e6eeffd42e4e5bf5c0efe00e7c25798e9ac45bd1df0938c1c40032143e9d,stress,"Go, go, go, go, please listen.",0,1,3,3
+Daniel,No,4,1,1,0,0,7ee1f66b53945ccc305d13b871910674fac432480a94720d8c63f0a7f83e9f97,ordinary,"No, no, no. No. Please listen.",0,2,2,1
+Daniel,No,4,1,1,0,1,7ee1f66b53945ccc305d13b871910674fac432480a94720d8c63f0a7f83e9f97,stress,"No, no, no. No. Please listen.",0,2,0,1
+Daniel,No,4,1,1,80,0,df46289cf299743c80bc0d44f87d61735d4d537d812c84594be991aa9b33bfa2,stress,No no no. No. Please listen.,0,2,2,1
+Daniel,No,4,0.9,1,0,0,1dbaed2495b0b8e397131dc02503e8b0e989e3c993d39c7318e6562eb96cc01e,stress,"No, no, no, no, please listen.",0,1,0,1
+Daniel,No,4,1.1,1,0,0,dc0fd2a26a0879b9c994f99af24732d449a9242e092548dda75d426831b1b03b,stress,No No. Please listen.,2,2,2,1
+Daniel,No,4,1,1,0,2,7ee1f66b53945ccc305d13b871910674fac432480a94720d8c63f0a7f83e9f97,stress,"No, no, no. No. Please listen.",0,2,0,1
+Daniel,No,4,1,1,0,3,7ee1f66b53945ccc305d13b871910674fac432480a94720d8c63f0a7f83e9f97,stress,"No, no, no, no. No. Please listen.",1,2,0,1
+Daniel,Yes,4,1,1,0,0,32cb03b211d3618abdd470d3273c3fb4955be2dd455caa80b12d57dcdb4b5d38,ordinary,"Yes, yes, yes, yes, please listen.",0,1,3,1
+Daniel,Yes,4,1,1,0,1,32cb03b211d3618abdd470d3273c3fb4955be2dd455caa80b12d57dcdb4b5d38,stress,"Yes, yes, yes, yes, please listen.",0,1,1,1
+Daniel,Yes,4,1,1,80,0,46b16af9d521737f156526636570b350658a2657b8d433a3aa86db3f87ad2b08,stress,"Yes, yes, yes, yes, please listen.",0,1,3,1
+Daniel,Yes,4,0.9,1,0,0,219291bf38e90a4f5d5cd0e60f01bb609ab445c49b0416b5758e7c56d3c34317,stress,"Yes, yes, yes, yes, please listen.",0,1,3,1
+Daniel,Yes,4,1.1,1,0,0,d3985a3edac8e11657717cf92a7a1fb68d239a9f56264dec82833cca29ea4828,stress,"Yes, yes, yes, yes, please listen.",0,1,3,1
+Daniel,Yes,4,1,1,0,2,32cb03b211d3618abdd470d3273c3fb4955be2dd455caa80b12d57dcdb4b5d38,stress,"Yes, yes, yes, yes, please listen.",0,1,2,1
+Daniel,Yes,4,1,1,0,3,32cb03b211d3618abdd470d3273c3fb4955be2dd455caa80b12d57dcdb4b5d38,stress,"Yes, yes, yes, yes, please listen.",0,1,3,1
+Daniel,Right,4,1,1,0,0,52975fde0a67ced8d1a70e46c658c103bda63e56025b30d4df20458831658519,ordinary,"Right, right, right, right. Please listen.",0,1,3,3
+Daniel,Right,4,1,1,0,1,52975fde0a67ced8d1a70e46c658c103bda63e56025b30d4df20458831658519,stress,"Right, right, right. Right. Please listen.",0,1,1,1
+Daniel,Right,4,1,1,80,0,e6e59532dced2455257f3ba2ccea52fef505a4fc0cadbcb0794660572d87f28c,stress,"Right, right, right, right. Please listen.",0,1,3,3
+Daniel,Right,4,0.9,1,0,0,1c94cac72c288deee1ec9a3fce5b28690be12826c52592573503a4ce225b8836,stress,"Right, right, right, right. Please listen.",0,1,3,3
+Daniel,Right,4,1.1,1,0,0,4e7af5e91285ac29d0d14907e09fa2422ad3377ad2f695ad2c4d2ef8d34533f8,stress,"Right, right, right, right. Please listen.",0,1,3,3
+Daniel,Right,4,1,1,0,2,52975fde0a67ced8d1a70e46c658c103bda63e56025b30d4df20458831658519,stress,"Right, right, right, right. Please listen.",0,1,2,2
+Daniel,Right,4,1,1,0,3,52975fde0a67ced8d1a70e46c658c103bda63e56025b30d4df20458831658519,stress,"Right, right, right, right. Please listen.",0,1,3,3
+Daniel,Left,4,1,1,0,0,13dafb37af21b3c8f9457a06ad8bd547e4b0090da67c5b20ae1faa8e050ff4f7,ordinary,"Left, left, left, left. Please listen.",0,1,3,3
+Daniel,Left,4,1,1,0,1,13dafb37af21b3c8f9457a06ad8bd547e4b0090da67c5b20ae1faa8e050ff4f7,stress,"Left, left, left, Left, please listen.",0,1,1,1
+Daniel,Left,4,1,1,80,0,3f9db35f5473afb0d6fb9937eeab0be5cbe8b874cee4c1989bb2e2c2f2c978e4,stress,"Left, left, left, left. Please listen.",0,1,3,3
+Daniel,Left,4,0.9,1,0,0,39eae48a653d890d30ce245c9adb5dd3c934077aba9c1adbeef9aa8387891d99,stress,"Left, left, left, left. He's listen.",1,1,3,3
+Daniel,Left,4,1.1,1,0,0,95c6bfef1c54c3e6458b8c4cd230e53dbbcbed94d57e01fd98ce09828b4b5801,stress,"Left, left, left, left. Please listen.",0,1,3,3
+Daniel,Left,4,1,1,0,2,13dafb37af21b3c8f9457a06ad8bd547e4b0090da67c5b20ae1faa8e050ff4f7,stress,"Left, left, left, left. Please listen.",0,1,2,2
+Daniel,Left,4,1,1,0,3,13dafb37af21b3c8f9457a06ad8bd547e4b0090da67c5b20ae1faa8e050ff4f7,stress,"Left, left, left, left. Please listen.",0,1,3,3
+Daniel,Red,4,1,1,0,0,6e0a96b686f822f3a1fb99c910b2cb282cdde9338a962938afb1714670efa5c6,ordinary,"Red, Red, Red, Red. Please listen.",0,1,3,3
+Daniel,Red,4,1,1,0,1,6e0a96b686f822f3a1fb99c910b2cb282cdde9338a962938afb1714670efa5c6,stress,"Red, Red, Red, Red, Peace Listen. Red, Peace Listen.",4,1,1,1
+Daniel,Red,4,1,1,80,0,880a3e1f7317ef3bccbf34dc476914161d6ad87217a819c6fbaec67c6206b76a,stress,"Red, red, red, red, reed. Please listen.",1,1,3,3
+Daniel,Red,4,0.9,1,0,0,6caa9a461cd6350caeb0cca5785227581e42d9cb1dc1fca53e6434879b7aee2b,stress,"Red, Red, Red, Red. He's listen.",1,1,3,3
+Daniel,Red,4,1.1,1,0,0,b98caa25f12926e577432215ac75768218fe67253a79d7ebfd85237b87bf0e44,stress,"Red, Red, Red, Red. Please listen.",0,1,3,3
+Daniel,Red,4,1,1,0,2,6e0a96b686f822f3a1fb99c910b2cb282cdde9338a962938afb1714670efa5c6,stress,"Red, Red, Red, Red. Please listen.",0,1,2,2
+Daniel,Red,4,1,1,0,3,6e0a96b686f822f3a1fb99c910b2cb282cdde9338a962938afb1714670efa5c6,stress,"Red, Red, Red, Red. Please listen.",0,1,3,3
+Daniel,Five,4,1,1,0,0,ace68535039142f2f02d1d96e5bde785dbffb4db051bf91f41742a701123eb83,ordinary,"5, 5, 5, 5. Please listen.",0,1,3,1
+Daniel,Five,4,1,1,0,1,ace68535039142f2f02d1d96e5bde785dbffb4db051bf91f41742a701123eb83,stress,5 5 5 5 Please listen,0,1,1,1
+Daniel,Five,4,1,1,80,0,52118772b0362db6fc777d62778505a9c7901d473d3a28343ee3ce9453e3374a,stress,"5, 5, 5, 5. Please listen.",0,1,3,1
+Daniel,Five,4,0.9,1,0,0,c62678ef742d5248ce714a5df527ab53a1644a88ece171e17a46dfe40c3b1eff,stress,"5, 5, 5, 5. Please listen.",0,1,3,1
+Daniel,Five,4,1.1,1,0,0,7c9936803907485113185f1db6a283d61d9e54af2f0c457e3bad754f5d4486fd,stress,"5, 5, 5, 5. Please listen.",0,1,3,3
+Daniel,Five,4,1,1,0,2,ace68535039142f2f02d1d96e5bde785dbffb4db051bf91f41742a701123eb83,stress,"5, 5, 5, 5. Please listen.",0,1,2,1
+Daniel,Five,4,1,1,0,3,ace68535039142f2f02d1d96e5bde785dbffb4db051bf91f41742a701123eb83,stress,"5, 5, 5, 5. Please listen.",0,1,3,1
+Daniel,Don’t,4,1,1,0,0,c8b2c603c7c66ff5bf29ef9063cef9a742abc1aad266f962d76141bf559afec6,ordinary,"Don't, don't, don't, Don't. Please listen.",0,1,3,3
+Daniel,Don’t,4,1,1,0,1,c8b2c603c7c66ff5bf29ef9063cef9a742abc1aad266f962d76141bf559afec6,stress,"Don't, don't. Don't, don't, please listen.",0,3,1,1
+Daniel,Don’t,4,1,1,80,0,378d0d509fa56e99e9012c577816bae51f5ec1240bc4b2f3088b837504024b10,stress,"Don't, don't, don't, Don't. Please listen.",0,1,3,3
+Daniel,Don’t,4,0.9,1,0,0,24e28a5582d901bcaec1aa63c9f5b3430543788619764dd57aafcc7588163cfa,stress,"Don't, don't, don't, Don't. Please listen.",0,1,3,3
+Daniel,Don’t,4,1.1,1,0,0,312357450084f0acdca59ae58ffd0b87dbf8fa45a0f565fa7c0ca4c9aba483d3,stress,"Don't, don't, don't, Don't, don't. Please listen.",1,1,3,3
+Daniel,Don’t,4,1,1,0,2,c8b2c603c7c66ff5bf29ef9063cef9a742abc1aad266f962d76141bf559afec6,stress,"Don't, don't, don't, Don't. Please listen.",0,1,2,2
+Daniel,Don’t,4,1,1,0,3,c8b2c603c7c66ff5bf29ef9063cef9a742abc1aad266f962d76141bf559afec6,stress,"Don't, don't, don't, Don't. Please listen.",0,1,3,3

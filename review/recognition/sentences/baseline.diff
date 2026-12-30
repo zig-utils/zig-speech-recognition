@@ -1,0 +1,317 @@
+--- a/src/decode/Transcriber.zig
++++ b/src/decode/Transcriber.zig
+@@ -97,10 +97,6 @@
+     connected_repairs: u64 = 0,
+     ending_checks: u64 = 0,
+     confirmed_endings: u64 = 0,
+-    /// Additional searches using the existing encoder output after
+-    /// a failed quality check. These do not start expanded passes.
+-    quality_checks: u64 = 0,
+-    confirmed_recoveries: u64 = 0,
+     omitted_candidates: u64 = 0,
+     last_discard: ?Discard = null,
+     candidates: Candidates = .{},
+@@ -980,53 +976,6 @@
+                             decoded = alternative;
+                         } else alternative.deinit(allocator);
+                     }
+-                }
+-            }
+-            // Failed timestamp searches sometimes repeat the start of
+-            // a sentence after its last word. Require two complete
+-            // timestamp-free searches to agree before replacing one.
+-            const check_failure = deterministic and opts.temperature_fallback and width >= 2 and
+-                opts.allow_expansion and !joint_region and !opts.diarize and !model.tokenizer.special.is_multilingual and
+-                opts.prompt == null and search.hotwords == null and search.prompt_tokens.len == 0 and
+-                !search.without_timestamps and decoded.failed_quality and !decoded.incomplete() and
+-                decoded.no_speech_prob < opts.no_speech_threshold and chunk_dur_ms <= 8000;
+-            const replay_candidate = check_failure and !short and !expanded and first_run.n >= 6 and
+-                decoded.lastBoundary(model.tokenizer.special, chunk_dur_ms) == null;
+-            // A failed full-context greedy retry would reject an entire
+-            // recording, even for a disputed first word in a short reply.
+-            // Keep the last word fixed and require agreement between a
+-            // timestamp-free greedy pass and a complete timed beam.
+-            const reply_candidate = check_failure and expanded and opts.beam_size > 1 and
+-                search.beam_size == 1 and chunk_dur_ms <= 2000 and first_run.n == 2 and
+-                first_run.first == 1 and decoded.lastBoundary(model.tokenizer.special, chunk_dur_ms) != null;
+-            if (replay_candidate or reply_candidate) {
+-                var other = search;
+-                other.temperature_fallback = false;
+-                other.without_timestamps = true;
+-                other.beam_size = 1;
+-                other.patience = 1;
+-                self.stats.quality_checks += 1;
+-                const plain = try self.timedSearch(cross_kv, chunk_dur_ms, other);
+-                defer plain.deinit(allocator);
+-                if (!plain.incomplete() and !plain.failed_quality and !decoder.suspicious(plain.text, chunk_dur_ms) and
+-                    (if (reply_candidate) sameReplyEnding(decoded.text, plain.text) else replayedStart(decoded.text, plain.text)))
+-                {
+-                    other.beam_size = 2;
+-                    other.without_timestamps = !reply_candidate;
+-                    if (expanded) self.recovery.expanded_beam_size = @max(self.recovery.expanded_beam_size, other.beam_size);
+-                    self.stats.quality_checks += 1;
+-                    const confirmed = try self.timedSearch(cross_kv, chunk_dur_ms, other);
+-                    if (!confirmed.incomplete() and !confirmed.failed_quality and sameWords(plain.text, confirmed.text) and
+-                        (!reply_candidate or confirmed.lastBoundary(model.tokenizer.special, chunk_dur_ms) != null))
+-                    {
+-                        self.stats.confirmed_recoveries += 1;
+-                        if (!disagreement) self.recovery.search_disagreements += 1;
+-                        disagreement = true;
+-                        margin = null;
+-                        decoded.deinit(allocator);
+-                        decoded = confirmed;
+-                        search = other;
+-                    } else confirmed.deinit(allocator);
+                 }
+             }
+             const closing = decoded.lastBoundary(model.tokenizer.special, chunk_dur_ms);
+@@ -1139,22 +1088,7 @@
+                 sample_retry = false;
+                 continue;
+             }
+-            if ((expanded or h.n_audio_ctx < 1000) and !decoded.incomplete() and exhausted) {
+-                // Timestamp scores can dominate an isolated reply. Keep
+-                // the original word, times and quality warning only when
+-                // an unprompted lexical search passes the same thresholds.
+-                if (!check_failure or !expanded or runs.n != 1 or closing == null or
+-                    chunk_dur_ms > 2000 or decoded.compression_ratio > opts.compression_ratio_threshold or
+-                    !plainWord(std.mem.trim(u8, decoded.text, delimiters))) return error.LowQualityTranscript;
+-                var other = search;
+-                other.temperature_fallback = false;
+-                other.without_timestamps = true;
+-                self.stats.quality_checks += 1;
+-                const plain = try self.timedSearch(cross_kv, chunk_dur_ms, other);
+-                defer plain.deinit(allocator);
+-                if (plain.incomplete() or plain.failed_quality or !sameWords(decoded.text, plain.text)) return error.LowQualityTranscript;
+-                self.stats.confirmed_recoveries += 1;
+-            }
++            if ((expanded or h.n_audio_ctx < 1000) and !decoded.incomplete() and exhausted) return error.LowQualityTranscript;
+             var advanced = false;
+             var published = decoded.tokens.len;
+             if (keep_opening) |cut| {
+@@ -1196,17 +1130,14 @@
+                     // Whisper can round the closing time down while still
+                     // emitting the entire sentence. Check the ending against
+                     // a timestamp-free reading of the same encoder output.
+-                    if (release_end == null and deterministic and opts.temperature_fallback and width > 1 and opts.allow_expansion and
++                    if (release_end == null and automatic and width > 1 and opts.allow_expansion and
+                         !expanded and !short and !joint_region and !opts.diarize and
+                         !model.tokenizer.special.is_multilingual and opts.prompt == null and
+                         search.hotwords == null and !decoded.incomplete() and !decoded.failed_quality and
+                         decoded.temperature_used == 0 and runs.n >= 3 and runs.last == 1)
+                     {
+-                        const continuous = endingExtent(chunk_pcm, consumed, .verify);
+-                        if (continuous orelse finalConsonant(chunk_pcm, consumed)) |end_sample| {
++                        if (endingExtent(chunk_pcm, consumed, .verify)) |end_sample| {
+                             var verify = search;
+-                            verify.beam_size = 1;
+-                            verify.patience = 1;
+                             verify.temperature_fallback = false;
+                             verify.without_timestamps = true;
+                             self.stats.ending_checks += 1;
+@@ -1678,116 +1609,6 @@
+     return if (mode == .verify and end == boundary) null else end;
+ }
+ 
+-// A stop or fricative can follow a brief closure inside the last
+-// syllable. Require substantial energy across the timestamp and at
+-// least 100 ms of continuation before considering a closure. A new
+-// sustained voiced onset must still be decoded separately.
+-fn finalConsonant(pcm: []const f32, boundary: usize) ?usize {
+-    const frame = 160;
+-    if (boundary < 16000 or boundary >= pcm.len or pcm.len - boundary > 120 * frame) return null;
+-    const long_tail = pcm.len - boundary > 65 * frame;
+-    var frication: usize = 0;
+-    const context = pcm[boundary - 16000 .. boundary];
+-    const peak = std.mem.max(f32, context) - std.mem.min(f32, context);
+-    if (peak < 0.001) return null;
+-    const gate = @max(0.0001, peak * 0.02);
+-    var quiet: usize = 0;
+-    var strong: usize = 0;
+-    var floor = peak;
+-    var last = boundary;
+-    var i = boundary - 2 * frame;
+-    while (i < pcm.len) : (i += frame) {
+-        const block = pcm[i..@min(i + frame, pcm.len)];
+-        const swing = std.mem.max(f32, block) - std.mem.min(f32, block);
+-        if (i < boundary and swing < gate) return null;
+-        if (swing < gate) {
+-            // A sustained rise below the main gate may be a softer
+-            // speaker. Only tolerate a small fluctuation in the final
+-            // frame, with no room for a continuation.
+-            if (quiet >= 5 * frame and swing >= @max(0.0001, floor * 4)) {
+-                if (long_tail or i + block.len != pcm.len or swing >= floor * 6) return null;
+-                break;
+-            }
+-            quiet += block.len;
+-            floor = @min(floor, swing);
+-            continue;
+-        }
+-        if (quiet >= 5 * frame) break;
+-        if (i >= boundary and swing >= peak * 0.1) strong += 1;
+-        if (long_tail and i >= boundary and zeroCrossings(block) >= 60) frication += 1;
+-        last = i + block.len;
+-        quiet = 0;
+-        floor = peak;
+-    }
+-    if (strong < 6 or last < boundary + 10 * frame or i >= pcm.len or floor < gate * 0.05) return null;
+-
+-    // For a longer tail, require a sibilant followed by an isolated
+-    // weak frame and at least 300 ms of uninterrupted background.
+-    if (long_tail and (frication < 6 or quiet > 10 * frame or pcm.len - i < 31 * frame)) return null;
+-
+-    // Ignore a single near-floor fluctuation. Otherwise require a
+-    // compact noisy burst after at most 100 ms of closure. A long
+-    // burst must be dominated by high-frequency frication.
+-    const onset = i;
+-    var burst: usize = 0;
+-    var noisy: usize = 0;
+-    var high: usize = 0;
+-    var max_swing: f32 = 0;
+-    while (i < pcm.len) : (i += frame) {
+-        const block = pcm[i..@min(i + frame, pcm.len)];
+-        const swing = std.mem.max(f32, block) - std.mem.min(f32, block);
+-        if (swing < gate) {
+-            if (burst == 0) return last;
+-            // A burst can have a short decay of its own. Start a
+-            // fresh noise estimate after it, preserving later onsets.
+-            if (i >= onset + (burst + 5) * frame and swing >= @max(0.0001, floor * 4)) return null;
+-            floor = @min(floor, swing);
+-            continue;
+-        }
+-        if (i != onset + burst * frame or burst >= 14) return null;
+-        const crossings = zeroCrossings(block);
+-        noisy += @intFromBool(crossings >= 16);
+-        high += @intFromBool(crossings >= 60);
+-        max_swing = @max(max_swing, swing);
+-        burst += 1;
+-    }
+-    if (long_tail) return if (burst == 1 and max_swing < gate * 2) last else null;
+-    if (burst == 1 and max_swing < gate * 1.5 and max_swing < floor * 4) return last;
+-    if (quiet > 10 * frame or max_swing > peak * 0.6 or noisy != burst) return null;
+-    if (burst > 3 and high * 4 < burst * 3) return null;
+-    return onset + @min(pcm.len - onset, burst * frame);
+-}
+-
+-fn zeroCrossings(block: []const f32) usize {
+-    var crossings: usize = 0;
+-    for (block[1..], block[0 .. block.len - 1]) |v, prev| crossings += @intFromBool((v < 0) != (prev < 0));
+-    return crossings;
+-}
+-
+-fn sameReplyEnding(failed: []const u8, candidate: []const u8) bool {
+-    const run = repeatEdges(candidate);
+-    return run.n == 2 and run.first == 1 and sameWords(afterRun(failed, 1), afterRun(candidate, 1));
+-}
+-
+-// The shorter reading must retain most words at the same positions
+-// and the entire rejected suffix must replay its first words.
+-fn replayedStart(failed: []const u8, candidate: []const u8) bool {
+-    const run = repeatEdges(candidate);
+-    if (run.n < 4 or run.first != 1 or run.last != 1 or !sameFirst(failed, candidate)) return false;
+-    const total = repeatEdges(failed).n;
+-    if (total <= run.n or total > run.n + 3) return false;
+-    var suffix = std.mem.tokenizeAny(u8, afterRun(failed, run.n), delimiters);
+-    var prefix = std.mem.tokenizeAny(u8, candidate, delimiters);
+-    while (suffix.next()) |word| {
+-        if (!std.ascii.eqlIgnoreCase(word, prefix.next() orelse return false)) return false;
+-    }
+-    var a = std.mem.tokenizeAny(u8, failed, delimiters);
+-    var b = std.mem.tokenizeAny(u8, candidate, delimiters);
+-    var matches: usize = 0;
+-    while (b.next()) |word| matches += @intFromBool(std.ascii.eqlIgnoreCase(word, a.next() orelse return false));
+-    return matches * 3 >= 2 * run.n;
+-}
+-
+ // Earlier spellings can vary. Require the same word count and at
+ // least three consecutive matching words at the end of both readings.
+ fn agreesOnEnding(first: []const u8, other: []const u8) bool {
+@@ -3540,88 +3361,8 @@
+     @memset(pcm[at - 800 .. at], 0);
+     pcm[at] = 0.1;
+     try std.testing.expect(endingExtent(pcm[0 .. at + 12000], at, .verify) == null);
+-}
+-
+-test "a terminal burst must be short or predominantly unvoiced" {
+-    const frame = 160;
+-    const at = 16000;
+-    var pcm: [at + 44 * frame]f32 = @splat(0);
+-    for (0..112) |i| pcm[i * frame] = 0.5;
+-    // Nonzero background in the closure. Digital silence followed
+-    // by a sudden attack should leave a separate turn intact.
+-    for (112..118) |i| pcm[i * frame] = 0.003;
+-    const start = 118 * frame;
+-    try std.testing.expect(finalConsonant(&pcm, at) == null);
+-    for (pcm[start..][0 .. 2 * frame], 0..) |*v, i| v.* = if (i % 10 < 5) 0.04 else -0.04;
+-    try std.testing.expectEqual(@as(?usize, start + 2 * frame), finalConsonant(&pcm, at));
+-    // No new attack after the burst, including a soft one.
+-    pcm[start + 10 * frame] = 0.0005;
+-    try std.testing.expect(finalConsonant(&pcm, at) == null);
+-    pcm[start + 10 * frame] = 0;
+-    for (pcm[start..][0 .. 10 * frame], 0..) |*v, i| v.* = if (i % 2 == 0) 0.04 else -0.04;
+-    try std.testing.expectEqual(@as(?usize, start + 10 * frame), finalConsonant(&pcm, at));
+-    for (pcm[start..][0 .. 10 * frame], 0..) |*v, i| v.* = if (i % 60 < 30) 0.04 else -0.04;
+-    try std.testing.expect(finalConsonant(&pcm, at) == null);
+-    @memset(pcm[112 * frame .. start], 0);
+-    try std.testing.expect(finalConsonant(&pcm, at) == null);
+-    try std.testing.expect(finalConsonant(&pcm, at - 1) == null);
+-    try std.testing.expect(finalConsonant(&pcm, pcm.len + 1) == null);
+ }
+ 
+-test "a longer tail requires frication and quiet after an isolated fluctuation" {
+-    const frame = 160;
+-    const at = 16000;
+-    var pcm: [at + 100 * frame]f32 = @splat(0);
+-    for (0..120) |i| pcm[i * frame] = 0.5;
+-    for (120..200) |i| pcm[i * frame] = 0.002;
+-    pcm[127 * frame] = 0.018;
+-    try std.testing.expect(finalConsonant(&pcm, at) == null);
+-    for (pcm[112 * frame .. 120 * frame], 0..) |*v, i| v.* = if (i % 2 == 0) 0.03 else -0.03;
+-    try std.testing.expectEqual(@as(?usize, 120 * frame), finalConsonant(&pcm, at));
+-    pcm[128 * frame] = 0.018;
+-    try std.testing.expect(finalConsonant(&pcm, at) == null);
+-    pcm[128 * frame] = 0.002;
+-    pcm[184 * frame] = 0.009;
+-    try std.testing.expect(finalConsonant(&pcm, at) == null);
+-    pcm[184 * frame] = 0.002;
+-    pcm[127 * frame] = 0.03;
+-    try std.testing.expect(finalConsonant(&pcm, at) == null);
+-}
+-
+-test "a short reply retry preserves the closing word and count" {
+-    try std.testing.expect(sameReplyEnding("They left.", "He left!"));
+-    try std.testing.expect(!sameReplyEnding("They left.", "He stayed!"));
+-    try std.testing.expect(!sameReplyEnding("They left.", "He just left!"));
+-    try std.testing.expect(!sameReplyEnding("They left.", "Left left!"));
+-    try std.testing.expect(!sameReplyEnding("They left.", "Left!"));
+-}
+-
+-test "one weak final frame cannot authorize swallowing a softer reply" {
+-    const at = 16000;
+-    var pcm: [at + 4800]f32 = @splat(0);
+-    for (0..112) |i| pcm[i * 160] = 0.5;
+-    for (112..130) |i| pcm[i * 160] = 0.002;
+-    pcm[129 * 160] = 0.009;
+-    try std.testing.expectEqual(@as(?usize, 112 * 160), finalConsonant(&pcm, at));
+-    pcm[128 * 160] = 0.009;
+-    try std.testing.expect(finalConsonant(&pcm, at) == null);
+-    pcm[128 * 160] = 0.002;
+-    pcm[129 * 160] = 0.04;
+-    try std.testing.expect(finalConsonant(&pcm, at) == null);
+-    @memset(pcm[at..], 0);
+-    try std.testing.expect(finalConsonant(&pcm, at) == null);
+-}
+-
+-test "failed sentence must replay the entire prefix without changing a number" {
+-    const candidate = "Part 4 on the road to Rome.";
+-    try std.testing.expect(replayedStart("Part IV on the road to Rome. Part 4", candidate));
+-    try std.testing.expect(!replayedStart("Part IV on the road to Rome. Part 5", candidate));
+-    try std.testing.expect(!replayedStart("Part IV at the coast near Nice. Part 4", candidate));
+-    try std.testing.expect(!replayedStart("Part IV on the road to Rome.", candidate));
+-    try std.testing.expect(!replayedStart("Go on go on", "Go on"));
+-    try std.testing.expect(!replayedStart("Go go go go go", "Go go go go"));
+-}
+-
+ test "ending agreement preserves extra words and requires a matching suffix" {
+     const sentence = "The parcel arrived in time.";
+     try std.testing.expect(agreesOnEnding(sentence, "A package arrived, in TIME!"));

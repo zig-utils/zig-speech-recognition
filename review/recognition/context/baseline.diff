@@ -1,0 +1,137 @@
+--- a/src/decode/Transcriber.zig
++++ b/src/decode/Transcriber.zig
+@@ -95,8 +95,6 @@
+     disputed_openings: u64 = 0,
+     connected_checks: u64 = 0,
+     connected_repairs: u64 = 0,
+-    ending_checks: u64 = 0,
+-    confirmed_endings: u64 = 0,
+     omitted_candidates: u64 = 0,
+     last_discard: ?Discard = null,
+     candidates: Candidates = .{},
+@@ -983,30 +981,6 @@
+                 {
+                     if (!decoded.incomplete() and h.n_audio_ctx >= 1000)
+                         release_end = trailingRelease(chunk_pcm, consumed);
+-                    // Whisper can round the closing time down while still
+-                    // emitting the entire sentence. Check the ending against
+-                    // a timestamp-free reading of the same encoder output.
+-                    if (release_end == null and automatic and width > 1 and opts.allow_expansion and
+-                        !expanded and !short and !joint_region and !opts.diarize and
+-                        !model.tokenizer.special.is_multilingual and opts.prompt == null and
+-                        search.hotwords == null and !decoded.incomplete() and !decoded.failed_quality and
+-                        decoded.temperature_used == 0 and runs.n >= 3 and runs.last == 1)
+-                    {
+-                        if (endingExtent(chunk_pcm, consumed, .verify)) |end_sample| {
+-                            var verify = search;
+-                            verify.temperature_fallback = false;
+-                            verify.without_timestamps = true;
+-                            self.stats.ending_checks += 1;
+-                            const other = try self.timedSearch(cross_kv, chunk_dur_ms, verify);
+-                            defer other.deinit(allocator);
+-                            if (!other.incomplete() and !other.failed_quality and
+-                                agreesOnEnding(decoded.text, other.text))
+-                            {
+-                                release_end = end_sample;
+-                                self.stats.confirmed_endings += 1;
+-                            }
+-                        }
+-                    }
+                     if (release_end == null) {
+                         span.end_sample = span.start_sample + consumed;
+                         cursor = span.end_sample;
+@@ -1427,18 +1401,8 @@
+ // fraction of that word on its own often produces a spurious new word.
+ // A fresh onset, a quiet reply or sustained speech must still be decoded.
+ fn trailingRelease(pcm: []const f32, boundary: usize) ?usize {
+-    return endingExtent(pcm, boundary, .release);
+-}
+-
+-// A short release needs no second search. For a longer continuous
+-// sound, require a full second of context and independent text agreement
+-// before including it. Both paths protect a new onset after 50 ms.
+-fn endingExtent(pcm: []const f32, boundary: usize, mode: enum { release, verify }) ?usize {
+     const frame = 160;
+-    const pause = 5 * frame;
+-    if (boundary < pause or boundary >= pcm.len or pcm.len - boundary > 14400) return null;
+-    if (mode == .release and pcm.len - boundary > 12800) return null;
+-    if (mode == .verify and boundary < 16000) return null;
++    if (pcm.len - boundary > 12800 or boundary < 800) return null;
+     const context = pcm[boundary -| 16000..boundary];
+     const peak = std.mem.max(f32, context) - std.mem.min(f32, context);
+     if (peak < 0.001) return null;
+@@ -1446,35 +1410,23 @@
+     var quiet: usize = 0;
+     var floor: f32 = peak;
+     var end = boundary;
+-    var i = boundary - pause;
++    var i = boundary - 800;
+     while (i < pcm.len) : (i += frame) {
+         const block = pcm[i..@min(i + frame, pcm.len)];
+         const swing = std.mem.max(f32, block) - std.mem.min(f32, block);
+         // Do not normalize a new, much softer voice against the first.
+-        if (quiet >= pause and swing >= @max(0.0001, floor * 4)) return null;
++        if (quiet >= 800 and swing >= @max(0.0001, floor * 4)) return null;
+         if (swing < gate) {
+             quiet += block.len;
+             floor = @min(floor, swing);
+             continue;
+         }
+-        if (quiet >= pause or (mode == .release and i >= boundary and i - boundary >= 4000)) return null;
++        if (i >= boundary and (quiet >= 800 or i - boundary >= 4000)) return null;
+         quiet = 0;
+         floor = peak;
+         end = @max(end, i + block.len);
+     }
+-    return if (mode == .verify and end == boundary) null else end;
+-}
+-
+-// Earlier spellings can vary. Require the same word count and at
+-// least three consecutive matching words at the end of both readings.
+-fn agreesOnEnding(first: []const u8, other: []const u8) bool {
+-    var a = std.mem.tokenizeAny(u8, first, delimiters);
+-    var b = std.mem.tokenizeAny(u8, other, delimiters);
+-    var matches: usize = 0;
+-    while (a.next()) |word| {
+-        matches = if (std.ascii.eqlIgnoreCase(word, b.next() orelse return false)) matches + 1 else 0;
+-    }
+-    return matches >= 3 and b.next() == null;
++    return end;
+ }
+ 
+ fn supportedTail(chunk: []const f32, tail: []const f32) bool {
+@@ -3077,34 +3029,6 @@
+     @memset(pcm[7200..], 0);
+     pcm[at] = 0.4;
+     try std.testing.expect(trailingRelease(&pcm, at) == null);
+-}
+-
+-test "only a continuous ending can qualify for a second reading" {
+-    const at = 16000;
+-    var pcm: [at + 14401]f32 = @splat(0);
+-    for (0..140) |i| pcm[160 * i] = 0.5;
+-    try std.testing.expect(trailingRelease(pcm[0 .. at + 12000], at) == null);
+-    try std.testing.expectEqual(@as(?usize, 22400), endingExtent(pcm[0 .. pcm.len - 1], at, .verify));
+-    try std.testing.expect(endingExtent(&pcm, at, .verify) == null);
+-    try std.testing.expect(endingExtent(pcm[0 .. at + 12000], at - 1, .verify) == null);
+-    try std.testing.expect(endingExtent(&pcm, pcm.len + 1, .verify) == null);
+-    pcm[23200] = 0.0005;
+-    try std.testing.expect(endingExtent(pcm[0 .. at + 12000], at, .verify) == null);
+-    @memset(pcm[at..], 0);
+-    try std.testing.expect(endingExtent(pcm[0 .. at + 12000], at, .verify) == null);
+-    @memset(pcm[at - 800 .. at], 0);
+-    pcm[at] = 0.1;
+-    try std.testing.expect(endingExtent(pcm[0 .. at + 12000], at, .verify) == null);
+-}
+-
+-test "ending agreement preserves extra words and requires a matching suffix" {
+-    const sentence = "The parcel arrived in time.";
+-    try std.testing.expect(agreesOnEnding(sentence, "A package arrived, in TIME!"));
+-    try std.testing.expect(!agreesOnEnding(sentence, "The parcel arrived in time. Time."));
+-    try std.testing.expect(!agreesOnEnding(sentence, "A parcel arrives in time."));
+-    try std.testing.expect(!agreesOnEnding(sentence, "Arrived in time."));
+-    try std.testing.expect(!agreesOnEnding("All right.", "All right."));
+-    try std.testing.expect(!agreesOnEnding(sentence, ""));
+ }
+ 
+ test "connected speech tolerates a breath but splits at a sustained pause or gain change" {

@@ -1,0 +1,435 @@
+--- a/src/decode/Transcriber.zig
++++ b/src/decode/Transcriber.zig
+@@ -365,7 +365,6 @@
+     visible_speakers: std.ArrayList(bool) = .empty,
+     unlabeled_segment_ms: u64 = 0,
+     shared_cross_kv: ?kv_mod.CrossKVCache = null,
+-    piece_cross_kv: ?kv_mod.CrossKVCache = null,
+     shared_enc_ws: engine.EncodeWorkspace = .{},
+     shared_draft_cross_kv: ?kv_mod.CrossKVCache = null,
+     shared_draft_enc_ws: engine.EncodeWorkspace = .{},
+@@ -448,7 +447,6 @@
+         self.visible_speakers.deinit(a);
+         self.segments.deinit(a);
+         if (self.shared_cross_kv) |*kv| kv.deinit(a);
+-        if (self.piece_cross_kv) |*kv| kv.deinit(a);
+         self.shared_enc_ws.deinit(a);
+         if (self.shared_draft_cross_kv) |*kv| kv.deinit(a);
+         self.shared_draft_enc_ws.deinit(a);
+@@ -502,92 +500,7 @@
+             try self.decodeRegion(remaining[0..cut], base + pos);
+             pos += cut;
+             if (!self.first_decode) self.prev_tokens.clearRetainingCapacity();
+-        }
+-    }
+-
+-    // Inspect an isolated beat or closing phrase without reusing the
+-    // sentence prompt. The original cross-attention cache still belongs to
+-    // the whole recording and is needed for verification and word alignment.
+-    fn readPiece(self: *Session, pcm: []const f32, options: decoder.DecodeOptions, budget: usize) !decoder.DecodedChunk {
+-        try self.check();
+-        const a = self.allocator;
+-        const model = self.model;
+-        const h = model.hparams;
+-        const ctx = @min(h.n_audio_ctx, @max(@as(usize, 150), pcm.len / 320 + 100));
+-        const tm = monotonicNs();
+-        self.stats.decoded_samples += pcm.len;
+-        self.stats.retry_count +|= 1;
+-        const mel = try model.logMel(a, pcm, ctx * 2, options.n_threads);
+-        defer mel.deinit(a);
+-        self.t_mel_ns += monotonicNs() -| tm;
+-        const te = monotonicNs();
+-        const enc = try engine.encodeMelWithWorkspace(a, &self.shared_enc_ws, model, mel.data, mel.n_frames, ctx, options.n_threads);
+-        defer enc.deinit(a);
+-        self.t_enc_ns += monotonicNs() -| te;
+-        const tk = monotonicNs();
+-        if (self.piece_cross_kv == null or self.piece_cross_kv.?.max_enc_len < enc.enc_len) {
+-            const cache = try kv_mod.CrossKVCache.init(a, h.n_text_layer, enc.enc_len, h.n_text_state);
+-            if (self.piece_cross_kv) |*previous| previous.deinit(a);
+-            self.piece_cross_kv = cache;
+-        }
+-        const cross = &self.piece_cross_kv.?;
+-        engine.precomputeCrossKVWithScratch(model, &enc, cross, self.shared_enc_ws.q8_scratch, options.n_threads);
+-        self.t_ckv_ns += monotonicNs() -| tk;
+-        var local = options;
+-        local.temperature_fallback = false;
+-        local.beam_size = 1;
+-        local.max_tokens = @min(options.max_tokens, budget);
+-        local.prompt_tokens = &.{};
+-        return self.timedSearch(cross, @intCast(pcm.len / 16), local);
+-    }
+-
+-    // The first word of a run conditions every following copy. Inspect
+-    // individual beats without the run as a prompt, stopping immediately
+-    // after the first text token. Return only single English word pieces.
+-    const BeatVote = struct { word: []const u8, probability: f32 };
+-
+-    fn beatWord(self: *Session, raw: []const f32, pulse: PulseFrames, search: decoder.DecodeOptions, anchor: bool) !?BeatVote {
+-        const part = raw[pulse.start * 160 -| 1440..@min(raw.len, pulse.end * 160 + 1440)];
+-        var pad: [18400]f32 = undefined;
+-        const audio = if (anchor) anchorCommand(commandAudio(part), &pad) else part;
+-        const result = try self.readPiece(audio, search, if (search.without_timestamps) 1 else 2);
+-        defer result.deinit(self.allocator);
+-        const tokenizer = &self.model.tokenizer;
+-        for (result.tokens, result.token_probs) |id, probability| {
+-            if (id >= tokenizer.special.eot) continue;
+-            const word = std.mem.trim(u8, tokenizer.tokenBytes(id), " ");
+-            if (!(probability >= 0.12) or !plainWord(word)) return null;
+-            return .{ .word = word, .probability = probability };
+-        }
+-        return null;
+-    }
+-
+-    fn corroboratedBeats(first: BeatVote, second: BeatVote) bool {
+-        return std.ascii.eqlIgnoreCase(first.word, second.word) and
+-            @max(first.probability, second.probability) >= 0.2;
+-    }
+-
+-    fn openingEvidence(self: *Session, pcm: []const f32, beats: []const PulseFrames, search: decoder.DecodeOptions, original: []const u8) !?[2]u32 {
+-        // An interior beat has context on both sides. Require the first
+-        // beat to agree, with at least one substantial vote. Restoring
+-        // the original attack timing can expose an unstable spelling.
+-        const second = try self.beatWord(pcm, beats[1], search, true) orelse return null;
+-        if (std.ascii.eqlIgnoreCase(second.word, original)) return null;
+-        const first = try self.beatWord(pcm, beats[0], search, true) orelse return null;
+-        if (!corroboratedBeats(first, second)) return null;
+-        if (try self.beatWord(pcm, beats[1], search, false)) |natural| {
+-            if (!std.ascii.eqlIgnoreCase(natural.word, second.word)) return null;
+         }
+-        var buf: [17]u8 = undefined;
+-        buf[0] = ' ';
+-        const piece = buf[0 .. second.word.len + 1];
+-        _ = std.ascii.lowerString(piece[1..], second.word);
+-        const vocab = &self.model.tokenizer.piece_to_id;
+-        const lower = vocab.get(piece);
+-        piece[1] = std.ascii.toUpper(piece[1]);
+-        const title = vocab.get(piece);
+-        const token = lower orelse title orelse return null;
+-        return .{ token, title orelse token };
+     }
+ 
+     fn timedSearch(self: *Session, cross: *const kv_mod.CrossKVCache, ms: u32, options: decoder.DecodeOptions) !decoder.DecodedChunk {
+@@ -632,7 +545,6 @@
+         var joint_end: usize = 0;
+         var detached_tail: ?usize = null;
+         var opening_count: usize = 0;
+-        var retain_timestamps = false;
+         var expand_tail = false;
+         var cursor = bounds.start_sample;
+         var limit = bounds.end_sample;
+@@ -659,8 +571,6 @@
+                 self.recovery.expanded_decode_ms += @as(f64, @floatFromInt(self.t_dec_ns + self.t_retry_ns - decode_before)) / 1e6;
+                 self.expanded_ns += monotonicNs() -| pass_start;
+             };
+-            const keep_timing = retry and retain_timestamps;
+-            retain_timestamps = false;
+             retry = false;
+             var span = vad_mod.SpeechSpan{ .start_sample = cursor, .end_sample = limit };
+             cursor = limit;
+@@ -788,7 +698,7 @@
+                     search.beam_size = opts.beam_size;
+                     search.without_timestamps = true;
+                 }
+-                if (automatic and expanded and !keep_timing and rhythm.?.count == 4 and rhythm.?.tail >= 4 * 10400 and search.beam_size == 3) search.without_timestamps = true;
++                if (automatic and expanded and rhythm.?.count == 4 and rhythm.?.tail >= 4 * 10400 and search.beam_size == 3) search.without_timestamps = true;
+                 self.recovery.joint_beam_size = @max(self.recovery.joint_beam_size, search.beam_size);
+             }
+             if (joint_region or (!expanded and h.n_audio_ctx >= 1000 and chunk_dur_ms <= 1050 and opts.temperature == 0 and opts.beam_size == 1 and opts.best_of == 1)) {
+@@ -856,7 +766,6 @@
+             // Compare independent searches on the same encoder output. A
+             // second search may narrow an explicit beam but never widen it.
+             var disagreement = false;
+-            var missing_closing = false;
+             var weak_baseline = false;
+             var margin: ?f32 = null;
+             const first_run = repeatEdges(decoded.text);
+@@ -889,9 +798,6 @@
+                 self.stats.observe(candidate, model.tokenizer.special.eot, compare.beam_size, span.startMs(), @intCast(input.len / 16));
+                 const alt = repeatEdges(candidate.text);
+                 const valid = !candidate.incomplete() and alt.n != 0;
+-                // An incomplete candidate has no usable score or wording,
+-                // but it can still expose a run that lost its entire suffix.
+-                missing_closing = candidate.incomplete() and lostClosing(first_run, alt);
+                 disagreement = valid and !sameWords(decoded.text, candidate.text);
+                 if (valid and std.math.isFinite(candidate.avg_logprob) and std.math.isFinite(decoded.avg_logprob))
+                     margin = @abs(candidate.avg_logprob - decoded.avg_logprob);
+@@ -943,40 +849,6 @@
+                 cursor = span.start_sample;
+                 limit = span.end_sample;
+                 continue;
+-            }
+-            const pieces_allowed = automatic and opts.allow_expansion and opts.dynamic_audio_ctx and
+-                !opts.diarize and !model.tokenizer.special.is_multilingual and opts.prompt == null and
+-                search.hotwords == null and search.prompt_tokens.len == 0 and !short and detached_tail == null;
+-            if (pieces_allowed and width >= 2 and rhythm != null and rhythm.?.count >= 4 and
+-                rhythm.?.count == envelope.?.count and !decoded.incomplete() and !decoded.failed_quality and
+-                raw.len - rhythm.?.tail <= 24000 and decoded.temperature_used == 0)
+-            {
+-                const count = rhythm.?.count;
+-                // A single weak token cannot overturn two agreeing whole
+-                // readings. On expansion require an actual change of count
+-                // between contexts before reconsidering the run's spelling.
+-                const contested = if (expanded) opening_count != count else disagreement or missing_closing;
+-                if (uncertainRun(decoded, count, model.tokenizer.special.eot, contested)) |word| {
+-                    if (try self.openingEvidence(raw, pulses[0..count], search, word)) |tokens| {
+-                        var compare = search;
+-                        compare.opening_tokens = tokens;
+-                        compare.temperature_fallback = false;
+-                        self.recovery.joint_searches += 1;
+-                        const alternative = try self.timedSearch(cross_kv, chunk_dur_ms, compare);
+-                        self.stats.observe(alternative, model.tokenizer.special.eot, compare.beam_size, span.startMs(), chunk_dur_ms);
+-                        const other = repeatEdges(alternative.text);
+-                        const cue = model.tokenizer.tokenBytes(tokens[0]);
+-                        if (!alternative.incomplete() and !alternative.failed_quality and other.first == count and
+-                            sameFirst(cue, alternative.text) and sameWords(afterRun(decoded.text, count), afterRun(alternative.text, count)))
+-                        {
+-                            if (!disagreement) self.recovery.search_disagreements += 1;
+-                            disagreement = true;
+-                            margin = null;
+-                            decoded.deinit(allocator);
+-                            decoded = alternative;
+-                        } else alternative.deinit(allocator);
+-                    }
+-                }
+             }
+             const closing = decoded.lastBoundary(model.tokenizer.special, chunk_dur_ms);
+             // A fluent short sentence ending well before the audio does can
+@@ -1004,9 +876,7 @@
+             // tokens often receives two mutually inconsistent names.
+             const crowded_command = deterministic and short and (command.len > 12800 or (runs.n >= 3 and runs.first >= 2)) and runs.n >= 2 and
+                 std.mem.trim(u8, decoded.text, " \t\r\n").len >= 13 and activityCount(command) == 1 and decoded.avg_logprob < -0.75;
+-            const broken = if (rhythm) |r| pieces_allowed and !expanded and enc_ctx < h.n_audio_ctx and
+-                r.count == envelope.?.count and brokenOpening(r, raw.len, decoded.text, decoded.avg_logprob) else false;
+-            const implausible = broken or crowded_command or phrase_replay or replay or (!supported and (early or decoder.suspicious(decoded.text, chunk_dur_ms))) or
++            const implausible = crowded_command or phrase_replay or replay or (!supported and (early or decoder.suspicious(decoded.text, chunk_dur_ms))) or
+                 (!opts.use_vad and decoded.failed_quality and chunk_dur_ms < 8000);
+             // Short, uncertain decodes can alternate between fragments
+             // without triggering the exact token-loop or compression gates.
+@@ -1016,7 +886,6 @@
+                 chunk_dur_ms < 8000 and runs.n >= 6 and runs.n * 1000 > 4 * chunk_dur_ms;
+             const exhausted = decoded.failed_quality and (fragmented or opts.beam_size > 1 or decoded.compression_ratio > opts.compression_ratio_threshold);
+             if (opts.allow_expansion and !expanded and h.n_audio_ctx >= 1000 and (implausible or exhausted or (decoded.stopped_on_loop and chunk_dur_ms < 10000))) {
+-                retain_timestamps = broken;
+                 opening_count = runs.first;
+                 if (early) self.recovery.early_boundary_retries += 1 else if (implausible) self.recovery.implausible_text_retries += 1 else if (exhausted) self.recovery.quality_retries += 1 else self.recovery.loop_retries += 1;
+                 // On very short, collapsed text the first full-context greedy
+@@ -1031,22 +900,9 @@
+             }
+             // Two very different counts can mean a lost first word in
+             // the instruction, even if the retry fits the opening pulses.
+-            var disputed = if (rhythm) |r| runs.n == runs.first + 2 and
++            const disputed = if (rhythm) |r| runs.n == runs.first + 2 and
+                 ((opening_count < 2 and runs.first == r.count + 1) or
+                     (opening_count >= 2 * r.count and runs.first == r.count)) else false;
+-            // An earlier loop can trigger a split even after the full
+-            // recording yielded exactly one word per beat. Check the
+-            // closing words independently before losing that intact run.
+-            if (disputed and expanded and pieces_allowed and width > 1 and !decoded.incomplete() and
+-                !decoded.failed_quality and runs.first == rhythm.?.count and runs.first >= 3 and
+-                runs.first == envelope.?.count and raw.len - envelope.?.tail <= 24000)
+-            {
+-                const tail = raw[envelope.?.tail -| 1440..];
+-                const reading = try self.readPiece(tail, search, 16);
+-                defer reading.deinit(allocator);
+-                if (!reading.incomplete() and !reading.failed_quality and
+-                    sameWords(reading.text, afterRun(decoded.text, runs.first))) disputed = false;
+-            }
+             // When the expanded search misses a copy before a distinct
+             // final beat, keep its decoded prefix. Retrying short fragments
+             // alone can change their spelling. Leave three beats with the
+@@ -2505,49 +2361,6 @@
+ // Do not guess the spoken words from the rhythm. It only constrains search
+ // and whether a decoder timestamp can safely end the phrase early.
+ const Rhythm = struct { count: usize, tail: usize, last_pair: usize };
+-fn plainWord(word: []const u8) bool {
+-    if (word.len < 2 or word.len > 16) return false;
+-    for (word) |c| if (!std.ascii.isAlphabetic(c)) return false;
+-    return true;
+-}
+-
+-fn lostClosing(full: EdgeRuns, partial: EdgeRuns) bool {
+-    return full.first >= 4 and full.n > full.first and
+-        partial.first == full.first and partial.n == partial.first;
+-}
+-
+-fn uncertainRun(decoded: decoder.DecodedChunk, count: usize, eot: u32, contested: bool) ?[]const u8 {
+-    if (!contested) return null;
+-    const run = repeatEdges(decoded.text);
+-    if (run.first != count or run.n < count + 2 or run.n > count + 3) return null;
+-    var it = std.mem.tokenizeAny(u8, decoded.text, delimiters);
+-    const word = it.next() orelse return null;
+-    if (!plainWord(word)) return null;
+-    for (decoded.tokens, decoded.token_probs) |id, p| {
+-        if (id < eot) return if (p < 0.55) word else null;
+-    }
+-    return null;
+-}
+-
+-// Four or more regular beats can be emitted as one stuttered spelling
+-// or acquire a second repeated pair in a very short closing clause.
+-// Both warrant more context. Neither authorizes editing the words.
+-fn brokenOpening(r: Rhythm, samples: usize, text: []const u8, score: f32) bool {
+-    if (r.count < 4 or samples < r.tail) return false;
+-    const run = repeatEdges(text);
+-    if (run.first == 1 and score < -0.8) {
+-        var tokens = std.mem.tokenizeAny(u8, text, delimiters);
+-        const first = tokens.next() orelse return false;
+-        if (first.len < 6 or first[1] != '-' or !std.ascii.isAlphabetic(first[0])) return false;
+-        for ([_]usize{ 2, 4 }) |i| {
+-            if (std.ascii.toLower(first[i]) != std.ascii.toLower(first[0]) or first[i + 1] != '-') return false;
+-        }
+-        return true;
+-    }
+-    if (run.first != r.count or run.n < r.count + 4 or (samples - r.tail) / 16 >= (run.n - r.count) * 300) return false;
+-    return repeatedOpening(afterRun(text, run.first));
+-}
+-
+ fn listReplay(text: []const u8, count: usize, following_ms: usize) bool {
+     if (count < 3 or following_ms >= count * 300) return false;
+     var words: [48][]const u8 = undefined;
+@@ -3421,67 +3234,8 @@
+     try std.testing.expect(!isDecayingEcho("Jump over the dog.", "Stop", &pcm));
+     @memcpy(pcm[3520..4480], pcm[0..960]);
+     try std.testing.expect(!isDecayingEcho("Jump over the dog.", "Dog.", &pcm));
+-}
+-
+-test "an interrupted second search can lose the entire closing instruction" {
+-    const full = repeatEdges("Go go go go start again");
+-    try std.testing.expect(lostClosing(full, repeatEdges("Go go go go")));
+-    for ([_][]const u8{ "", "Go go go", "Go go go now", "Go go go go start", "Go go go go start again" }) |other| {
+-        try std.testing.expect(!lostClosing(full, repeatEdges(other)));
+-    }
+-    try std.testing.expect(!lostClosing(repeatEdges("Go go go go"), repeatEdges("Go go go go")));
+-}
+-
+-test "two weak or conflicting isolated beats cannot change the phrase" {
+-    const a = Session.BeatVote{ .word = "Walk", .probability = 0.15 };
+-    const b = Session.BeatVote{ .word = "walk", .probability = 0.3 };
+-    try std.testing.expect(Session.corroboratedBeats(a, b));
+-    try std.testing.expect(!Session.corroboratedBeats(a, a));
+-    try std.testing.expect(!Session.corroboratedBeats(b, .{ .word = "talk", .probability = 0.8 }));
+-}
+-
+-test "only a weak first word in a complete repeated phrase can use beat evidence" {
+-    const label = "one one one one go now";
+-    var text = label.*;
+-    var ids = [_]u32{ 40, 3, 4, 3, 4, 3 };
+-    var probabilities = [_]f32{ 0.9, 0.3, 0.9, 0.9, 0.9, 0.9 };
+-    var decoded: decoder.DecodedChunk = undefined;
+-    decoded.tokens = &ids;
+-    decoded.token_probs = &probabilities;
+-    decoded.text = &text;
+-    try std.testing.expectEqualStrings("one", uncertainRun(decoded, 4, 32, true).?);
+-    try std.testing.expect(uncertainRun(decoded, 4, 32, false) == null);
+-    try std.testing.expect(uncertainRun(decoded, 3, 32, true) == null);
+-    probabilities[1] = 0.55;
+-    probabilities[3] = 0.1;
+-    try std.testing.expect(uncertainRun(decoded, 4, 32, true) == null);
+-    probabilities[1] = 0.3;
+-    decoded.text = text[0..18];
+-    try std.testing.expect(uncertainRun(decoded, 4, 32, true) == null);
+-    try std.testing.expect(!plainWord("3"));
+-    try std.testing.expect(!plainWord("an-"));
+-    try std.testing.expect(!plainWord("1234"));
+-    try std.testing.expect(!plainWord("extraordinarilylong"));
+ }
+ 
+-test "a malformed run or a crowded second pair can request more context" {
+-    const four = Rhythm{ .count = 4, .tail = 40000, .last_pair = 16000 };
+-    const end = four.tail + 16000;
+-    try std.testing.expect(brokenOpening(four, end, "B-b-b-b-o start again", -1.1));
+-    try std.testing.expect(!brokenOpening(four, end, "B-b-b-b-o start again", -0.1));
+-    try std.testing.expect(!brokenOpening(four, end, "A-b-c-d start again", -1.1));
+-    try std.testing.expect(!brokenOpening(four, end, "A-a-a start again", -1.1));
+-    try std.testing.expect(!brokenOpening(four, end, "Go go go go only once", -0.3));
+-    try std.testing.expect(!brokenOpening(four, end, "Go go go go wait then start again", -0.6));
+-    const crowded = "Go go go go wait wait start again";
+-    try std.testing.expect(brokenOpening(four, end, crowded, -0.6));
+-    try std.testing.expect(!brokenOpening(four, four.tail + 19200, crowded, -0.6));
+-    try std.testing.expect(!brokenOpening(four, four.tail - 1, crowded, -0.6));
+-    var three = four;
+-    three.count = 3;
+-    try std.testing.expect(!brokenOpening(three, end, crowded, -0.6));
+-}
+-
+ test "only a time-compressed exact second list is removed" {
+     const a = std.testing.allocator;
+     for ([_]u32{ 40, 350 }) |step| {
+--- a/src/decode/decoder.zig
++++ b/src/decode/decoder.zig
+@@ -71,9 +71,6 @@
+     on_page: ?*const fn ([]const u32, []const f32) bool = null,
+     prompt_tokens: []const u32 = &.{},
+     hotwords: ?*const hotwords_mod.HotwordTrie = null,
+-    /// Isolated beats may corroborate a competing first word. Only the
+-    /// initial lexical token receives this evidence, never later copies.
+-    opening_tokens: ?[2]u32 = null,
+     /// Optional fast draft model (e.g. `tiny.en`) for lossless speculative decoding!
+     draft_model: ?*const WhisperModel = null,
+     draft_cross_kv: ?*const CrossKVCache = null,
+@@ -297,13 +294,6 @@
+ 
+ fn hotwordStep(opts: DecodeOptions, at: usize, id: u32) usize {
+     return if (opts.hotwords) |hw| hw.step(at, id) else 0;
+-}
+-
+-fn applyOpeningEvidence(logits: []f32, eot: u32, ids: [2]u32) void {
+-    for (ids, 0..) |id, i| {
+-        if (id >= eot or id >= logits.len or (i == 1 and id == ids[0])) continue;
+-        logits[id] += 3.5;
+-    }
+ }
+ 
+ fn applyRules(
+@@ -336,14 +326,6 @@
+     // 3. Hotword prefix-trie boost
+     if (opts.hotwords) |hw| {
+         if (state) |at| hw.applyState(at, logits) else hw.applyBias(generated, logits);
+-    }
+-
+-    if (opts.opening_tokens) |ids| {
+-        if ((opts.without_timestamps and generated.len == 0) or
+-            (!opts.without_timestamps and generated.len == 1 and sp.isTimestamp(generated[0])))
+-        {
+-            applyOpeningEvidence(logits, sp.eot, ids);
+-        }
+     }
+ 
+     // 3b. Repetition penalty on recently emitted text tokens (HuggingFace / faster-whisper compatible)
+@@ -1583,36 +1565,6 @@
+         try std.testing.expectEqual(ids_ref[i], ids_fast[i]);
+         try std.testing.expectApproxEqAbs(lps_ref[i], lps_fast[i], 1e-5);
+     }
+-}
+-
+-test "repeat evidence applies once at the first lexical slot only" {
+-    const a = std.testing.allocator;
+-    var model = try wm_mod.initSynthetic(a, .{ .n_vocab = 64, .n_audio_ctx = 8, .n_audio_state = 16, .n_audio_head = 2, .n_audio_layer = 1, .n_text_ctx = 16, .n_text_state = 16, .n_text_head = 2, .n_text_layer = 1, .n_mels = 80 });
+-    defer model.deinit(a);
+-    const sp = model.tokenizer.special;
+-    const opts = DecodeOptions{ .opening_tokens = .{ 2, 2 }, .suppress_non_speech = false, .suppress_blank = false };
+-    var logits: [64]f32 = @splat(0);
+-    applyLogitRules(&model, &logits, &.{sp.timestamp_begin}, opts, 1000);
+-    try std.testing.expectEqual(@as(f32, 3.5), logits[2]);
+-    try std.testing.expectEqual(@as(f32, 0), logits[3]);
+-    @memset(&logits, 0);
+-    applyLogitRules(&model, &logits, &.{ sp.timestamp_begin, 2, sp.timestamp_begin + 1, sp.timestamp_begin + 2 }, opts, 1000);
+-    try std.testing.expectEqual(@as(f32, 0), logits[2]);
+-    var untimed = opts;
+-    untimed.without_timestamps = true;
+-    untimed.opening_tokens = .{ 2, 3 };
+-    @memset(&logits, 0);
+-    applyLogitRules(&model, &logits, &.{}, untimed, 1000);
+-    try std.testing.expectEqual(@as(f32, 3.5), logits[2]);
+-    try std.testing.expectEqual(logits[2], logits[3]);
+-    @memset(&logits, 0);
+-    applyLogitRules(&model, &logits, &.{2}, untimed, 1000);
+-    try std.testing.expectEqual(@as(f32, 0), logits[3]);
+-    var scores = [_]f32{ -math.inf(f32), 0, 0, 0 };
+-    applyOpeningEvidence(&scores, 3, .{ 0, 3 });
+-    applyOpeningEvidence(&scores, 20, .{ 4, 100 });
+-    try std.testing.expectEqual(@as(f32, -math.inf(f32)), scores[0]);
+-    try std.testing.expectEqual(@as(f32, 0), scores[3]);
+ }
+ 
+ test "draft and greedy agree on budgets, log probabilities and loop rollback" {

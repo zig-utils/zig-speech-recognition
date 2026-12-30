@@ -1,0 +1,399 @@
+--- a/build.zig
++++ b/build.zig
+@@ -226,10 +226,6 @@
+             .root_source_file = b.path("src/lib.zig"),
+             .target = target,
+             .optimize = fuzz_optimize,
+-            .strip = strip,
+-            .unwind_tables = unwind_tables,
+-            .error_tracing = error_tracing,
+-            .omit_frame_pointer = omit_frame_pointer,
+             .imports = &.{
+                 .{ .name = "audio", .module = fuzz_audio.module("audio") },
+                 .{ .name = "mime", .module = fuzz_mime.module("mime") },
+@@ -245,10 +241,6 @@
+             .root_source_file = b.path("tools/fuzz.zig"),
+             .target = target,
+             .optimize = fuzz_optimize,
+-            .strip = strip,
+-            .unwind_tables = unwind_tables,
+-            .error_tracing = error_tracing,
+-            .omit_frame_pointer = omit_frame_pointer,
+             .imports = &.{
+                 .{ .name = "speech", .module = fuzz_lib_mod },
+                 .{ .name = "mime", .module = fuzz_mime.module("mime") },
+--- a/src/decode/Transcriber.zig
++++ b/src/decode/Transcriber.zig
+@@ -105,9 +105,6 @@
+     /// a failed quality check. These do not start expanded passes.
+     quality_checks: u64 = 0,
+     confirmed_recoveries: u64 = 0,
+-    /// Comparisons against a caller's list of name spellings.
+-    spelling_checks: u64 = 0,
+-    spelling_revisions: u64 = 0,
+     /// Beam searches and accepted changes on uncertain greedy sentences.
+     lexical_checks: u64 = 0,
+     lexical_revisions: u64 = 0,
+@@ -442,12 +439,7 @@
+             .draft = if (decoder.canSpeculate(opts.temperature, opts.beam_size)) opts.draft_model else null,
+         };
+         errdefer self.deinit();
+-        if (opts.hotwords.len > 0) {
+-            // Validate the supplied strings even when the boost is disabled.
+-            // An inert trie must not turn off automatic recovery or warnings.
+-            var trie = try hotwords_mod.HotwordTrie.init(allocator, &model.tokenizer, opts.hotwords, opts.hotword_boost);
+-            if (trie.boost == 0 or trie.sequences.len == 0) trie.deinit(allocator) else self.hw_trie = trie;
+-        }
++        if (opts.hotwords.len > 0) self.hw_trie = try hotwords_mod.HotwordTrie.init(allocator, &model.tokenizer, opts.hotwords, opts.hotword_boost);
+         if (opts.redact.len > 0) self.redactor = try redact_mod.Redactor.init(allocator, opts.redact);
+         if (self.redactor) |*r| {
+             r.spoken_digits = opts.spoken_digits;
+@@ -881,16 +873,6 @@
+                 search.temperature_fallback = false;
+             }
+             if (expanded) self.recovery.expanded_beam_size = @max(self.recovery.expanded_beam_size, search.beam_size);
+-            // A spelling hint can boost a common word fragment without
+-            // ever producing the requested name. Establish the unhinted
+-            // sentence first so unrelated words retain ordinary recovery.
+-            const spellings = automatic and opts.allow_expansion and opts.recovery_beam > 1 and
+-                !joint_region and !opts.diarize and !model.tokenizer.special.is_multilingual and
+-                rhythm == null and opts.prompt == null and !search.without_timestamps and
+-                search.hotwords != null and nameList(opts.hotwords);
+-            // A short suffix left by a closing timestamp is not a new
+-            // standalone command. Don't reintroduce bias on that fragment.
+-            if (spellings and (!short or (span.start_sample > base and segments.items.len != 0))) search.hotwords = null;
+             var decoded = try self.timedSearch(cross_kv, if (anchored) @intCast(input.len / 16) else chunk_dur_ms, search);
+             defer decoded.deinit(allocator);
+             // A sequence of distinct beats followed by one short phrase
+@@ -1094,30 +1076,6 @@
+                     search.beam_size = 3;
+                     search.temperature_fallback = false;
+                 }
+-            }
+-            if (spellings and !short and !expanded and !decoded.incomplete() and !decoded.failed_quality and decoded.temperature_used == 0 and
+-                decoded.no_speech_prob < opts.no_speech_threshold and possibleName(opts.hotwords, decoded.text))
+-            {
+-                var hinted = dec_opts;
+-                hinted.temperature_fallback = false;
+-                self.stats.spelling_checks += 1;
+-                const candidate = try self.timedSearch(cross_kv, chunk_dur_ms, hinted);
+-                const sp = model.tokenizer.special;
+-                if (!candidate.incomplete() and !candidate.failed_quality and !decoder.suspicious(candidate.text, chunk_dur_ms) and
+-                    compatibleEnd(decoded.lastBoundary(sp, chunk_dur_ms), candidate.lastBoundary(sp, chunk_dur_ms)) and
+-                    nameRevision(opts.hotwords, decoded.text, candidate.text))
+-                {
+-                    self.stats.spelling_revisions += 1;
+-                    self.recovery.search_disagreements += 1;
+-                    disagreement = true;
+-                    margin = null;
+-                    decoded.deinit(allocator);
+-                    decoded = candidate;
+-                    // Verify the ending independently without bias. A
+-                    // spelling change can still leave a clipped final word.
+-                    search.beam_size = 1;
+-                    search.temperature_fallback = false;
+-                } else candidate.deinit(allocator);
+             }
+             // Failed timestamp searches sometimes repeat the start of
+             // a sentence after its last word. Require two complete
+@@ -2030,189 +1988,6 @@
+     }
+ };
+ 
+-// A short list of individually capitalized English words can be
+-// checked as alternative spellings. Other lists keep prefix boosting.
+-fn nameList(names: []const []const u8) bool {
+-    if (names.len < 2 or names.len > 32) return false;
+-    for (names) |name| {
+-        if (name.len < 4 or name.len > 32 or !std.ascii.isUpper(name[0])) return false;
+-        for (name[1..]) |c| if (!std.ascii.isLower(c)) return false;
+-    }
+-    return true;
+-}
+-
+-fn compatibleEnd(a: ?decoder.DecodedChunk.Boundary, b: ?decoder.DecodedChunk.Boundary) bool {
+-    const first = (a orelse return false).ms;
+-    const second = (b orelse return false).ms;
+-    return @max(first, second) - @min(first, second) <= 300;
+-}
+-
+-fn listed(names: []const []const u8, word: []const u8) bool {
+-    for (names) |name| if (std.ascii.eqlIgnoreCase(name, word)) return true;
+-    return false;
+-}
+-
+-// Skip a second decoder pass unless a word shares at least half
+-// its letters with a supplied spelling. Count each letter only once
+-// per occurrence. Both sides are bounded ASCII words.
+-fn resemblesName(before: []const u8, after: []const u8) bool {
+-    if (before.len < 3 or before.len > 32) return false;
+-    const required = @max(3, (@max(before.len, after.len) + 1) / 2);
+-    if (@min(before.len, after.len) < required) return false;
+-    var counts: [26]u8 = @splat(0);
+-    for (before) |c| {
+-        if (!std.ascii.isAlphabetic(c)) return false;
+-        counts[std.ascii.toLower(c) - 'a'] += 1;
+-    }
+-    var shared: usize = 0;
+-    for (after) |c| {
+-        const count = &counts[std.ascii.toLower(c) - 'a'];
+-        if (count.* > 0) {
+-            count.* -= 1;
+-            shared += 1;
+-        }
+-    }
+-    if (shared < required) return false;
+-    for (1..after.len) |i| {
+-        if (std.ascii.findIgnoreCase(before, after[i - 1 .. i + 1]) != null) return true;
+-    }
+-    return false;
+-}
+-
+-// A name may have split into two words with the same combined
+-// length. Require agreement at the outer edges and at least three
+-// quarters of letter positions before allowing the join.
+-fn joinedName(first: []const u8, second: []const u8, name: []const u8) bool {
+-    if (first.len < 2 or second.len < 2 or first.len + second.len != name.len or
+-        std.ascii.toLower(first[0]) != std.ascii.toLower(name[0]) or
+-        std.ascii.toLower(second[second.len - 1]) != std.ascii.toLower(name[name.len - 1])) return false;
+-    var errors: usize = 0;
+-    for (name, 0..) |c, i| {
+-        const original = if (i < first.len) first[i] else second[i - first.len];
+-        if (!std.ascii.isAlphabetic(original)) return false;
+-        if (std.ascii.toLower(original) != std.ascii.toLower(c)) errors += 1;
+-    }
+-    return errors * 4 <= name.len;
+-}
+-
+-// After a joined name, require the remaining letters and punctuation
+-// to agree. The model may re-space or hyphenate a later word.
+-fn nextLetter(text: []const u8, index: *usize) ?u8 {
+-    while (index.* < text.len) {
+-        const i = index.*;
+-        index.* += 1;
+-        const c = text[i];
+-        if ((c == ' ' or c == '-') and i > 0 and i + 1 < text.len and
+-            std.ascii.isAlphabetic(text[i - 1]) and std.ascii.isAlphabetic(text[i + 1])) continue;
+-        return std.ascii.toLower(c);
+-    }
+-    return null;
+-}
+-
+-fn sameRemainder(a: []const u8, b: []const u8) bool {
+-    var x: usize = 0;
+-    var y: usize = 0;
+-    while (nextLetter(a, &x)) |c| if (c != nextLetter(b, &y)) return false;
+-    return nextLetter(b, &y) == null;
+-}
+-
+-fn possibleName(names: []const []const u8, text: []const u8) bool {
+-    var it = std.mem.tokenizeAny(u8, text, delimiters);
+-    while (it.next()) |word| {
+-        const root = if (std.ascii.endsWithIgnoreCase(word, "'s")) word[0 .. word.len - 2] else word;
+-        if (listed(names, root)) continue;
+-        var next = it;
+-        const second = next.next() orelse "";
+-        for (names) |name| if (resemblesName(root, name) or joinedName(word, second, name)) return true;
+-    }
+-    return false;
+-}
+-
+-// Apart from a verified join, preserve the word count and possessives.
+-// Never use one supplied name to displace another.
+-fn nameRevision(names: []const []const u8, original: []const u8, proposed: []const u8) bool {
+-    var a = std.mem.tokenizeAny(u8, original, delimiters);
+-    var b = std.mem.tokenizeAny(u8, proposed, delimiters);
+-    var shared: usize = 0;
+-    var changed: usize = 0;
+-    while (a.next()) |left| {
+-        const right = b.next() orelse return false;
+-        if (std.ascii.eqlIgnoreCase(left, right)) {
+-            shared += 1;
+-            continue;
+-        }
+-        const suffix: usize = if (std.ascii.endsWithIgnoreCase(right, "'s")) 2 else 0;
+-        if ((suffix == 2) != std.ascii.endsWithIgnoreCase(left, "'s")) return false;
+-        const before = left[0 .. left.len - suffix];
+-        const after = right[0 .. right.len - suffix];
+-        if (!listed(names, after) or listed(names, before)) return false;
+-        if (suffix == 0 and changed == 0) {
+-            var rest = a;
+-            if (rest.next()) |second| {
+-                if (joinedName(left, second, after) and !listed(names, second) and
+-                    std.mem.trim(u8, original[a.index .. rest.index - second.len], " \t").len == 0 and
+-                    sameRemainder(original[rest.index..], proposed[b.index..])) return true;
+-            }
+-        }
+-        if (!resemblesName(before, after)) return false;
+-        changed += 1;
+-    }
+-    return b.next() == null and changed != 0 and (shared >= 2 * changed or (shared < 2 and changed == 1));
+-}
+-
+-test "name spelling changes leave surrounding words and possessives intact" {
+-    const expect = std.testing.expect;
+-    const names = &[_][]const u8{ "Laurence", "Karen", "Karin" };
+-    try expect(nameList(names));
+-    try expect(!nameList(&.{}));
+-    try expect(!nameList(&.{"Karen"}));
+-    try expect(!nameList(&.{ "Karen", "Oxford Road" }));
+-    try expect(!nameList(&.{ "Karen", "stop" }));
+-    try expect(!nameList(&.{ "Karen", "REST" }));
+-    try expect(!nameList(&.{ "Karen", "One" }));
+-    try expect(!nameList(&.{ "Karen", "North2" }));
+-    try expect(!nameList(&.{ "Karen", "Émile" }));
+-    try expect(nameRevision(names, "Meet Lawrence at noon.", "Meet Laurence at noon!"));
+-    try expect(nameRevision(names, "Find Lawrence's bag", "find LAURENCE'S bag"));
+-    try expect(!nameRevision(names, "Meet Lawrence at noon", "Meet Laurence at night"));
+-    try expect(!nameRevision(names, "Meet Lawrence at noon", "Meet Lawrence at noon"));
+-    try expect(!nameRevision(names, "Meet Karen at noon", "Meet Karin at noon"));
+-    try expect(!nameRevision(names, "Find Lawrence's bag", "Find Laurence bag"));
+-    try expect(!nameRevision(names, "Meet at noon", "Meet Laurence at noon"));
+-    try expect(!nameRevision(names, "Meet Lawrence at noon", "Meet Laurence at noon Laurence"));
+-    try expect(nameRevision(names, "Call Lawrence", "Call Laurence"));
+-    try expect(nameRevision(names, "Lawrence", "Laurence"));
+-    try expect(!nameRevision(names, "Call anyone", "Call Laurence"));
+-    try expect(!possibleName(names, "Karin went by."));
+-    try expect(possibleName(names, "Lawrence's bag"));
+-    try expect(!resemblesName("aaaaaa", "Karen"));
+-    try expect(!resemblesName("eknra", "Karen"));
+-    try expect(possibleName(names, "Lau rence came here."));
+-    try expect(nameRevision(names, "Lau rence came to-day.", "Laurence came today."));
+-    try expect(!nameRevision(names, "Lau, rence came here.", "Laurence came here."));
+-    try expect(!nameRevision(names, "Lau rence came here.", "Laurence went here."));
+-    try expect(!nameRevision(names, "Lau rence came here.", "Laurence came."));
+-    try expect(!nameRevision(names, "Lau rence", "Laurence alone"));
+-    try expect(!nameRevision(names, "Lau rence owes -12", "Laurence owes 12"));
+-    try expect(!nameRevision(names, "Meet 333 at noon", "Meet Laurence at noon"));
+-    try expect(!compatibleEnd(null, null));
+-    try expect(compatibleEnd(.{ .ms = 2300, .tokens = 7 }, .{ .ms = 2000, .tokens = 9 }));
+-    try expect(!compatibleEnd(.{ .ms = 2301, .tokens = 7 }, .{ .ms = 2000, .tokens = 9 }));
+-}
+-
+-test "zero boost validates hints and leaves normal recovery enabled" {
+-    const a = std.testing.allocator;
+-    var m = try wm_mod.initSynthetic(a, .{ .n_vocab = 256, .n_audio_ctx = 128, .n_audio_state = 16, .n_audio_head = 2, .n_audio_layer = 1, .n_text_ctx = 16, .n_text_state = 16, .n_text_head = 2, .n_text_layer = 1, .n_mels = 80 });
+-    defer m.deinit(a);
+-    var disabled = try Session.init(a, &m, .{ .hotwords = &.{"Laurence"}, .hotword_boost = 0 });
+-    defer disabled.deinit();
+-    try std.testing.expect(disabled.hw_trie == null);
+-    var enabled = try Session.init(a, &m, .{ .hotwords = &.{"Laurence"} });
+-    defer enabled.deinit();
+-    try std.testing.expect(enabled.hw_trie != null);
+-    try std.testing.expectError(error.InvalidUtf8, Session.init(a, &m, .{ .hotwords = &.{"\xff"}, .hotword_boost = 0 }));
+-}
+-
+ fn sameReplyEnding(failed: []const u8, candidate: []const u8) bool {
+     const run = repeatEdges(candidate);
+     return run.n == 2 and run.first == 1 and sameWords(afterRun(failed, 1), afterRun(candidate, 1));
+--- a/src/decode/decoder.zig
++++ b/src/decode/decoder.zig
+@@ -1114,30 +1114,6 @@
+     slot.* = next;
+ }
+ 
+-// Active beams are from one generation, sorted by decreasing score.
+-// A loop can appear on the very last step, before the next expansion
+-// would have pruned it. Retain a loop only if every path needs recovery.
+-fn bestPartialBeam(beams: []const BeamStorage.Beam) ?*const BeamStorage.Beam {
+-    for (beams) |*beam| {
+-        if (!hasRepetitionLoop(beam.tokens.items)) return beam;
+-    }
+-    return if (beams.len == 0) null else &beams[0];
+-}
+-
+-test "last beam step prefers a usable prefix and preserves all-loop recovery" {
+-    const a = std.testing.allocator;
+-    var beams: [3]BeamStorage.Beam = @splat(.{});
+-    defer for (&beams) |*beam| beam.tokens.deinit(a);
+-    try beams[0].tokens.appendSlice(a, &.{ 7, 7, 7, 7, 7, 7 });
+-    try beams[1].tokens.appendSlice(a, &.{ 7, 7, 7, 7, 7, 8 });
+-    try beams[2].tokens.appendSlice(a, &.{ 7, 7, 7, 7, 7, 9 });
+-    try std.testing.expect(bestPartialBeam(&.{}) == null);
+-    try std.testing.expect(bestPartialBeam(&beams) == &beams[1]);
+-    try std.testing.expect(bestPartialBeam(beams[1..]) == &beams[1]);
+-    for (beams[1..]) |beam| beam.tokens.items[5] = 7;
+-    try std.testing.expect(bestPartialBeam(&beams) == &beams[0]);
+-}
+-
+ /// Batch live beams across projections while preserving independent attention histories.
+ fn decodeBeamSearch(
+     scratch: *Scratch,
+@@ -1351,10 +1327,17 @@
+         }
+     }
+     if (!completed) {
+-        if (bestPartialBeam(beams[0..active_beams])) |partial| {
+-            best_toks = partial.tokens.items;
+-            best_probs = partial.probs.items;
+-            best_score = partial.score;
++        for (0..active_beams) |i| {
++            if (completed and hasRepetitionLoop(beams[i].tokens.items)) continue;
++            const len_f: f64 = @floatFromInt(@max(beams[i].tokens.items.len, 1));
++            const norm = beams[i].score / math.pow(f64, len_f, @as(f64, opts.length_penalty));
++            if (norm > best_norm) {
++                best_norm = norm;
++                best_toks = beams[i].tokens.items;
++                best_probs = beams[i].probs.items;
++                best_score = beams[i].score;
++                completed = false;
++            }
+         }
+     }
+ 
+--- a/ts/index.ts
++++ b/ts/index.ts
+@@ -355,8 +355,6 @@
+     confirmed_endings: number
+     quality_checks: number
+     confirmed_recoveries: number
+-    spelling_checks: number
+-    spelling_revisions: number
+     lexical_checks: number
+     lexical_revisions: number
+     omitted_candidates: number
+--- a/tests/recognition-parity.ts
++++ b/tests/recognition-parity.ts
+@@ -9,7 +9,6 @@
+ const [modelFile, ...paths] = process.argv.slice(2)
+ if (!modelFile) throw new Error('Usage: bun tests/recognition-parity.ts MODEL [WAV ...]')
+ const normalize = process.env.ASR_PARITY_NORMALIZE === '1'
+-const names = process.env.ASR_PARITY_NAMES
+ const cli = asrBinaryPath()
+ if (!cli) throw new Error('Build the CLI and shared library first')
+ const model = resolve(modelFile)
+@@ -43,13 +42,11 @@
+   if (!windows || !result.timings || !result.text.trim() || !result.segments.length)
+     throw new Error('Expected a spoken transcript with window measurements')
+   for (const count of [windows.active_frames, windows.faint_frames, windows.quiet_regions, windows.level_scratch_bytes, windows.quality_checks,
+-    windows.confirmed_recoveries, windows.spelling_checks, windows.spelling_revisions, windows.lexical_checks, windows.lexical_revisions]) {
++    windows.confirmed_recoveries, windows.lexical_checks, windows.lexical_revisions]) {
+     if (!Number.isSafeInteger(count) || count < 0) throw new Error('Invalid decoder counter')
+   }
+   if (windows.faint_frames > windows.active_frames || Boolean(windows.quiet_regions) !== Boolean(windows.level_scratch_bytes) ||
+       windows.confirmed_recoveries > windows.quality_checks ||
+-      windows.spelling_revisions > windows.spelling_checks ||
+-      (windows.spelling_revisions && !result.timings.low_confidence_windows) ||
+       windows.lexical_revisions * 2 > windows.lexical_checks)
+     throw new Error('Inconsistent decoder counters')
+   const lexical = result.segments.filter(s => (s.warning_flags ?? 0) & 128)
+@@ -62,8 +59,6 @@
+     faintFrames: windows.faint_frames,
+     qualityChecks: windows.quality_checks,
+     recoveries: windows.confirmed_recoveries,
+-    spellingChecks: windows.spelling_checks,
+-    spellingRevisions: windows.spelling_revisions,
+     lexicalChecks: windows.lexical_checks,
+     revisions: windows.lexical_revisions,
+     segments: result.segments.map(s => {
+@@ -84,8 +79,8 @@
+   for (const [index, input] of inputs.entries()) {
+     const wavHash = digest(readFileSync(input))
+     const expected = observed(JSON.parse(run([cli, 'transcribe', '-m', model, '-t', '4',
+-      '--word-timestamps', ...(names ? ['--hotword', names] : []), ...(normalize ? ['--normalize'] : []), '-f', 'verbose_json', input]).toString()))
+-    const opts = { threads: 4, wordTimestamps: true, normalize, hotwords: names?.split(',') }
++      '--word-timestamps', ...(normalize ? ['--normalize'] : []), '-f', 'verbose_json', input]).toString()))
++    const opts = { threads: 4, wordTimestamps: true, normalize }
+     const result = speech.transcribeFile(input, { ...opts, format: 'jsonl' })
+     const file = observed(result)
+     if (!result.formatted?.trim()) throw new Error('Missing native JSONL')

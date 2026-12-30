@@ -1,0 +1,295 @@
+--- a/src/decode/Transcriber.zig
++++ b/src/decode/Transcriber.zig
+@@ -50,7 +50,6 @@
+     pub const quality: u16 = 16;
+     pub const retry: u16 = 32;
+     pub const context: u16 = 64;
+-    pub const lexical: u16 = 128;
+ };
+ 
+ pub const Discard = struct {
+@@ -1450,7 +1449,6 @@
+ 
+             // Partition DTW words monotonically across sub-segments (every word assigned exactly once!)
+             var word_cursor: usize = 0;
+-            var warned_window = weak;
+             for (sub_ranges, 0..) |sr, sr_idx| {
+                 // A rejected caption leaves its words owned by chunk_words.
+                 // Advance past them so later captions still receive their alignments.
+@@ -1544,16 +1542,6 @@
+                     if (fitListIslands(chunk_pcm, seg_words, span.startMs(), sr.start_ms)) |last| segment_end = @max(segment_end, last);
+                 }
+                 const edited = !std.mem.eql(u8, seg_text, sub_trim);
+-                // A weak word in one retained caption does not implicate its
+-                // neighbors. Existing window-wide warnings already cover it.
+-                const lexical = !short and !edited and h.n_audio_ctx >= 1000 and
+-                    !model.tokenizer.special.is_multilingual and
+-                    weakWording(&model.tokenizer, accepted[sr.tok_start..sr.tok_end], decoded.token_probs[sr.tok_start..sr.tok_end]);
+-                if (lexical and !weak) {
+-                    if (!warned_window) self.low_confidence_windows += 1;
+-                    warned_window = true;
+-                    self.stats.warn(&self.last_warning, sr.start_ms, segment_end);
+-                }
+                 // A detached opening and its suffix form one search. Keep
+                 // the original conditioning until the suffix is decoded,
+                 // even when compressed repeats were dropped from display.
+@@ -1569,7 +1557,7 @@
+                     .start_ms = sr.start_ms,
+                     .end_ms = segment_end,
+                     .text = seg_text,
+-                    .warning_flags = if (lexical) flags | Warning.lexical else flags,
++                    .warning_flags = flags,
+                     .candidate_margin = margin,
+                     .confidence_available = !edited,
+                     .avg_logprob = segmentScore(decoded.token_probs[sr.tok_start..sr.tok_end]),
+@@ -1865,71 +1853,6 @@
+     return crossings;
+ }
+ 
+-// Track the two least certain word positions without running alignment.
+-// Several pieces of the same name contribute only one observation.
+-const WordEvidence = struct {
+-    current: ?f32 = null,
+-    lowest: f32 = 1,
+-    second: f32 = 1,
+-    count: usize = 0,
+-
+-    fn finishWord(self: *WordEvidence) void {
+-        const p = self.current orelse return;
+-        self.current = null;
+-        self.count += 1;
+-        self.second = @min(self.second, @max(self.lowest, p));
+-        self.lowest = @min(self.lowest, p);
+-    }
+-
+-    fn observe(self: *WordEvidence, piece: []const u8, p: f32) void {
+-        if (piece.len == 0) return;
+-        if (std.ascii.isWhitespace(piece[0])) self.finishWord();
+-        for (piece) |c| {
+-            if (!std.ascii.isAlphanumeric(c)) continue;
+-            self.current = @min(self.current orelse 1, p);
+-            break;
+-        }
+-    }
+-
+-    fn weak(self: WordEvidence) bool {
+-        var evidence = self;
+-        evidence.finishWord();
+-        // Geometric mean below 0.40. Keep brief replies on their own
+-        // acoustic checks and avoid taking a square root in the hot path.
+-        return evidence.count >= 3 and evidence.lowest * evidence.second < 0.16;
+-    }
+-};
+-
+-fn weakWording(tokenizer: *const @import("../model/tokenizer.zig").Tokenizer, ids: []const u32, probs: []const f32) bool {
+-    if (ids.len != probs.len) return false;
+-    var evidence = WordEvidence{};
+-    for (ids, probs) |id, p| {
+-        if (id >= tokenizer.special.eot) continue;
+-        if (!(p >= 0 and p <= 1)) return false;
+-        evidence.observe(tokenizer.tokenBytes(id), p);
+-    }
+-    return evidence.weak();
+-}
+-
+-test "weak wording counts separate word positions and ignores nonlexical pieces" {
+-    const tok = @import("../model/tokenizer.zig");
+-    var tokenizer: tok.Tokenizer = undefined;
+-    tokenizer.special = tok.SpecialTokens.fromVocabSize(51_864);
+-    tokenizer.tokens = &.{ "Begin", " play", "ing", ",", " now", " 2", "", " again" };
+-    const eot = tokenizer.special.eot;
+-    const expect = std.testing.expect;
+-    // Two weak pieces in one word only count once. Timing, punctuation
+-    // and empty pieces cannot supply the second weak position.
+-    try expect(!weakWording(&tokenizer, &.{ eot + 1, 0, 1, 2, 3, 6, 4, eot }, &.{ 0, 1, 0.3, 0.3, 0, 0, 1, 0 }));
+-    try expect(weakWording(&tokenizer, &.{ 0, 1, 2, 3, 4 }, &.{ 1, 1, 0.3, 0, 0.3 }));
+-    try expect(weakWording(&tokenizer, &.{ 0, 5, 5, 7 }, &.{ 1, 0.3, 0.3, 1 }));
+-    try expect(!weakWording(&tokenizer, &.{ 0, 1, 4 }, &.{ 1, 0.4, 0.4 }));
+-    try expect(!weakWording(&tokenizer, &.{ 0, 4 }, &.{ 0, 0 }));
+-    try expect(!weakWording(&tokenizer, &.{ 0, 1, 4 }, &.{ 0, 0 }));
+-    for ([_]f32{ -0.1, 1.1, std.math.nan(f32), std.math.inf(f32) }) |p|
+-        try expect(!weakWording(&tokenizer, &.{ 0, 1, 4 }, &.{ 0, 0, p }));
+-}
+-
+ // Ignore timestamp probabilities and the end token when estimating
+ // confidence in the emitted words. Refuse empty or invalid evidence.
+ fn lexicalScore(ids: []const u32, probs: []const f32, eot: u32) ?f32 {
+--- a/src/capi.zig
++++ b/src/capi.zig
+@@ -171,25 +171,15 @@
+     generation: u32 = 0,
+ };
+ 
+-// Segment details absent from the v1 C layout must survive reconstruction
+-// for JSONL, native-only verbose JSON and display-oriented renderers.
+-const SegmentDetails = struct {
+-    compression_ratio: f32,
+-    candidate_margin: ?f32,
+-    display_end_ms: ?u32,
+-    warning_flags: u16,
+-    confidence_available: bool,
+-    redaction_continuation: bool,
+-};
+-
+ const OwnedResult = struct {
+     c_res: ResultC,
+     delivered: usize,
+     mode: Mode = .both,
+     task: []const u8,
+     timings: speech.decode.Transcriber.StageTimings,
+-    details: []SegmentDetails,
++    compression: []f32,
+     approximate: []bool,
++    confidence_available: []bool,
+     text_z: [:0]u8,
+     lang_z: [:0]u8,
+     json_z: [:0]u8,
+@@ -587,13 +577,15 @@
+ 
+     var total_words: usize = 0;
+     for (tr.segments) |s| total_words += s.words.len;
+-    const details = try a.alloc(SegmentDetails, tr.segments.len);
+-    errdefer a.free(details);
++    const confidence = try a.alloc(bool, tr.segments.len);
++    errdefer a.free(confidence);
+     const approximate = try a.alloc(bool, total_words);
+     errdefer a.free(approximate);
+     const word_strs = try a.alloc([:0]u8, total_words);
+     errdefer a.free(word_strs);
+ 
++    const compression = try a.alloc(f32, tr.segments.len);
++    errdefer a.free(compression);
+     var wi_global: usize = 0;
+     var started: usize = 0;
+     errdefer {
+@@ -602,14 +594,8 @@
+         for (seg_strs[0..started]) |str| a.free(str);
+     }
+     for (tr.segments, 0..) |s, si| {
+-        details[si] = .{
+-            .compression_ratio = s.compression_ratio,
+-            .candidate_margin = s.candidate_margin,
+-            .display_end_ms = s.display_end_ms,
+-            .warning_flags = s.warning_flags,
+-            .confidence_available = s.confidence_available,
+-            .redaction_continuation = s.redaction_continuation,
+-        };
++        compression[si] = s.compression_ratio;
++        confidence[si] = s.confidence_available;
+         seg_strs[si] = try dupeZ(a, s.text);
+         seg_words[si] = &.{};
+         started += 1;
+@@ -648,7 +634,8 @@
+         .mode = mode,
+         .task = tr.task,
+         .timings = tr.timings,
+-        .details = details,
++        .compression = compression,
++        .confidence_available = confidence,
+         .approximate = approximate,
+         .delivered = @max(full.segment_count, full.segments.len),
+         .c_res = .{
+@@ -835,12 +822,8 @@
+             .end_ms = cs.end_ms,
+             .text = owned.seg_strs[si],
+             .speaker = if (cs.speaker >= 0) @intCast(cs.speaker) else null,
+-            .confidence_available = owned.details[si].confidence_available,
+-            .compression_ratio = owned.details[si].compression_ratio,
+-            .candidate_margin = owned.details[si].candidate_margin,
+-            .warning_flags = owned.details[si].warning_flags,
+-            .display_end_ms = owned.details[si].display_end_ms,
+-            .redaction_continuation = owned.details[si].redaction_continuation,
++            .confidence_available = owned.confidence_available[si],
++            .compression_ratio = owned.compression[si],
+             .avg_logprob = cs.avg_logprob,
+             .no_speech_prob = cs.no_speech_prob,
+             .words = words_flat[w_off .. w_off + w_len],
+@@ -1082,7 +1065,8 @@
+ }
+ 
+ fn freeOwnedResult(a: std.mem.Allocator, owned: *OwnedResult) void {
+-    a.free(owned.details);
++    a.free(owned.confidence_available);
++    a.free(owned.compression);
+     a.free(owned.approximate);
+     a.free(owned.text_z);
+     a.free(owned.lang_z);
+@@ -1506,30 +1490,6 @@
+     try std.testing.expectEqual(2.5, (try parseCOpts(a, base, &hw, &rc)).hotword_boost);
+ }
+ 
+-test "native and combined exports retain every segment warning and display boundary" {
+-    const a = std.testing.allocator;
+-    var segs = [_]speech.Segment{
+-        .{ .id = 0, .start_ms = 0, .end_ms = 500, .text = @constCast("first"), .warning_flags = 130, .candidate_margin = 0.125, .compression_ratio = 1.375, .display_end_ms = 1000 },
+-        .{ .id = 1, .start_ms = 500, .end_ms = 1000, .text = @constCast(""), .redaction_continuation = true, .confidence_available = false },
+-    };
+-    const tr = speech.Transcript{ .text = @constCast("first"), .language = @constCast("en"), .language_prob = 1, .duration_ms = 1000, .processing_ms = 0, .rtf = 0, .segment_count = 2, .segments = &segs };
+-    for ([_]Mode{ .native, .both, .json }) |storage| {
+-        const result = try buildResult(capiAllocator(), tr, storage);
+-        defer zsr_result_free_v1(&result.c_res);
+-        for ([_]speech.OutputFormat{ .verbose_json, .jsonl }) |fmt| {
+-            if (storage == .json and fmt == .jsonl) continue;
+-            const name = @tagName(fmt);
+-            const expected = try speech.formats.renderWithOptions(a, tr, fmt, .{});
+-            defer a.free(expected);
+-            var string: ?[*]u8 = null;
+-            var len: usize = 0;
+-            try std.testing.expectEqual(Status.ok, zsr_result_format_v1(&result.c_res, name.ptr, name.len, 0, 0, &string, &len));
+-            defer zsr_string_free_v1(string, len);
+-            try std.testing.expectEqualStrings(expected, string.?[0..len]);
+-        }
+-    }
+-}
+-
+ test "edited segment confidence is unavailable in stored and reconstructed exports" {
+     var segs = [_]speech.Segment{.{ .id = 0, .start_ms = 0, .end_ms = 500, .text = @constCast("edited"), .confidence_available = false }};
+     const tr = speech.Transcript{ .text = @constCast("edited"), .language = @constCast("en"), .language_prob = 1, .duration_ms = 500, .processing_ms = 0, .rtf = 0, .segments = &segs };
+--- a/ts/index.ts
++++ b/ts/index.ts
+@@ -279,7 +279,6 @@
+   redaction_continuation?: boolean
+   display_end_ms?: number
+   confidence_version?: 1
+-  /** Combined warning bits. Bit 128 marks uncertain wording in this caption. */
+   warning_flags?: number
+   candidate_margin?: number | null
+   confidence_available?: boolean
+--- a/tests/recognition-parity.ts
++++ b/tests/recognition-parity.ts
+@@ -48,9 +48,6 @@
+       windows.confirmed_recoveries > windows.quality_checks ||
+       windows.lexical_revisions * 2 > windows.lexical_checks)
+     throw new Error('Inconsistent decoder counters')
+-  const lexical = result.segments.filter(s => (s.warning_flags ?? 0) & 128)
+-  if (lexical.length && (!result.timings.low_confidence_windows || !windows.warning_events))
+-    throw new Error('Caption warning missing from window statistics')
+   return {
+     text: result.text,
+     quietRegions: windows.quiet_regions,
+@@ -65,8 +62,6 @@
+       return [s.text, s.start, s.end, s.warning_flags, s.words.map(w => [w.word, w.start, w.end])]
+     }),
+     warnings: result.timings.low_confidence_windows,
+-    warningEvents: windows.warning_events,
+-    warnedMs: windows.warned_ms,
+     retries: windows.retry_count,
+     samples: windows.decoded_samples,
+   }
+@@ -80,15 +75,11 @@
+     const expected = observed(JSON.parse(run([cli, 'transcribe', '-m', model, '-t', '4',
+       '--word-timestamps', '-f', 'verbose_json', input]).toString()))
+     const opts = { threads: 4, wordTimestamps: true }
+-    const result = speech.transcribeFile(input, { ...opts, format: 'jsonl' })
+-    const file = observed(result)
+-    if (!result.formatted?.trim()) throw new Error('Missing native JSONL')
+-    const jsonl = result.formatted.trimEnd().split('\n').map(line => JSON.parse(line))
++    const file = observed(speech.transcribeFile(input, opts))
+     const pcm = run(['ffmpeg', '-v', 'error', '-i', input, '-ar', '16000', '-ac', '1', '-f', 's16le', '-'])
+     const samples = new Int16Array(pcm.buffer, pcm.byteOffset, pcm.byteLength / 2)
+     const raw = observed(speech.transcribePcmS16(samples, 16000, 1, opts))
+     const differences: string[] = []
+-    if (!isDeepStrictEqual(jsonl, result.segments)) differences.push('file.jsonl')
+     for (const key of Object.keys(expected) as Array<keyof typeof expected>) {
+       if (!isDeepStrictEqual(file[key], expected[key])) differences.push('file.' + key)
+       if (!isDeepStrictEqual(raw[key], expected[key])) differences.push('pcm.' + key)

@@ -1,0 +1,305 @@
+--- a/src/decode/Transcriber.zig
++++ b/src/decode/Transcriber.zig
+@@ -111,9 +111,6 @@
+     /// Beam searches and accepted changes on uncertain greedy sentences.
+     lexical_checks: u64 = 0,
+     lexical_revisions: u64 = 0,
+-    /// Short sentences re-encoded at full context and confirmed changes.
+-    context_checks: u64 = 0,
+-    context_revisions: u64 = 0,
+     omitted_candidates: u64 = 0,
+     last_discard: ?Discard = null,
+     candidates: Candidates = .{},
+@@ -561,17 +558,11 @@
+     // sentence prompt. The original cross-attention cache still belongs to
+     // the whole recording and is needed for verification and word alignment.
+     fn readPiece(self: *Session, pcm: []const f32, options: decoder.DecodeOptions, budget: usize) !decoder.DecodedChunk {
+-        const ctx = @min(self.model.hparams.n_audio_ctx, @max(@as(usize, 150), pcm.len / 320 + 100));
+-        var greedy = options;
+-        greedy.beam_size = 1;
+-        return self.readAtContext(pcm, greedy, budget, ctx);
+-    }
+-
+-    fn readAtContext(self: *Session, pcm: []const f32, options: decoder.DecodeOptions, budget: usize, ctx: usize) !decoder.DecodedChunk {
+         try self.check();
+         const a = self.allocator;
+         const model = self.model;
+         const h = model.hparams;
++        const ctx = @min(h.n_audio_ctx, @max(@as(usize, 150), pcm.len / 320 + 100));
+         const tm = monotonicNs();
+         self.stats.decoded_samples += pcm.len;
+         self.stats.retry_count +|= 1;
+@@ -593,6 +584,7 @@
+         self.t_ckv_ns += monotonicNs() -| tk;
+         var local = options;
+         local.temperature_fallback = false;
++        local.beam_size = 1;
+         local.max_tokens = @min(options.max_tokens, budget);
+         local.prompt_tokens = &.{};
+         return self.timedSearch(cross, @intCast(pcm.len / 16), local);
+@@ -751,47 +743,6 @@
+         if (plain.incomplete() or plain.failed_quality or !sameWords(candidate.text, plain.text)) return null;
+         keep = true;
+         self.stats.lexical_revisions += 1;
+-        return candidate;
+-    }
+-
+-    // Some brief sentences remain uncertain after a wider search on
+-    // the trimmed encoder output. Re-encode the same PCM at full context.
+-    // A wider untimed search votes on the words, never the boundaries.
+-    fn reviewContext(self: *Session, pcm: []const f32, greedy: decoder.DecodedChunk, search: decoder.DecodeOptions) !?decoder.DecodedChunk {
+-        const h = self.model.hparams;
+-        const ms: u32 = @intCast(pcm.len / 16);
+-        const sp = self.model.tokenizer.special;
+-        const end = greedy.lastBoundary(sp, ms) orelse return null;
+-        const score = lexicalScore(greedy.tokens, greedy.token_probs, sp.eot) orelse return null;
+-        const words = SentenceWords.parse(greedy.text) orelse return null;
+-        if (!words.needsContext(ms, end.ms, score)) return null;
+-
+-        const a = self.allocator;
+-        self.stats.context_checks += 1;
+-        var timed = search;
+-        timed.beam_size = 2;
+-        const candidate = try self.readAtContext(pcm, timed, search.max_tokens, h.n_audio_ctx);
+-        var keep = false;
+-        defer if (!keep) candidate.deinit(a);
+-        if (candidate.incomplete() or candidate.failed_quality or candidate.no_speech_prob >= search.no_speech_threshold or
+-            decoder.suspicious(candidate.text, ms)) return null;
+-        const second = candidate.lastBoundary(sp, ms) orelse return null;
+-        if (ms - second.ms > 300 or !compatibleEnd(end, second)) return null;
+-        const improved = lexicalScore(candidate.tokens, candidate.token_probs, sp.eot) orelse return null;
+-        // Spacing around a hyphen alone should not replace punctuation
+-        // or move a caption boundary.
+-        if (sameWordsSeparatedBy(greedy.text, candidate.text, delimiters ++ "-") or
+-            !words.supportsContext(candidate.text, improved - score)) return null;
+-
+-        var verify = search;
+-        verify.temperature_fallback = false;
+-        verify.beam_size = 3;
+-        verify.without_timestamps = true;
+-        const vote = try self.timedSearch(&self.piece_cross_kv.?, ms, verify);
+-        defer vote.deinit(a);
+-        if (vote.incomplete() or vote.failed_quality or !sameWords(vote.text, candidate.text)) return null;
+-        keep = true;
+-        self.stats.context_revisions += 1;
+         return candidate;
+     }
+ 
+@@ -904,7 +855,7 @@
+                 if (self.shared_cross_kv) |*old_ckv| old_ckv.deinit(allocator);
+                 self.shared_cross_kv = replacement;
+             }
+-            var cross_kv = &self.shared_cross_kv.?;
++            const cross_kv = &self.shared_cross_kv.?;
+             engine.precomputeCrossKVWithScratch(model, &enc, cross_kv, self.shared_enc_ws.q8_scratch, opts.n_threads);
+             self.t_ckv_ns += monotonicNs() -| tc0;
+ 
+@@ -1201,22 +1152,6 @@
+                     decoded = candidate;
+                     search.beam_size = 3;
+                     search.temperature_fallback = false;
+-                } else if (dec_opts.hotwords == null and opts.dynamic_audio_ctx and enc_ctx < h.n_audio_ctx and
+-                    h.n_audio_ctx <= 1500 and h.n_audio_state <= 512 and h.n_text_state <= 512 and
+-                    h.n_audio_layer <= 6 and h.n_text_layer <= 6)
+-                {
+-                    if (try self.reviewContext(input, decoded, search)) |candidate| {
+-                        self.recovery.search_disagreements += 1;
+-                        disagreement = true;
+-                        margin = null;
+-                        decoded.deinit(allocator);
+-                        decoded = candidate;
+-                        // Ending verification and DTW must see the same
+-                        // encoder output as the accepted reading.
+-                        cross_kv = &self.piece_cross_kv.?;
+-                        search.beam_size = 2;
+-                        search.temperature_fallback = false;
+-                    }
+                 }
+             }
+             if (spellings and !short and !expanded and !decoded.incomplete() and !decoded.failed_quality and decoded.temperature_used == 0 and
+@@ -2130,52 +2065,8 @@
+         const longer = @max(self.len, other.len);
+         if (longer - @min(self.len, other.len) > 2 or
+             !std.ascii.eqlIgnoreCase(self.words[self.len - 1], other.words[other.len - 1])) return false;
+-        const common = self.commonCount(&other);
+-        return common < longer and 3 * common >= 2 * longer;
+-    }
+-
+-    fn needsContext(self: *const SentenceWords, ms: u32, end: u32, score: f32) bool {
+-        return ms >= 1800 and ms <= 5000 and end <= ms and ms - end <= 300 and
+-            self.len <= 12 and score < -0.32;
+-    }
+-
+-    fn supportsContext(self: *const SentenceWords, text: []const u8, gain: f32) bool {
+-        if (!(gain >= 0.05)) return false;
+-        const other = parse(text) orelse return false;
+-        const longer = @max(self.len, other.len);
+-        if (longer - @min(self.len, other.len) > 1) return false;
+-        const common = self.commonCount(&other);
+-        // A different padding length alone is weak evidence for
+-        // inserting or dropping a word from an otherwise intact phrase.
+-        if (common == @min(self.len, other.len)) return false;
+-        const strong = gain >= 0.15;
+-        if (other.len > self.len and !strong) return false;
+-        if (other.len == self.len) {
+-            var changed_long_word = false;
+-            for (self.words[0..self.len], other.words[0..other.len], 0..) |left, right, i| {
+-                if (std.ascii.eqlIgnoreCase(left, right)) continue;
+-                // At corresponding word positions, don't replace a
+-                // possible name with a more probable spelling. Initial
+-                // capitalization alone is not name evidence.
+-                const root = nameRoot(left);
+-                if (i != 0 and root.len > 1 and std.ascii.isUpper(root[0]) and lettersOnly(root)) return false;
+-                if (@max(left.len, right.len) > 3) changed_long_word = true;
+-            }
+-            // A small sentence-level gain can come from punctuation.
+-            if (!strong and !changed_long_word) return false;
+-        }
+-        // Keep a pair of consecutive words at one edge. If the ending
+-        // itself changes, demand a much larger gain and stable opening.
+-        if (3 * common >= 2 * longer and
+-            std.ascii.eqlIgnoreCase(self.words[self.len - 2], other.words[other.len - 2]) and
+-            std.ascii.eqlIgnoreCase(self.words[self.len - 1], other.words[other.len - 1])) return true;
+-        return strong and 5 * common >= 2 * longer and
+-            std.ascii.eqlIgnoreCase(self.words[0], other.words[0]) and
+-            std.ascii.eqlIgnoreCase(self.words[1], other.words[1]);
+-    }
+-
+-    fn commonCount(self: *const SentenceWords, other: *const SentenceWords) usize {
+-        // A single row bounds the common-subsequence scratch.
++        // Require at least two thirds of the longer reading to survive
++        // in order. A single row bounds the common-subsequence scratch.
+         var row: [33]u8 = @splat(0);
+         for (self.words[0..self.len]) |word| {
+             var diagonal: u8 = 0;
+@@ -2185,7 +2076,8 @@
+                 diagonal = previous;
+             }
+         }
+-        return row[other.len];
++        const common: usize = row[other.len];
++        return common < longer and 3 * common >= 2 * longer;
+     }
+ };
+ 
+@@ -3771,11 +3663,8 @@
+     return std.ascii.eqlIgnoreCase(a.next() orelse return false, b.next() orelse return false);
+ }
+ fn sameWords(l: []const u8, r: []const u8) bool {
+-    return sameWordsSeparatedBy(l, r, delimiters);
+-}
+-fn sameWordsSeparatedBy(l: []const u8, r: []const u8, separators: []const u8) bool {
+-    var a = std.mem.tokenizeAny(u8, l, separators);
+-    var b = std.mem.tokenizeAny(u8, r, separators);
++    var a = std.mem.tokenizeAny(u8, l, delimiters);
++    var b = std.mem.tokenizeAny(u8, r, delimiters);
+     while (a.next()) |w| if (!std.ascii.eqlIgnoreCase(w, b.next() orelse return false)) return false;
+     return b.next() == null;
+ }
+@@ -4457,65 +4346,6 @@
+         try std.testing.expect(lexicalScore(&.{1}, &.{invalid}, 10) == null);
+ }
+ 
+-test "full context review is reserved for short uncertain sentences" {
+-    const expect = std.testing.expect;
+-    const words = SentenceWords.parse("Please bring the green bag back today.") orelse return error.TestUnexpectedResult;
+-    try expect(words.needsContext(1800, 1500, -0.33));
+-    try expect(words.needsContext(5000, 5000, -0.4));
+-    try expect(!words.needsContext(1799, 1799, -0.4));
+-    try expect(!words.needsContext(5001, 5000, -0.4));
+-    try expect(!words.needsContext(3000, 2699, -0.4));
+-    try expect(!words.needsContext(3000, 3001, -0.4));
+-    try expect(!words.needsContext(3000, 3000, -0.32));
+-    try expect(!words.needsContext(3000, 3000, std.math.nan(f32)));
+-    const long = SentenceWords.parse("Please bring the green bag back today and stop by the store first.") orelse return error.TestUnexpectedResult;
+-    try expect(!long.needsContext(4200, 4100, -0.5));
+-}
+-
+-test "full context comparison requires stable words and protects the ending" {
+-    const expect = std.testing.expect;
+-    const words = SentenceWords.parse("Please bring the green bag back today.") orelse return error.TestUnexpectedResult;
+-    try expect(words.supportsContext("Please bring the clean bag back today.", 0.05));
+-    try expect(!words.supportsContext("Please bring the clean bag back today.", 0.049));
+-    try expect(!words.supportsContext("Please bring the clean bag back today.", std.math.nan(f32)));
+-    try expect(!words.supportsContext("Please bring the green bag back tonight.", 0.14));
+-    try expect(words.supportsContext("Please bring the green bag back tonight.", 0.15));
+-    try expect(!words.supportsContext("Please bring the green bag back today!", 0.4));
+-    try expect(!words.supportsContext("Please bring a different parcel here instead.", 0.4));
+-    try expect(!words.supportsContext("Please bring the the bag back today.", 0.4));
+-    try expect(!words.supportsContext("Please bring the green bag back at 2 today.", 0.4));
+-    try expect(!words.supportsContext("Please bring the green bag and box back today.", 0.4));
+-    try expect(!words.supportsContext("Today back bag green the bring please.", 0.4));
+-}
+-
+-test "context review resists insertions and small changes to short words" {
+-    const expect = std.testing.expect;
+-    const words = SentenceWords.parse("Please bring the green bag back today.") orelse return error.TestUnexpectedResult;
+-    try expect(!words.supportsContext("Please bring a green bag back today.", 0.14));
+-    try expect(words.supportsContext("Please bring a green bag back today.", 0.15));
+-    try expect(!words.supportsContext("Please bring the bright blue bag back today.", 0.14));
+-    try expect(words.supportsContext("Please bring the bright blue bag back today.", 0.15));
+-    try expect(!words.supportsContext("Please bring the bright green bag back today.", 0.4));
+-    try expect(!words.supportsContext("Please bring the bag back today.", 0.4));
+-    try expect(words.supportsContext("Please bring the backpack back today.", 0.1));
+-}
+-
+-test "context review preserves apparent names and ignores rehyphenation" {
+-    const expect = std.testing.expect;
+-    const words = SentenceWords.parse("We read Morgan's poem by the lake.") orelse return error.TestUnexpectedResult;
+-    try expect(!words.supportsContext("We read Megan's poem by the lake.", 0.3));
+-    try expect(!words.supportsContext("They read more poems by the lake.", 0.4));
+-    try expect(words.supportsContext("They read Morgan's poem by the lake.", 0.1));
+-    try expect(words.supportsContext("We read morgan's poems by the lake.", 0.1));
+-    const prefix = SentenceWords.parse("Warm days are coming to the valley.") orelse return error.TestUnexpectedResult;
+-    try expect(prefix.supportsContext("Long days are coming to the valley.", 0.2));
+-    const a = "The well-known family came home today.";
+-    const b = "The well known family came home today!";
+-    try expect(!sameWords(a, b));
+-    try expect(sameWordsSeparatedBy(a, b, delimiters ++ "-"));
+-    try expect(!sameWordsSeparatedBy(a, "The well-known family left home today!", delimiters ++ "-"));
+-}
+-
+ test "sentence review keeps word order, length and ending" {
+     const original = SentenceWords.parse("We took the fast train back home.") orelse return error.TestUnexpectedResult;
+     try std.testing.expect(original.supports("We took the last train back home."));
+--- a/ts/index.ts
++++ b/ts/index.ts
+@@ -359,9 +359,6 @@
+     spelling_revisions: number
+     lexical_checks: number
+     lexical_revisions: number
+-    /** Full-context checks after an uncertain short sentence, and accepted revisions. */
+-    context_checks: number
+-    context_revisions: number
+     omitted_candidates: number
+     last_discard: { start_sample: number, samples: number, reason: 'silent' | 'transient' | 'stationary' | 'short' | 'empty' } | null
+     candidates: { start_ms: number, duration_ms: number, words: number, opening_words: number, lexical_tokens: number, beam: number, score: number | null }[]
+--- a/tests/recognition-parity.ts
++++ b/tests/recognition-parity.ts
+@@ -43,16 +43,13 @@
+   if (!windows || !result.timings || !result.text.trim() || !result.segments.length)
+     throw new Error('Expected a spoken transcript with window measurements')
+   for (const count of [windows.active_frames, windows.faint_frames, windows.quiet_regions, windows.level_scratch_bytes, windows.quality_checks,
+-    windows.confirmed_recoveries, windows.spelling_checks, windows.spelling_revisions, windows.lexical_checks, windows.lexical_revisions,
+-    windows.context_checks, windows.context_revisions]) {
++    windows.confirmed_recoveries, windows.spelling_checks, windows.spelling_revisions, windows.lexical_checks, windows.lexical_revisions]) {
+     if (!Number.isSafeInteger(count) || count < 0) throw new Error('Invalid decoder counter')
+   }
+   if (windows.faint_frames > windows.active_frames || Boolean(windows.quiet_regions) !== Boolean(windows.level_scratch_bytes) ||
+       windows.confirmed_recoveries > windows.quality_checks ||
+       windows.spelling_revisions > windows.spelling_checks ||
+       (windows.spelling_revisions && !result.timings.low_confidence_windows) ||
+-      windows.context_revisions > windows.context_checks || windows.context_checks > windows.retry_count ||
+-      (windows.context_revisions && !result.timings.low_confidence_windows) ||
+       windows.lexical_revisions * 2 > windows.lexical_checks)
+     throw new Error('Inconsistent decoder counters')
+   const lexical = result.segments.filter(s => (s.warning_flags ?? 0) & 128)
+@@ -67,8 +64,6 @@
+     recoveries: windows.confirmed_recoveries,
+     spellingChecks: windows.spelling_checks,
+     spellingRevisions: windows.spelling_revisions,
+-    contextChecks: windows.context_checks,
+-    contextRevisions: windows.context_revisions,
+     lexicalChecks: windows.lexical_checks,
+     revisions: windows.lexical_revisions,
+     segments: result.segments.map(s => {

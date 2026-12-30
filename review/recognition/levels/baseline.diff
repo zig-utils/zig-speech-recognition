@@ -1,0 +1,391 @@
+--- a/src/decode/Transcriber.zig
++++ b/src/decode/Transcriber.zig
+@@ -86,8 +86,6 @@
+ };
+ pub const WindowStats = struct {
+     peak_pcm_bytes: u64 = 0,
+-    quiet_regions: u64 = 0,
+-    level_scratch_bytes: u64 = 0,
+     relocated_pcm_bytes: u64 = 0,
+     score_copy_bytes: u64 = 0,
+     flag_copy_bytes: u64 = 0,
+@@ -360,7 +358,6 @@
+     model: *const wm_mod.WhisperModel,
+     opts: TranscribeOptions,
+     windows: Windows,
+-    level: @import("../audio/level.zig").QuietSpeech = .{},
+     stats: WindowStats = .{},
+     last_warning: ?u32 = null,
+     closed: bool = false,
+@@ -451,7 +448,6 @@
+     pub fn deinit(self: *Session) void {
+         const a = self.allocator;
+         self.windows.deinit();
+-        self.level.deinit(a);
+         self.speakers.deinit(a);
+         if (self.hw_trie) |*trie| trie.deinit(a);
+         if (self.redactor) |*redactor| redactor.deinit();
+@@ -503,18 +499,7 @@
+         return self.t_mel_ns + self.t_enc_ns + self.t_ckv_ns + self.t_draft_ns + self.t_retry_ns + self.t_dec_ns + self.t_align_ns + self.t_diar_ns;
+     }
+ 
+-    pub fn region(self: *Session, raw: []const f32, base: usize) !void {
+-        // Measure the entire detected region before deciding where to split.
+-        // Diarization retains the original signal for speaker comparisons.
+-        const pcm_16k = if (self.opts.use_vad and !self.opts.diarize and
+-            self.model.hparams.n_audio_ctx >= 1000 and !self.model.tokenizer.special.is_multilingual)
+-            try self.level.prepare(self.allocator, raw)
+-        else
+-            raw;
+-        if (pcm_16k.ptr != raw.ptr) {
+-            self.stats.quiet_regions += 1;
+-            self.stats.level_scratch_bytes = self.level.scratch.capacity * @sizeOf(f32);
+-        }
++    pub fn region(self: *Session, pcm_16k: []const f32, base: usize) !void {
+         var pos: usize = 0;
+         while (pos < pcm_16k.len) {
+             const remaining = pcm_16k[pos..];
+--- a/src/decode/stream.zig
++++ b/src/decode/stream.zig
+@@ -94,7 +94,6 @@
+     model: *const wm_mod.WhisperModel,
+     opts: StreamOptions,
+     pcm_buf: std.ArrayList(f32) = .empty,
+-    level: @import("../audio/level.zig").QuietSpeech = .{},
+     prompt_tokens: std.ArrayList(u32) = .empty,
+     current_ids: std.ArrayList(u32) = .empty,
+     combined: std.ArrayList(u32) = .empty,
+@@ -160,7 +159,6 @@
+         self.private_tail.deinit(self.allocator);
+         self.visible.deinit(self.allocator);
+         self.pcm_buf.deinit(self.allocator);
+-        self.level.deinit(self.allocator);
+         self.prompt_tokens.deinit(self.allocator);
+         self.current_ids.deinit(self.allocator);
+         self.combined.deinit(self.allocator);
+@@ -810,22 +808,8 @@
+         try appendText(self.allocator, joined, std.mem.trim(u8, candidate.text, " \r\n\t"));
+     }
+ 
+-    fn decoderPcm(self: *StreamSession) ![]const f32 {
+-        if (self.model.hparams.n_audio_ctx < 1000 or self.model.tokenizer.special.is_multilingual)
+-            return self.pcm_buf.items;
+-        const previous = self.level.gain;
+-        const pcm = try self.level.prepare(self.allocator, self.pcm_buf.items);
+-        if (previous != self.level.gain) {
+-            // All three caches describe samples at the previous gain.
+-            self.spectra.rows.clearRetainingCapacity();
+-            self.gap_scan = .{};
+-            self.clearClosed();
+-        }
+-        return pcm;
+-    }
+-
+     fn decodeCurrentBuffer(self: *StreamSession, slide: bool, forced: bool, committed: *std.ArrayList(u8)) !void {
+-        const pcm = try self.decoderPcm();
++        const pcm = self.pcm_buf.items;
+         const active = pcm[self.context_samples..];
+         const offset = self.total_samples_seen - active.len;
+         if (self.model.hparams.n_audio_ctx >= 1000) {
+@@ -1283,38 +1267,6 @@
+     try std.testing.expectEqualSlices(u32, &.{1}, session.current_ids.items);
+     try std.testing.expectEqual(16000, session.context_samples);
+     try std.testing.expectEqual(48000, session.pcm_buf.items.len);
+-}
+-
+-test "live gain invalidates cached audio only on a level change" {
+-    const a = std.testing.allocator;
+-    var model: wm_mod.WhisperModel = undefined;
+-    model.hparams.n_audio_ctx = 1500;
+-    model.tokenizer.special.is_multilingual = false;
+-    var s = StreamSession.init(a, &model, .{});
+-    defer s.deinit();
+-    const samples = try s.pcm_buf.addManyAsSlice(a, 16000);
+-    for (samples, 0..) |*x, i| {
+-        const level: f32 = if (i < 8000) 0.002 else 0.00015;
+-        x.* = if (i % 64 < 32) level else -level;
+-    }
+-    const first = try s.decoderPcm();
+-    try std.testing.expectEqual(@as(f32, 0.002) * 128, first[0]);
+-    try std.testing.expectEqual(@as(f32, 0.002), samples[0]);
+-    try s.spectra.rows.append(a, 1);
+-    try s.closed_turns.append(a, .{ .end = 1600, .bytes = 1 });
+-    try s.closed_text.append(a, 'A');
+-    s.gap_scan.cut = 1600;
+-    _ = try s.decoderPcm();
+-    try std.testing.expectEqual(1, s.spectra.rows.items.len);
+-    try std.testing.expectEqual(1, s.closed_turns.items.len);
+-    try std.testing.expectEqual(@as(?usize, 1600), s.gap_scan.cut);
+-    try s.pcm_buf.append(a, 0.2);
+-    const louder = try s.decoderPcm();
+-    try std.testing.expectEqual(@as(f32, 0.002), louder[0]);
+-    try std.testing.expectEqual(0, s.spectra.rows.items.len);
+-    try std.testing.expectEqual(0, s.closed_turns.items.len);
+-    try std.testing.expectEqual(0, s.closed_text.items.len);
+-    try std.testing.expect(s.gap_scan.cut == null);
+ }
+ 
+ test "quiet bursts survive flush gating and the live clock crosses 32-bit milliseconds" {
+--- a/src/audio/ingest.zig
++++ b/src/audio/ingest.zig
+@@ -1290,10 +1290,7 @@
+             prev_y = y;
+             s.* = y;
+         }
+-        // The leveler also owns state across blocks. Resetting its
+-        // gain here would turn each ramp into a one-sample jump.
+-        filter.x = prev_x;
+-        filter.y = prev_y;
++        filter.* = .{ .x = prev_x, .y = prev_y };
+     }
+ 
+     if (opts.normalize_rms) {
+@@ -1849,44 +1846,6 @@
+     }
+ }
+ 
+-test "continuous filters preserve gain ramps through packet boundaries and short tails" {
+-    const a = std.testing.allocator;
+-    const input = try a.alloc(f32, 2 * level_window + 97);
+-    defer a.free(input);
+-    for (input, 0..) |*x, i| {
+-        const magnitude: f32 = if (i < level_window + 320) 0.08 else if (i < 2 * level_window) 0.5 else 0.12;
+-        x.* = if (i % 2 == 0) magnitude else -magnitude;
+-    }
+-    const Compare = struct {
+-        remaining: []const f32,
+-        fn check(ctx: *anyopaque, samples: []const f32) !void {
+-            const c: *@This() = @ptrCast(@alignCast(ctx));
+-            try std.testing.expect(samples.len <= c.remaining.len);
+-            try std.testing.expectEqualSlices(f32, c.remaining[0..samples.len], samples);
+-            c.remaining = c.remaining[samples.len..];
+-        }
+-    };
+-    for ([_]bool{ false, true }) |highpass| {
+-        for ([_]bool{ false, true }) |rms| {
+-            // In the reference path, the continuous filter cannot
+-            // overwrite the gain because the two stages run separately.
+-            const reference = try a.dupe(f32, input);
+-            defer a.free(reference);
+-            applyPreprocess(reference, .{ .highpass_80hz = highpass });
+-            applyPreprocess(reference, .{ .remove_dc = false, .normalize_rms = rms, .normalize_peak = !rms });
+-            try std.testing.expect(@abs(reference[level_window]) > 3 * @abs(reference[level_window + 319]));
+-            const opts = PreprocessOptions{ .highpass_80hz = highpass, .normalize_rms = rms, .normalize_peak = !rms };
+-            const actual = try a.dupe(f32, input);
+-            defer a.free(actual);
+-            applyPreprocess(actual, opts);
+-            try std.testing.expectEqualSlices(f32, reference, actual);
+-            var consumer = Compare{ .remaining = reference };
+-            try (Source{ .mono = input }).conditioned(a, opts, .{ .ctx = &consumer, .write = Compare.check });
+-            try std.testing.expectEqual(0, consumer.remaining.len);
+-        }
+-    }
+-}
+-
+ test "language scan learns a steady noise floor and retains quiet onset" {
+     const a = std.testing.allocator;
+     const samples = try a.alloc(f32, 35 * 16000);
+--- a/src/audio/level.zig
++++ /dev/null
+@@ -1,117 +0,0 @@
+-//! Level already detected quiet speech for the decoder. Keep the original
+-//! PCM and the thresholds used to decide whether speech exists unchanged.
+-const std = @import("std");
+-
+-pub const QuietSpeech = struct {
+-    scratch: std.ArrayList(f32) = .empty,
+-    gain: f32 = 1,
+-
+-    pub fn deinit(self: *QuietSpeech, allocator: std.mem.Allocator) void {
+-        self.scratch.deinit(allocator);
+-    }
+-
+-    // A single multiplier preserves relative level and sample positions.
+-    // Discrete steps allow a growing live window to reuse interior spectra.
+-    pub fn prepare(self: *QuietSpeech, allocator: std.mem.Allocator, pcm: []const f32) ![]const f32 {
+-        const scale = speechGain(pcm);
+-        if (scale == 1) {
+-            self.gain = 1;
+-            return pcm;
+-        }
+-        try self.scratch.resize(allocator, pcm.len);
+-        for (pcm, self.scratch.items) |x, *out| out.* = x * scale;
+-        self.gain = scale;
+-        return self.scratch.items;
+-    }
+-};
+-
+-fn speechGain(pcm: []const f32) f32 {
+-    if (pcm.len < 16000) return 1;
+-    var peak: f32 = 0;
+-    for (pcm) |sample| {
+-        peak = @max(peak, @abs(sample));
+-        if (peak >= 0.0625) return 1;
+-    }
+-    if (peak < 0.0006) return 1;
+-
+-    // Require both sustained voiced activity and a varying envelope.
+-    // A click, a burst of hiss or a constant chord against silence
+-    // should not qualify solely because the absolute peak is low.
+-    var voiced: usize = 0;
+-    var softer: usize = 0;
+-    var i: usize = 0;
+-    while (i + 160 <= pcm.len) : (i += 160) {
+-        const block = pcm[i..][0..160];
+-        const swing = std.mem.max(f32, block) - std.mem.min(f32, block);
+-        if (swing < peak * 0.05) continue;
+-        var crossings: usize = 0;
+-        for (block[0..159], block[1..]) |x, y| crossings += @intFromBool((x < 0) != (y < 0));
+-        if (crossings < 1 or crossings > 40) continue;
+-        if (swing >= peak * 0.3) voiced += 1;
+-        if (swing < peak * 0.2) softer += 1;
+-        if (voiced >= 12 and softer >= 6) {
+-            var gain: f32 = 4;
+-            while (gain < 128 and gain * peak < 0.25) gain *= 2;
+-            return gain;
+-        }
+-    }
+-    return 1;
+-}
+-
+-test "quiet speech gain is bounded, reuses storage and never modifies the input" {
+-    var pcm: [16000]f32 = @splat(0);
+-    for (&pcm, 0..) |*x, i| {
+-        const amplitude: f32 = if (i < 8000) 0.002 else 0.00015;
+-        x.* = if (i % 64 < 32) amplitude else -amplitude;
+-    }
+-    const original = pcm;
+-    var state = QuietSpeech{};
+-    defer state.deinit(std.testing.allocator);
+-    try std.testing.expectError(error.OutOfMemory, state.prepare(std.testing.failing_allocator, &pcm));
+-    try std.testing.expectEqual(1, state.gain);
+-    const first = try state.prepare(std.testing.allocator, &pcm);
+-    try std.testing.expectEqual(128, state.gain);
+-    for (original, first) |x, lifted| try std.testing.expectEqual(x * state.gain, lifted);
+-    try std.testing.expectEqualSlices(f32, &original, &pcm);
+-    for (&pcm) |*v| v.* *= 20;
+-    const next = try state.prepare(std.testing.failing_allocator, &pcm);
+-    try std.testing.expectEqual(8, state.gain);
+-    try std.testing.expectEqual(first.ptr, next.ptr);
+-    try std.testing.expect(std.mem.max(f32, next) <= 0.5);
+-    pcm[pcm.len - 1] = 0.1;
+-    const normal = try state.prepare(std.testing.failing_allocator, &pcm);
+-    try std.testing.expectEqual(1, state.gain);
+-    try std.testing.expect(normal.ptr == pcm[0..].ptr);
+-}
+-
+-test "quiet leveling leaves silence, transients, steady tones and hiss alone" {
+-    var pcm: [16000]f32 = @splat(0);
+-    try std.testing.expectEqual(1, speechGain(&pcm));
+-    pcm[129] = 0.01;
+-    try std.testing.expectEqual(1, speechGain(&pcm));
+-    for (&pcm, 0..) |*x, i| x.* = if (i % 60 < 30) 0.004 else -0.004;
+-    try std.testing.expectEqual(1, speechGain(&pcm));
+-    for (&pcm, 0..) |*x, i| {
+-        const amplitude: f32 = if (i < 8000) 0.002 else 0.00015;
+-        x.* = if (i % 2 == 0) amplitude else -amplitude;
+-    }
+-    try std.testing.expectEqual(1, speechGain(&pcm));
+-}
+-
+-test "quiet gain requires sustained contrast inside duration and level bounds" {
+-    var pcm: [16000]f32 = @splat(0);
+-    // Exactly twelve strong and six soft 10 ms frames qualify. Removing
+-    // either kind must prevent the remaining frames from triggering gain.
+-    for ([_]f32{ 0.00059, 0.0006, 0.03125, 0.06249, 0.0625 }, [_]f32{ 1, 128, 8, 8, 1 }) |peak, expected| {
+-        for (pcm[0 .. 18 * 160], 0..) |*v, i| {
+-            const magnitude = if (i < 12 * 160) peak else peak * 0.06;
+-            v.* = if (i % 40 < 20) magnitude else -magnitude;
+-        }
+-        try std.testing.expectEqual(expected, speechGain(&pcm));
+-        try std.testing.expectEqual(1, speechGain(pcm[0 .. pcm.len - 1]));
+-        @memset(pcm[17 * 160 .. 18 * 160], 0);
+-        try std.testing.expectEqual(1, speechGain(&pcm));
+-        @memcpy(pcm[0..160], pcm[12 * 160 .. 13 * 160]);
+-        try std.testing.expectEqual(1, speechGain(&pcm));
+-    }
+-}
+--- a/tests/recognition-parity.ts
++++ b/tests/recognition-parity.ts
+@@ -40,21 +40,8 @@
+   const windows = result.timings?.windows
+   if (!windows || !result.timings || !result.text.trim() || !result.segments.length)
+     throw new Error('Expected a spoken transcript with window measurements')
+-  for (const count of [windows.quiet_regions, windows.level_scratch_bytes, windows.quality_checks,
+-    windows.confirmed_recoveries, windows.lexical_checks, windows.lexical_revisions]) {
+-    if (!Number.isSafeInteger(count) || count < 0) throw new Error('Invalid decoder counter')
+-  }
+-  if (Boolean(windows.quiet_regions) !== Boolean(windows.level_scratch_bytes) ||
+-      windows.confirmed_recoveries > windows.quality_checks ||
+-      windows.lexical_revisions * 2 > windows.lexical_checks)
+-    throw new Error('Inconsistent decoder counters')
+   return {
+     text: result.text,
+-    quietRegions: windows.quiet_regions,
+-    qualityChecks: windows.quality_checks,
+-    recoveries: windows.confirmed_recoveries,
+-    lexicalChecks: windows.lexical_checks,
+-    revisions: windows.lexical_revisions,
+     segments: result.segments.map(s => {
+       if (!s.words?.length) throw new Error('Missing word alignment')
+       return [s.text, s.start, s.end, s.warning_flags, s.words.map(w => [w.word, w.start, w.end])]
+--- a/ts/index.ts
++++ b/ts/index.ts
+@@ -335,10 +335,6 @@
+     recovered_short: boolean
+     copied_bytes: number
+     peak_pcm_bytes: number
+-    /** Detected regions amplified only for recognition. */
+-    quiet_regions: number
+-    /** Retained capacity of the separate level adjustment buffer. */
+-    level_scratch_bytes: number
+     relocated_pcm_bytes: number
+     score_copy_bytes: number
+     flag_copy_bytes: number
+@@ -350,10 +346,6 @@
+     connected_repairs: number
+     ending_checks: number
+     confirmed_endings: number
+-    quality_checks: number
+-    confirmed_recoveries: number
+-    lexical_checks: number
+-    lexical_revisions: number
+     omitted_candidates: number
+     last_discard: { start_sample: number, samples: number, reason: 'silent' | 'transient' | 'stationary' | 'short' | 'empty' } | null
+     candidates: { start_ms: number, duration_ms: number, words: number, opening_words: number, lexical_tokens: number, beam: number, score: number | null }[]
+--- a/tests/speech-controls.ts
++++ b/tests/speech-controls.ts
+@@ -65,33 +65,6 @@
+     const stop = say('Karen', 'Stop.')
+     const words = (text: string) =>
+       (text.toLowerCase().match(/[a-z]+|[0-9]+/g) ?? []).map(w => (w === 'nine' ? '9' : w)).join(' ')
+-    const quietTrain = a.map(x => Math.round(x * .01))
+-    const quietCopy = quietTrain.slice()
+-    const quietResult = model.transcribePcmS16(quietTrain, 16000, 1, opts)
+-    const stats = quietResult.timings?.windows
+-    check('quiet speech',
+-      words(quietResult.text) === 'the train to oxford leaves at noon from platform 9' &&
+-      stats?.quiet_regions === 1 && stats.level_scratch_bytes >= 16000 * 4 &&
+-      quietTrain.every((v, i) => v === quietCopy[i]), quietResult.text)
+-    for (const mode of [{ useVad: false }, { diarize: true }]) {
+-      const result = model.transcribePcmS16(quietTrain, 16000, 1, { ...opts, ...mode })
+-      const counters = result.timings?.windows
+-      check('quiet bypass ' + JSON.stringify(mode),
+-        counters?.quiet_regions === 0 && counters.level_scratch_bytes === 0, result.text)
+-    }
+-    let seed = 17
+-    for (const [name, pcm] of [
+-      ['silence', silence(2000)],
+-      ['click', silence(2000).map((_, i) => i === 8000 ? 300 : 0)],
+-      ['tone', silence(2000).map((_, i) => Math.round(200 * Math.sin(2 * Math.PI * 440 * i / 16000)))],
+-      ['hiss', silence(2000).map(() => {
+-        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+-        return (seed >>> 24) - 128
+-      })],
+-    ] as const) {
+-      const result = model.transcribePcmS16(pcm, 16000, 1, opts)
+-      check('quiet ' + name, !result.text.trim() && result.timings?.windows?.quiet_regions === 0, result.text)
+-    }
+     for (const gapMs of [0, 100, 175, 250, 350, 500, 800, 1200]) {
+       const gap = new Int16Array(16 * gapMs)
+       const input = concat(yes, gap, no, gap, yes)

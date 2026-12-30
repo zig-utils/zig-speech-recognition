@@ -1,0 +1,5 @@
+trial,build,cpu_ms,time,duration_ms,spelling_checks,spelling_revisions,edits
+0,before,27692,11970,373875.0,0,0,56
+0,after,33182,14711,373875.0,45,1,53
+1,after,31460,14224,373875.0,45,1,53
+1,before,26567,16886,373875.0,0,0,56

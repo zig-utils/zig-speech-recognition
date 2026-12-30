@@ -1,0 +1,174 @@
+--- a/src/decode/Transcriber.zig
++++ b/src/decode/Transcriber.zig
+@@ -494,5 +494,5 @@
+             if (self.model.hparams.n_audio_ctx >= 1000 and (rhythmicPhrase(remaining) or pairedEnding(remaining) or (!self.opts.diarize and repeatedList(remaining) != 0))) return self.decodeRegion(remaining, base + pos);
+             const cut = (if (self.opts.use_vad and self.model.hparams.n_audio_ctx >= 1000) isolatedTurn(remaining) orelse shortTurn(remaining, self.opts.diarize, pos > 0) else null) orelse
+-                findAcousticTurn(remaining, self.opts.diarize or self.model.hparams.n_audio_ctx < 1000) orelse return self.decodeRegion(remaining, base + pos);
++                acousticTurn(remaining) orelse return self.decodeRegion(remaining, base + pos);
+             std.debug.assert(cut > 0 and cut < remaining.len);
+             try self.decodeRegion(remaining[0..cut], base + pos);
+@@ -834,11 +834,5 @@
+             const implausible = crowded_command or phrase_replay or replay or (!supported and (early or decoder.suspicious(decoded.text, chunk_dur_ms))) or
+                 (!opts.use_vad and decoded.failed_quality and chunk_dur_ms < 8000);
+-            // Short, uncertain decodes can alternate between fragments
+-            // without triggering the exact token-loop or compression gates.
+-            // At a high word rate give them one full-context decode. Avoid
+-            // retrying a verified rhythm or a user-selected search schedule.
+-            const fragmented = automatic and !short and !joint_region and enc_ctx < h.n_audio_ctx and
+-                chunk_dur_ms < 8000 and runs.n >= 6 and runs.n * 1000 > 4 * chunk_dur_ms;
+-            const exhausted = decoded.failed_quality and (fragmented or opts.beam_size > 1 or decoded.compression_ratio > opts.compression_ratio_threshold);
++            const exhausted = decoded.failed_quality and (opts.beam_size > 1 or decoded.compression_ratio > opts.compression_ratio_threshold);
+             if (opts.allow_expansion and !expanded and h.n_audio_ctx >= 1000 and (implausible or exhausted or (decoded.stopped_on_loop and chunk_dur_ms < 10000))) {
+                 opening_count = runs.first;
+@@ -906,18 +900,11 @@
+                 }
+             }
+-            var release_end: ?usize = null;
+             if (closing) |boundary| {
+                 const consumed = @as(usize, boundary.ms) * 16;
+-                if (!advanced and !supported and !(joint_region and !decoded.incomplete()) and (!short or decoded.incomplete() or h.n_audio_ctx < 1000) and
+-                    consumed >= 400 and consumed + 400 <= chunk_pcm.len)
+-                {
+-                    if (!decoded.incomplete() and h.n_audio_ctx >= 1000)
+-                        release_end = trailingRelease(chunk_pcm, consumed);
+-                    if (release_end == null) {
+-                        span.end_sample = span.start_sample + consumed;
+-                        cursor = span.end_sample;
+-                        advanced = true;
+-                        published = boundary.tokens;
+-                    }
++                if (!advanced and !supported and !(joint_region and !decoded.incomplete()) and (!short or decoded.incomplete() or h.n_audio_ctx < 1000) and consumed >= 400 and consumed + 400 <= chunk_pcm.len) {
++                    span.end_sample = span.start_sample + consumed;
++                    cursor = span.end_sample;
++                    advanced = true;
++                    published = boundary.tokens;
+                 }
+             }
+@@ -960,11 +947,4 @@
+             const sub_ranges = try splitTimestampSubSegments(allocator, model.tokenizer.special, accepted, span.startMs(), span.endMs());
+             defer allocator.free(sub_ranges);
+-            if (release_end) |sample| {
+-                // Keep the last syllable inside the caption and DTW window.
+-                if (sub_ranges.len != 0) {
+-                    const last = &sub_ranges[sub_ranges.len - 1];
+-                    last.end_ms = @max(last.end_ms, @min(span.endMs(), span.startMs() +| @as(u32, @intCast(sample / 16))));
+-                }
+-            }
+             // Timestamp tokens can dominate the score of a single word.
+             // Use the same text-token evidence reported by the segment.
+@@ -1328,36 +1308,4 @@
+ };
+ 
+-// Closing timestamps can fall inside the last syllable. Re-encoding a
+-// fraction of that word on its own often produces a spurious new word.
+-// A fresh onset, a quiet reply or sustained speech must still be decoded.
+-fn trailingRelease(pcm: []const f32, boundary: usize) ?usize {
+-    const frame = 160;
+-    if (pcm.len - boundary > 12800 or boundary < 800) return null;
+-    const context = pcm[boundary -| 16000..boundary];
+-    const peak = std.mem.max(f32, context) - std.mem.min(f32, context);
+-    if (peak < 0.001) return null;
+-    const gate = @max(0.0001, peak * 0.02);
+-    var quiet: usize = 0;
+-    var floor: f32 = peak;
+-    var end = boundary;
+-    var i = boundary - 800;
+-    while (i < pcm.len) : (i += frame) {
+-        const block = pcm[i..@min(i + frame, pcm.len)];
+-        const swing = std.mem.max(f32, block) - std.mem.min(f32, block);
+-        // Do not normalize a new, much softer voice against the first.
+-        if (quiet >= 800 and swing >= @max(0.0001, floor * 4)) return null;
+-        if (swing < gate) {
+-            quiet += block.len;
+-            floor = @min(floor, swing);
+-            continue;
+-        }
+-        if (i >= boundary and (quiet >= 800 or i - boundary >= 4000)) return null;
+-        quiet = 0;
+-        floor = peak;
+-        end = @max(end, i + block.len);
+-    }
+-    return end;
+-}
+-
+ fn supportedTail(chunk: []const f32, tail: []const f32) bool {
+     if (chunk.len == 0) return false;
+@@ -2736,10 +2684,4 @@
+ 
+ pub fn acousticTurn(pcm: []const f32) ?usize {
+-    return findAcousticTurn(pcm, true);
+-}
+-
+-// Within connected speech a short breath is a poor boundary. Keep both
+-// phrases in context unless we need separate speakers or the level changes.
+-fn findAcousticTurn(pcm: []const f32, separate_phrases: bool) ?usize {
+     const frame = 160;
+     if (pcm.len < 2 * 16000) return null;
+@@ -2747,5 +2689,4 @@
+     var pause: usize = 0;
+     var floor: f32 = 1;
+-    var pause_peak: f32 = 0;
+     var pos: usize = 0;
+     while (pos + 16000 <= pcm.len) : (pos += frame) {
+@@ -2758,14 +2699,8 @@
+         if (swing < @max(noise_gate, 0.00085, @min(0.006, peak * 0.012))) {
+             pause += frame;
+-            pause_peak = @max(pause_peak, swing);
+             continue;
+         }
+         if (pos >= 16000 and peak > 0.0006 and pause >= 1280) {
+-            // A pause that settles at a steady, nonzero noise floor can
+-            // separate speakers even when their peak levels match. Keep
+-            // the second onset independent of the preceding sentence.
+-            const steady_background = noise_gate > 0.00085 and pause_peak <= floor * 1.25;
+-            if ((separate_phrases or steady_background or pause >= 6400) and
+-                ((pause >= 2240 and pos >= 44000 and pcm.len - pos >= 40000) or (pause >= 4000 and pos >= 32000 and pcm.len - pos >= 64000))) return pos - @min(pause / 2, 1600);
++            if ((pause >= 2240 and pos >= 44000 and pcm.len - pos >= 40000) or (pause >= 4000 and pos >= 32000 and pcm.len - pos >= 64000)) return pos - @min(pause / 2, 1600);
+             const future = pcm[pos..][0..12000];
+             const next = std.mem.max(f32, future) - std.mem.min(f32, future);
+@@ -2774,5 +2709,4 @@
+         peak = @max(peak, swing);
+         pause = 0;
+-        pause_peak = 0;
+     }
+     return quietTurn(pcm);
+@@ -2851,39 +2785,4 @@
+ }
+ 
+-test "finished timestamps include releases but retain fresh and sustained speech" {
+-    var pcm: [16000]f32 = @splat(0);
+-    const at = 8000;
+-    for (0..65) |i| pcm[160 * i] = if (i < 50) 0.8 else 0.04;
+-    try std.testing.expectEqual(@as(?usize, 10400), trailingRelease(&pcm, at));
+-    // A much softer answer after 50 ms of silence.
+-    pcm[11200] = 0.0005;
+-    try std.testing.expect(trailingRelease(&pcm, at) == null);
+-    pcm[11200] = 0;
+-    for (65..76) |i| pcm[160 * i] = 0.06;
+-    try std.testing.expect(trailingRelease(&pcm, at) == null);
+-    try std.testing.expect(trailingRelease(&pcm, 1600) == null);
+-    @memset(pcm[7200..], 0);
+-    pcm[at] = 0.4;
+-    try std.testing.expect(trailingRelease(&pcm, at) == null);
+-}
+-
+-test "connected speech tolerates a breath but splits at a sustained pause or gain change" {
+-    var pcm: [96000]f32 = @splat(0);
+-    for (0..600) |i| pcm[160 * i] = if (i < 280 or i >= 300) 0.5 else 0;
+-    try std.testing.expect(findAcousticTurn(&pcm, false) == null);
+-    try std.testing.expectEqual(@as(?usize, 46400), acousticTurn(&pcm));
+-    for (280..300) |i| pcm[160 * i] = 0.004;
+-    try std.testing.expectEqual(@as(?usize, 46400), findAcousticTurn(&pcm, false));
+-    // A varying low-level breath does not settle at the noise floor.
+-    pcm[290 * 160] = 0.0058;
+-    try std.testing.expect(findAcousticTurn(&pcm, false) == null);
+-    @memset(pcm[280 * 160 .. 300 * 160], 0);
+-    for (300..600) |i| pcm[160 * i] = 0.012;
+-    try std.testing.expectEqual(@as(?usize, 46400), findAcousticTurn(&pcm, false));
+-    @memset(pcm[260 * 160 .. 280 * 160], 0);
+-    for (300..600) |i| pcm[160 * i] = 0.5;
+-    try std.testing.expectEqual(@as(?usize, 46400), findAcousticTurn(&pcm, false));
+-}
+-
+ test "timestamp tail gate keeps renewed quiet speech and rejects decay" {
+     var pcm: [16000]f32 = @splat(0);

@@ -1,0 +1,1799 @@
+--- a/src/decode/Transcriber.zig
++++ b/src/decode/Transcriber.zig
+@@ -441,10 +441,6 @@
+                 .context = @as(usize, context_ms) * 16,
+                 .options = if (opts.use_vad) vad_opts else null,
+                 .neural = opts.silero_vad,
+-                .reply = if (opts.task == .transcribe and opts.temperature == 0 and opts.temperature_fallback and
+-                    opts.best_of == 1 and opts.beam_size == 1 and opts.recovery_beam >= 3 and
+-                    opts.allow_expansion and opts.dynamic_audio_ctx and !opts.without_timestamps and
+-                    opts.prompt == null and opts.hotwords.len == 0 and opts.draft_model == null) .listening else .disabled,
+                 .preserve_faint = opts.use_vad and opts.preserve_faint and !opts.diarize and opts.silero_vad == null and
+                     model.hparams.n_audio_ctx >= 1000 and !model.tokenizer.special.is_multilingual and
+                     std.meta.eql(opts.vad, vad_mod.VadOptions{}),
+@@ -540,8 +536,6 @@
+             self.stats.discard(.stationary, base, raw.len);
+             return;
+         }
+-        // Treat an isolated quiet answer like a turn inside a region.
+-        if (self.windows.reply == .decoding and !self.first_decode) self.prev_tokens.clearRetainingCapacity();
+         // Measure the entire detected region before deciding where to split.
+         // Diarization retains the original signal for speaker comparisons.
+         const pcm_16k = if (self.opts.use_vad and !self.opts.diarize and
+@@ -563,31 +557,11 @@
+         while (pos < pcm_16k.len) {
+             const remaining = pcm_16k[pos..];
+             if (self.model.hparams.n_audio_ctx >= 1000 and (rhythmicPhrase(remaining) or pairedEnding(remaining) or (!self.opts.diarize and repeatedList(remaining) != 0))) return self.decodeRegion(remaining, base + pos);
+-            const allow_turn = self.opts.use_vad and self.model.hparams.n_audio_ctx >= 1000;
+-            const isolated = if (allow_turn) isolatedTurn(remaining) else null;
+-            const auto_opening = base == 0 and pos == 0 and self.windows.preserve_faint and
+-                self.opts.temperature == 0 and self.opts.temperature_fallback and self.opts.best_of == 1 and
+-                self.opts.beam_size == 1 and self.opts.recovery_beam >= 3 and self.opts.allow_expansion and
+-                self.opts.prompt == null and self.hw_trie == null and self.draft == null and
+-                !self.opts.without_timestamps;
+-            if (auto_opening and isolated != null and faintLead(remaining, isolated.?))
+-                return self.decodeRegion(remaining, base);
+-            const cut = isolated orelse (if (allow_turn) shortTurn(remaining, self.opts.diarize, pos > 0) else null) orelse
+-                findAcousticTurn(remaining, self.opts.diarize or self.model.hparams.n_audio_ctx < 1000);
+-            // The whole region may already occupy level.scratch. Only
+-            // borrow that storage when the source is still the raw PCM.
+-            const opening = if (auto_opening and pcm_16k.ptr == raw.ptr)
+-                try self.level.prepareOpening(self.allocator, remaining, cut)
+-            else
+-                null;
+-            if (opening != null) {
+-                self.stats.quiet_regions += 1;
+-                self.stats.level_scratch_bytes = self.level.scratch.capacity * @sizeOf(f32);
+-            }
+-            const part = opening orelse if (cut) |n| remaining[0..n] else return self.decodeRegion(remaining, base + pos);
+-            std.debug.assert(part.len > 0 and part.len < remaining.len);
+-            try self.decodeRegion(part, base + pos);
+-            pos += part.len;
++            const cut = (if (self.opts.use_vad and self.model.hparams.n_audio_ctx >= 1000) isolatedTurn(remaining) orelse shortTurn(remaining, self.opts.diarize, pos > 0) else null) orelse
++                findAcousticTurn(remaining, self.opts.diarize or self.model.hparams.n_audio_ctx < 1000) orelse return self.decodeRegion(remaining, base + pos);
++            std.debug.assert(cut > 0 and cut < remaining.len);
++            try self.decodeRegion(remaining[0..cut], base + pos);
++            pos += cut;
+             if (!self.first_decode) self.prev_tokens.clearRetainingCapacity();
+         }
+     }
+@@ -631,51 +605,6 @@
+         local.max_tokens = @min(options.max_tokens, budget);
+         local.prompt_tokens = &.{};
+         return self.timedSearch(cross, @intCast(pcm.len / 16), local);
+-    }
+-
+-    // A complete sequence can fail the compression test solely because
+-    // distinct captions contain the same words. Verify each timestamped
+-    // interval with a fresh encoder and no preceding text. Keep the
+-    // original timing and quality warning only on unanimous agreement.
+-    fn confirmClauses(self: *Session, pcm: []const f32, original: decoder.DecodedChunk, search: decoder.DecodeOptions) !bool {
+-        if (original.temperature_used != 0 or original.compression_ratio <= search.compression_ratio_threshold or
+-            original.avg_logprob < @max(search.logprob_threshold, -0.5)) return false;
+-        const words = SentenceWords.parse(original.text) orelse return false;
+-        const clause = wholeCopies(original.text, &words) orelse return false;
+-        const copies = words.len / clause.width;
+-        if (copies < 3 or copies > 5) return false;
+-        const a = self.allocator;
+-        const sp = self.model.tokenizer.special;
+-        const ms: u32 = @intCast(pcm.len / 16);
+-        const ranges = try splitTimestampSubSegments(a, sp, original.tokens, 0, ms);
+-        defer a.free(ranges);
+-        if (!separateClauses(ranges, copies, ms)) return false;
+-        // Use a lexical search to avoid conditioning the confirmation on
+-        // another set of timestamp choices at the same cuts.
+-        var plain = search;
+-        plain.without_timestamps = true;
+-        for (ranges) |r| {
+-            const text = try self.model.tokenizer.decode(a, original.tokens[r.tok_start..r.tok_end]);
+-            defer a.free(text);
+-            if (!sameWords(text, clause.first)) return false;
+-            const part = pcm[@as(usize, r.start_ms) * 16 .. @as(usize, r.end_ms) * 16];
+-            if (!clauseActivity(part)) return false;
+-            self.stats.quality_checks += 1;
+-            var local = try self.readPiece(part, plain, 32);
+-            defer local.deinit(a);
+-            // Dynamic context can itself produce a token loop. A partial
+-            // reading never counts as a vote. Retry only that interval.
+-            if (local.stopped_on_loop) {
+-                self.stats.quality_checks += 1;
+-                const full = try self.readAtContext(part, plain, 32, self.model.hparams.n_audio_ctx);
+-                local.deinit(a);
+-                local = full;
+-            }
+-            if (local.incomplete() or local.failed_quality or local.no_speech_prob >= search.no_speech_threshold or
+-                !sameWords(text, local.text) or (lexicalScore(local.tokens, local.token_probs, sp.eot) orelse return false) < -0.45)
+-                return false;
+-        }
+-        return true;
+     }
+ 
+     // The first word of a run conditions every following copy. Inspect
+@@ -927,102 +856,7 @@
+     const ContextReview = union(enum) {
+         reading: decoder.DecodedChunk,
+         closing: usize,
+-        disputed_closing: usize,
+     };
+-
+-    // Compare DTW on the same tokens with and without the closing cut.
+-    // A genuine repeat should already have time for the first copy.
+-    fn displacedEnding(self: *Session, cross: *const kv_mod.CrossKVCache, pcm: []const f32, original: decoder.DecodedChunk, closed: u32, search: decoder.DecodeOptions, suffix: EndingWords) !bool {
+-        const ms: u32 = @intCast(pcm.len / 16);
+-        const a = self.allocator;
+-        const started = monotonicNs();
+-        defer self.t_align_ns += monotonicNs() -| started;
+-        const ranges = try splitTimestampSubSegments(a, self.model.tokenizer.special, original.tokens, 0, closed);
+-        defer a.free(ranges);
+-        if (ranges.len != 1 or ranges[0].start_ms > 100 or ranges[0].end_ms != closed) return false;
+-        for ([_]u32{ closed, ms }) |end| {
+-            ranges[0].end_ms = end;
+-            const alignment = try self.alignment.compute(a, self.model, cross, original.tokens, original.token_probs, ranges, 0, end, original.language, search.task, search.n_threads);
+-            defer {
+-                for (alignment) |word| word.deinit(a);
+-                a.free(alignment);
+-            }
+-            if (!suffix.supports(alignment, closed, end)) return false;
+-        }
+-        return true;
+-    }
+-
+-    // The last word can be almost entirely outside the caption.
+-    // Preserve the wording unless the longer encoding also resolves
+-    // one weak interior word while leaving the ending intact.
+-    fn reviewDisplaced(self: *Session, cross: *const kv_mod.CrossKVCache, pcm: []const f32, original: decoder.DecodedChunk, search: decoder.DecodeOptions, closing: *?usize) !?ContextReview {
+-        if (original.failed_quality) return null;
+-        const ms: u32 = @intCast(pcm.len / 16);
+-        const sp = self.model.tokenizer.special;
+-        const closed = (original.lastBoundary(sp, ms) orelse return null).ms;
+-        const gap = ms - closed;
+-        if (closed < 900 or gap < 220 or gap > 2000) return null;
+-        const cut = @as(usize, closed) * 16;
+-        if (trailingRelease(pcm, cut) != null or activityCount(pcm[cut..]) == 0) return null;
+-        const crossing = crossingSyllable(pcm, cut);
+-        const suffix = EndingWords.parse(original.text, gap, crossing != null) orelse return null;
+-        if (!try self.displacedEnding(cross, pcm, original, closed, search, suffix)) return null;
+-        // If the original needed sampling, the shortened encoding is
+-        // unreliable. Run both untimed checks on the fresh encoding.
+-        const fallback = original.temperature_used != 0;
+-        const tokenizer = &self.model.tokenizer;
+-        const weak = if (suffix.crossing and !fallback) wordEvidence(tokenizer, original.tokens, original.token_probs) else null;
+-        var review = InteriorReview.init(weak, suffix.count);
+-        const scope: Continuation = if (review) |*r| .{ .interior = r } else .sentence;
+-        if (!fallback and !try self.confirmContinuation(cross, ms, original.text, search, scope)) return null;
+-        self.stats.context_checks += 1;
+-        var timed = search;
+-        timed.beam_size = 2;
+-        const candidate = try self.readAtContext(pcm, timed, search.max_tokens, self.model.hparams.n_audio_ctx);
+-        var keep = false;
+-        defer if (!keep) candidate.deinit(self.allocator);
+-        const minimum: f32 = if (suffix.count == 2) -0.55 else -0.45;
+-        const score = lexicalScore(candidate.tokens, candidate.token_probs, sp.eot) orelse return null;
+-        if (candidate.incomplete() or candidate.failed_quality or candidate.no_speech_prob >= search.no_speech_threshold or
+-            score < minimum) return null;
+-        const end = candidate.lastBoundary(sp, ms) orelse return null;
+-        const revised = !suffix.sameSentence(original.text, candidate.text);
+-        const contested = revised or (review != null and review.?.disputed);
+-        if (contested) {
+-            // Do not spend a second round of votes unless the timed
+-            // reading actually resolves the cut and keeps both edges.
+-            if (review == null or end.ms < closed + 300 or ms - end.ms > 160 or
+-                candidate.temperature_used != 0 or !singleCaption(sp, candidate.tokens) or
+-                decoder.suspicious(candidate.text, ms) or !review.?.accepts(original.text, candidate.text)) return null;
+-        }
+-        // Two encoder lengths can choose the same early timestamp on a
+-        // stop. Only use the acoustic release if both encodings also
+-        // independently agree on all the words without timestamps.
+-        const stopped = suffix.crossing and !fallback and end.ms == closed and score >= -0.25 and
+-            suffix.endsInStop() and crossing.?.release != null;
+-        const release = if (stopped) crossing.?.release.? else blk: {
+-            const extended = end.ms >= closed + 300 and ms - end.ms <= 300;
+-            if (!extended and !(suffix.crossing and end.ms >= closed + 200 and ms - end.ms <= 220)) return null;
+-            break :blk settledEnding(pcm, end.ms, original.text) orelse return null;
+-        };
+-        if (contested) {
+-            // The original alignment already spans the cut. A disagreement
+-            // confined to one weak word need not force another decode of
+-            // the final syllable. Changing that word needs stronger proof.
+-            const prior = lexicalScore(original.tokens, original.token_probs, sp.eot) orelse return null;
+-            if (score < prior or score < -0.35) return null;
+-            review.?.disputed = false;
+-            if (!try self.confirmContinuation(&self.piece_cross_kv.?, ms, candidate.text, search, scope)) return null;
+-            const strong = wordEvidence(tokenizer, candidate.tokens, candidate.token_probs) orelse return null;
+-            const words = SentenceWords.parse(original.text) orelse return null;
+-            if (review.?.disputed or !words.supportsDisplacedEdit(candidate.text, weak.?, strong, score - prior))
+-                return .{ .disputed_closing = release };
+-        } else if ((fallback or stopped) and !try self.confirmContinuation(&self.piece_cross_kv.?, ms, original.text, search, .sentence)) return null;
+-        closing.* = release;
+-        keep = true;
+-        self.stats.context_revisions += 1;
+-        return .{ .reading = candidate };
+-    }
+ 
+     // A timestamp can fall a whole word early. Two untimed readings of
+     // the original encoding must agree before we pay for another encoder
+@@ -1074,49 +908,6 @@
+         return .{ .closing = extended };
+     }
+ 
+-    // A verified extension fixes the closing time, but the early cut
+-    // excluded this sentence from the usual full-context word check.
+-    // Reconsider only a single weak interior word. Both new readings
+-    // must agree on the split, and the verified ending stays in place.
+-    fn reviewSplit(self: *Session, pcm: []const f32, original: decoder.DecodedChunk, search: decoder.DecodeOptions, release: usize) !?decoder.DecodedChunk {
+-        const ms: u32 = @intCast(pcm.len / 16);
+-        const sp = self.model.tokenizer.special;
+-        const released: u32 = @intCast(release / 16);
+-        const score = lexicalScore(original.tokens, original.token_probs, sp.eot) orelse return null;
+-        const words = SentenceWords.parse(original.text) orelse return null;
+-        if (!words.needsContext(ms, released, score)) return null;
+-        const weak = wordEvidence(&self.model.tokenizer, original.tokens, original.token_probs) orelse return null;
+-        const index = words.splitIndex(weak) orelse return null;
+-        const end = original.lastBoundary(sp, ms) orelse return null;
+-        if (end.ms >= released or !singleCaption(sp, original.tokens)) return null;
+-
+-        self.stats.context_checks += 1;
+-        const candidate = try self.readAtContext(pcm, search, search.max_tokens, self.model.hparams.n_audio_ctx);
+-        var keep = false;
+-        defer if (!keep) candidate.deinit(self.allocator);
+-        if (candidate.incomplete() or candidate.failed_quality or candidate.no_speech_prob >= search.no_speech_threshold or
+-            decoder.suspicious(candidate.text, ms) or !singleCaption(sp, candidate.tokens)) return null;
+-        const closing = candidate.lastBoundary(sp, ms) orelse return null;
+-        if (closing.ms < end.ms or closing.ms > released + 120) return null;
+-        const improved = lexicalScore(candidate.tokens, candidate.token_probs, sp.eot) orelse return null;
+-        const evidence = wordEvidence(&self.model.tokenizer, candidate.tokens, candidate.token_probs) orelse return null;
+-        if (improved < score + 0.06 or improved < -0.35 or evidence.lowest < weak.lowest + 0.05 or
+-            evidence.count != words.len + 1 or !words.supportsSplit(candidate.text, index)) return null;
+-
+-        var verify = search;
+-        verify.beam_size = 3;
+-        verify.temperature_fallback = false;
+-        verify.without_timestamps = true;
+-        const vote = try self.timedSearch(&self.piece_cross_kv.?, ms, verify);
+-        defer vote.deinit(self.allocator);
+-        if (vote.incomplete() or vote.failed_quality or vote.no_speech_prob >= search.no_speech_threshold or
+-            !sameWords(candidate.text, vote.text) or
+-            (lexicalScore(vote.tokens, vote.token_probs, sp.eot) orelse return null) < -0.35) return null;
+-        keep = true;
+-        self.stats.context_revisions += 1;
+-        return candidate;
+-    }
+-
+     // Some brief sentences remain uncertain after a wider search on
+     // the trimmed encoder output. Re-encode the same PCM at full context.
+     // A wider untimed search votes on the words, never the boundaries.
+@@ -1128,15 +919,8 @@
+         const score = lexicalScore(greedy.tokens, greedy.token_probs, sp.eot) orelse return null;
+         const words = SentenceWords.parse(greedy.text) orelse return null;
+         const closed = if (end) |b| b.ms else ms;
+-        // A fallback can suggest a loop but cannot authorize a rewrite.
+-        // Keep longer continuations on their existing verification path.
+-        const fallback = greedy.temperature_used != 0 or greedy.failed_quality;
+-        if (fallback and (end == null or ms - closed > 300)) {
+-            if (greedy.failed_quality) return null;
+-            return self.reviewLongTail(cross, pcm, greedy, closed, search);
+-        }
++        if (greedy.temperature_used != 0) return self.reviewLongTail(cross, pcm, greedy, closed, search);
+         const compressed = try self.compressedText(cross, pcm, greedy, &words, closed, search);
+-        if (fallback and compressed == null) return null;
+         if (compressed == null and (end == null or !words.needsContext(ms, closed, score)))
+             return self.reviewLongTail(cross, pcm, greedy, closed, search);
+ 
+@@ -1174,7 +958,6 @@
+         const improved = lexicalScore(candidate.tokens, candidate.token_probs, sp.eot) orelse return null;
+         if (compressed) |target| {
+             if (improved < -0.45 or !sameWords(target, candidate.text)) return null;
+-            if (fallback and (improved < score + 0.05 or ms - second.ms > 300 or !compatibleEnd(end, second))) return null;
+             if (target.len == greedy.text.len) {
+                 if (second.ms < closed + 180) return null;
+             }
+@@ -1202,18 +985,13 @@
+         const ms: u32 = @intCast(pcm.len / 16);
+         if (ms > 8000 or end < 1000 or ms - end > 800) return null;
+         const cut = @as(usize, end) * 16;
+-        const fallback = original.temperature_used != 0 or original.failed_quality;
+-        const clause = if (fallback) exactClause(original.text, parsed, end) orelse return null else crowdedClause(original.text, parsed, end);
++        const clause = crowdedClause(original.text, parsed, end);
+         if (clause == null) {
+             const last = parsed.words[parsed.len - 1];
+             // The existing early-boundary retry already expands fast
+             // sentences. Avoid a redundant encoding and warning.
+             if (ms - end < 350 or last.len < 6 or !plainWord(last) or earlySentence(original.text, end, ms) or
+                 trailingRelease(pcm, cut) != null or continuedWordEnd(pcm, cut) == null) return null;
+-        } else if (clause.?.exact) {
+-            // A loop can fill the pause after a clause. Never discard
+-            // a later attack on the strength of the text alone.
+-            if (ms - end > 80 and !steadyBackground(pcm, cut, .clause)) return null;
+         } else if (clause.?.width == 3) {
+             // A short repeat is common in real speech. Only review two
+             // adjoining captions with a quiet tail and an aligned copy.
+@@ -1226,7 +1004,7 @@
+         defer self.t_align_ns += monotonicNs() -| started;
+         const ranges = try splitTimestampSubSegments(a, self.model.tokenizer.special, original.tokens, 0, end);
+         defer a.free(ranges);
+-        const split = clause != null and !clause.?.exact and clause.?.width == 3;
++        const split = clause != null and clause.?.width == 3;
+         if (split) {
+             if (ranges.len != 2 or ranges[0].end_ms != ranges[1].start_ms) return null;
+         } else if (ranges.len != 1) return null;
+@@ -1250,22 +1028,17 @@
+     // An early timestamp can split a final syllable. Extending the
+     // caption also consumes the rest of this window, so require two
+     // complete readings to agree independently on its last words.
+-    fn confirmContinuation(self: *Session, cross: *const kv_mod.CrossKVCache, ms: u32, text: []const u8, search: decoder.DecodeOptions, scope: Continuation) !bool {
++    fn confirmContinuation(self: *Session, cross: *const kv_mod.CrossKVCache, ms: u32, text: []const u8, search: decoder.DecodeOptions) !bool {
+         var verify = search;
+         verify.without_timestamps = true;
+         verify.temperature_fallback = false;
+-        for ([_]usize{ if (scope == .ending) 1 else 2, 3 }) |width| {
++        for ([_]usize{ 1, 3 }) |width| {
+             verify.beam_size = width;
+             self.stats.boundary_checks += 1;
+             const vote = try self.timedSearch(cross, ms, verify);
+             defer vote.deinit(self.allocator);
+-            if (vote.incomplete() or vote.failed_quality or vote.no_speech_prob >= search.no_speech_threshold) return false;
+-            const matches = switch (scope) {
+-                .sentence => sameWords(text, vote.text),
+-                .interior => |review| review.accepts(text, vote.text),
+-                .ending => agreesOnEnding(text, vote.text),
+-            };
+-            if (!matches) return false;
++            if (vote.incomplete() or vote.failed_quality or vote.no_speech_prob >= search.no_speech_threshold or
++                !agreesOnEnding(text, vote.text)) return false;
+         }
+         return true;
+     }
+@@ -1709,10 +1482,6 @@
+                     }
+                 }
+             }
+-            const small_context_model = h.n_audio_ctx <= 1500 and h.n_audio_state <= 512 and h.n_text_state <= 512 and
+-                h.n_audio_layer <= 6 and h.n_text_layer <= 6;
+-            const can_expand_context = small_context_model and dec_opts.hotwords == null and
+-                opts.dynamic_audio_ctx and enc_ctx < h.n_audio_ctx;
+             var quiet_clause_tail = false;
+             var confirmed_closing: ?usize = null;
+             // A complete greedy reading can still contain low-probability
+@@ -1723,10 +1492,10 @@
+                 !opts.diarize and !model.tokenizer.special.is_multilingual and rhythm == null and
+                 opts.prompt == null and search.hotwords == null and search.prompt_tokens.len == 0 and
+                 search.beam_size == 1 and !search.without_timestamps and
+-                !decoded.incomplete() and decoded.no_speech_prob < opts.no_speech_threshold and
+-                chunk_dur_ms <= 15000 and first_run.n >= 2 and first_run.n <= 32)
++                !decoded.incomplete() and !decoded.failed_quality and decoded.no_speech_prob < opts.no_speech_threshold and
++                chunk_dur_ms <= 15000 and first_run.n >= 6 and first_run.n <= 32)
+             {
+-                const sentence = if (first_run.n >= 6 and !decoded.failed_quality and decoded.temperature_used == 0)
++                const sentence = if (decoded.temperature_used == 0)
+                     try self.reviewSentence(cross_kv, chunk_dur_ms, decoded, search, dec_opts.hotwords == null)
+                 else
+                     null;
+@@ -1738,17 +1507,12 @@
+                     decoded = candidate;
+                     search.beam_size = 3;
+                     search.temperature_fallback = false;
+-                } else if (can_expand_context) {
+-                    const normal = if (first_run.n >= 6) try self.reviewContext(cross_kv, input, decoded, search) else null;
+-                    const reviewed = normal orelse try self.reviewDisplaced(cross_kv, input, decoded, search, &confirmed_closing);
+-                    if (reviewed) |review| switch (review) {
++                } else if (dec_opts.hotwords == null and opts.dynamic_audio_ctx and enc_ctx < h.n_audio_ctx and
++                    h.n_audio_ctx <= 1500 and h.n_audio_state <= 512 and h.n_text_state <= 512 and
++                    h.n_audio_layer <= 6 and h.n_text_layer <= 6)
++                {
++                    if (try self.reviewContext(cross_kv, input, decoded, search)) |review| switch (review) {
+                         .closing => |sample| confirmed_closing = sample,
+-                        .disputed_closing => |sample| {
+-                            confirmed_closing = sample;
+-                            self.recovery.search_disagreements += 1;
+-                            disagreement = true;
+-                            margin = null;
+-                        },
+                         .reading => |candidate| {
+                             if (candidate.lastBoundary(model.tokenizer.special, chunk_dur_ms)) |b| {
+                                 quiet_clause_tail = chunk_dur_ms - b.ms > 300;
+@@ -1910,13 +1674,6 @@
+                 limit = span.end_sample;
+                 continue;
+             }
+-            // The detector found this voice below its adaptive noise floor.
+-            // Never publish a fragment or a weak spelling from this pass.
+-            const reply = self.windows.reply == .decoding;
+-            if (reply and !supportedReply(decoded, model.tokenizer.special.eot, runs.n, opts.no_speech_threshold)) {
+-                self.stats.discard(.empty, span.start_sample, chunk_pcm.len);
+-                return;
+-            }
+             // Two very different counts can mean a lost first word in
+             // the instruction, even if the retry fits the opening pulses.
+             var disputed = if (rhythm) |r| runs.n == runs.first + 2 and
+@@ -1977,26 +1734,19 @@
+                 continue;
+             }
+             if ((expanded or h.n_audio_ctx < 1000) and !decoded.incomplete() and exhausted) {
+-                if (!check_failure or !expanded or closing == null) return error.LowQualityTranscript;
+-                if (runs.n == 1) {
+-                    // Timestamp scores can dominate an isolated reply. Keep
+-                    // the original word, times and quality warning only when
+-                    // an unprompted lexical search passes the same thresholds.
+-                    if (chunk_dur_ms > 2000 or decoded.compression_ratio > opts.compression_ratio_threshold or
+-                        !plainWord(std.mem.trim(u8, decoded.text, delimiters))) return error.LowQualityTranscript;
+-                    var other = search;
+-                    other.temperature_fallback = false;
+-                    other.without_timestamps = true;
+-                    self.stats.quality_checks += 1;
+-                    const plain = try self.timedSearch(cross_kv, chunk_dur_ms, other);
+-                    defer plain.deinit(allocator);
+-                    if (plain.incomplete() or plain.failed_quality or !sameWords(decoded.text, plain.text)) return error.LowQualityTranscript;
+-                } else if (!automatic or !small_context_model or !opts.dynamic_audio_ctx or
+-                    opts.compression_ratio_threshold < (TranscribeOptions{}).compression_ratio_threshold or
+-                    !try self.confirmClauses(chunk_pcm, decoded, search))
+-                {
+-                    return error.LowQualityTranscript;
+-                }
++                // Timestamp scores can dominate an isolated reply. Keep
++                // the original word, times and quality warning only when
++                // an unprompted lexical search passes the same thresholds.
++                if (!check_failure or !expanded or runs.n != 1 or closing == null or
++                    chunk_dur_ms > 2000 or decoded.compression_ratio > opts.compression_ratio_threshold or
++                    !plainWord(std.mem.trim(u8, decoded.text, delimiters))) return error.LowQualityTranscript;
++                var other = search;
++                other.temperature_fallback = false;
++                other.without_timestamps = true;
++                self.stats.quality_checks += 1;
++                const plain = try self.timedSearch(cross_kv, chunk_dur_ms, other);
++                defer plain.deinit(allocator);
++                if (plain.incomplete() or plain.failed_quality or !sameWords(decoded.text, plain.text)) return error.LowQualityTranscript;
+                 self.stats.confirmed_recoveries += 1;
+             }
+             var advanced = false;
+@@ -2031,7 +1781,6 @@
+             }
+             var release_end: ?usize = null;
+             var continued_ending = false;
+-            var verified_ending = false;
+             if (closing) |boundary| {
+                 const consumed = @as(usize, boundary.ms) * 16;
+                 if (!advanced and !supported and !(joint_region and !decoded.incomplete()) and (!short or decoded.incomplete() or h.n_audio_ctx < 1000) and
+@@ -2066,7 +1815,6 @@
+                                 agreesOnEnding(decoded.text, other.text))
+                             {
+                                 release_end = end_sample;
+-                                verified_ending = true;
+                                 self.stats.confirmed_endings += 1;
+                             }
+                         }
+@@ -2076,7 +1824,7 @@
+                         const release = continued orelse fadingWordEnd(chunk_pcm, consumed) orelse
+                             if (!expanded and runs.n >= 4 and steadyBackground(chunk_pcm, consumed, .ending)) consumed else null;
+                         if (release) |end_sample| {
+-                            if (try self.confirmContinuation(cross_kv, chunk_dur_ms, decoded.text, search, .ending)) {
++                            if (try self.confirmContinuation(cross_kv, chunk_dur_ms, decoded.text, search)) {
+                                 release_end = end_sample;
+                                 continued_ending = true;
+                             }
+@@ -2092,19 +1840,6 @@
+                 }
+             }
+             if (continued_ending) self.stats.continued_endings += 1;
+-            if (review_boundary and can_expand_context and !resumed and confirmed_closing == null and
+-                (verified_ending or continued_ending) and runs.n >= 6 and runs.n <= 12 and chunk_dur_ms <= 5000)
+-            {
+-                if (try self.reviewSplit(chunk_pcm, decoded, search, release_end.?)) |candidate| {
+-                    self.recovery.search_disagreements += 1;
+-                    disagreement = true;
+-                    margin = null;
+-                    decoded.deinit(allocator);
+-                    decoded = candidate;
+-                    published = decoded.tokens.len;
+-                    cross_kv = &self.piece_cross_kv.?;
+-                }
+-            }
+             if (!advanced and decoded.incomplete()) {
+                 // Retry a smaller window before publishing any unverified text.
+                 if (decoded.stopped_on_loop) self.prev_tokens.clearRetainingCapacity();
+@@ -2132,8 +1867,8 @@
+             // repeated openings. Keep these visible to confidence consumers.
+             const split_unverified = runs.first >= 3 and margin == null and (expanded or (joint_region and span.end_sample < joint_end));
+             const unverified = (compare_opening or joint_region and runs.first >= 2) and width == 1;
+-            var acoustic_warning = reply or weak_baseline;
+-            var weak = reply or empty_retry or prior_disagreement or weak_baseline or disagreement or count_error or unverified or decoded.failed_quality or (short and (decoded.avg_logprob < -0.8 or decoder.suspicious(decoded.text, chunk_dur_ms))) or openingMismatch(rhythm, raw.len, decoded.text);
++            var acoustic_warning = weak_baseline;
++            var weak = empty_retry or prior_disagreement or weak_baseline or disagreement or count_error or unverified or decoded.failed_quality or (short and (decoded.avg_logprob < -0.8 or decoder.suspicious(decoded.text, chunk_dur_ms))) or openingMismatch(rhythm, raw.len, decoded.text);
+             const prompted = self.first_decode and opts.prompt != null;
+             self.first_decode = false;
+ 
+@@ -2530,202 +2265,6 @@
+     }
+ };
+ 
+-const CrossingSyllable = struct {
+-    // Only a distinct release after a closure supplies its own end.
+-    release: ?usize,
+-};
+-
+-// A partial last syllable can straddle the cut even on a longer
+-// sentence. Require sound on both sides and reject a new voiced onset.
+-// A stop can have a short closure followed by a weak, noisy release.
+-fn crossingSyllable(pcm: []const f32, cut: usize) ?CrossingSyllable {
+-    const frame = 160;
+-    if (cut < 16000 or cut >= pcm.len or pcm.len - cut < 22 * frame or pcm.len - cut > 60 * frame) return null;
+-    const peak = peakEnergy(pcm[cut - 16000 .. cut]);
+-    if (peak < frame * 0.003 * 0.003) return null;
+-    const gate = peak * 0.04 * 0.04;
+-    if (peakEnergy(pcm[cut - 5 * frame .. cut]) < peak * 0.01 or
+-        peakEnergy(pcm[cut .. cut + 5 * frame]) < peak * 0.01) return null;
+-
+-    var quiet: usize = 0;
+-    var floor = peak;
+-    var burst: usize = 0;
+-    var rising: usize = 0;
+-    var last = cut;
+-    var i = cut - 3 * frame;
+-    while (i + frame <= pcm.len) : (i += frame) {
+-        const block = pcm[i..][0..frame];
+-        const energy = frameEnergy(block);
+-        if (energy < gate) {
+-            // A softer answer may never cross the preceding voice's gate.
+-            if (quiet >= 5 and energy > @max(frame * 0.001 * 0.001, floor * 25)) {
+-                rising += 1;
+-                if (rising >= 3) return null;
+-            } else rising = 0;
+-            floor = @min(floor, energy);
+-            quiet += 1;
+-            continue;
+-        }
+-        if (energy > peak * 3) return null;
+-        if (quiet >= 5 or burst != 0) {
+-            const crossings = zeroCrossings(block);
+-            if (burst == 0) {
+-                if (quiet > 10 or i < cut + 7 * frame or crossings < 24) return null;
+-            } else if (quiet >= 3) return null;
+-            if (energy > peak * 0.16 * 0.16 or burst >= 8) return null;
+-            // Allow the short initial transient and a DC decay. A
+-            // sustained low-frequency oscillation could be a new vowel.
+-            if (burst >= 3 and crossings > 2 and crossings < 16) return null;
+-            burst += 1;
+-            last = i + frame;
+-        }
+-        floor = peak;
+-        rising = 0;
+-        quiet = 0;
+-    }
+-    if (burst != 0 and quiet < 4) return null;
+-    if (i < pcm.len and frameEnergy(pcm[i..]) >= gate) return null;
+-    return .{ .release = if (burst >= 2 and last >= cut + 20 * frame) last else null };
+-}
+-
+-const Continuation = union(enum) {
+-    ending,
+-    sentence,
+-    interior: *InteriorReview,
+-};
+-
+-// Keep the disputed position fixed across all five readings. The last
+-// three words must agree, including the one that straddles the cut.
+-const InteriorReview = struct {
+-    index: usize,
+-    count: usize,
+-    disputed: bool = false,
+-
+-    fn init(evidence: ?WordEvidence, count: usize) ?InteriorReview {
+-        const e = evidence orelse return null;
+-        if (count < 6 or count != e.count or e.weakest < 2 or e.weakest >= count - 3 or
+-            !(e.lowest < 0.5 and e.second >= e.lowest + 0.05)) return null;
+-        return .{ .index = e.weakest, .count = count };
+-    }
+-
+-    fn accepts(self: *InteriorReview, text: []const u8, vote: []const u8) bool {
+-        if (sameWords(text, vote)) return true;
+-        const a = SentenceWords.parse(text) orelse return false;
+-        const b = SentenceWords.parse(vote) orelse return false;
+-        if (a.len != self.count or b.len != self.count) return false;
+-        for (a.words[0..a.len], b.words[0..b.len], 0..) |x, y, i| {
+-            if (i != self.index) {
+-                if (!std.ascii.eqlIgnoreCase(x, y)) return false;
+-            } else if (!plainWord(x) or !plainWord(y)) return false;
+-        }
+-        self.disputed = true;
+-        return true;
+-    }
+-};
+-
+-const EndingWords = struct {
+-    count: usize,
+-    last: []const u8,
+-    prev: []const u8,
+-    pair: bool,
+-    crossing: bool,
+-
+-    fn sameSentence(self: EndingWords, original: []const u8, candidate: []const u8) bool {
+-        // A fresh reading can close quoted speech before a reporting
+-        // clause. Keep apostrophes and hyphens significant.
+-        return if (self.crossing)
+-            sameWordsSeparatedBy(original, candidate, delimiters ++ "\"")
+-        else
+-            sameWords(original, candidate);
+-    }
+-
+-    fn endsInStop(self: EndingWords) bool {
+-        return switch (std.ascii.toLower(self.last[self.last.len - 1])) {
+-            'p', 't', 'k', 'b', 'd', 'g' => true,
+-            else => false,
+-        };
+-    }
+-
+-    fn parse(text: []const u8, gap: u32, continuous: bool) ?EndingWords {
+-        var prev: []const u8 = "";
+-        var last: []const u8 = "";
+-        var n: usize = 0;
+-        var it = std.mem.tokenizeAny(u8, text, delimiters);
+-        while (it.next()) |word| {
+-            if (std.ascii.eqlIgnoreCase(word, last)) return null;
+-            for (word) |c| if (std.ascii.isDigit(c)) return null;
+-            prev = last;
+-            last = word;
+-            n += 1;
+-        }
+-        if (n < 2 or n > 32 or !plainWord(last) or repeatedPhrase(text) != 0) return null;
+-        const pair = gap > 1000;
+-        const crossing = continuous and gap <= 600 and n >= 4 and n <= 24;
+-        if (pair) {
+-            if (n < 6 or !plainWord(prev) or prev.len < 4 or last.len < 4 or prev.len + last.len < 12) return null;
+-        } else if (!crossing and (gap < 400 or n > 8 or (last.len < 3 and n > 2))) return null;
+-        return .{ .count = n, .last = last, .prev = prev, .pair = pair, .crossing = crossing };
+-    }
+-
+-    fn supports(self: EndingWords, alignment: []const align_mod.WordTiming, closed: u32, end: u32) bool {
+-        if (self.count < 2 or alignment.len != self.count or end < closed) return false;
+-        const a = alignment[alignment.len - 2];
+-        const b = alignment[alignment.len - 1];
+-        if (a.approximate or b.approximate or a.start_ms >= a.end_ms or a.end_ms > b.start_ms or
+-            b.start_ms >= b.end_ms or b.end_ms > end or !sameWords(a.text, self.prev) or !sameWords(b.text, self.last)) return false;
+-        if (end == closed) {
+-            if (self.pair) return closed - a.start_ms <= 120;
+-            if (self.crossing) return closed - b.start_ms <= @min(240, self.last.len * 40);
+-            return closed - b.start_ms <= @max(80, @min(200, self.last.len * 25));
+-        }
+-        if (self.crossing and end - b.end_ms <= 160 and b.end_ms >= closed +| 200 and
+-            b.start_ms +| 160 >= closed and b.end_ms - b.start_ms >= 220) return true;
+-        if (end - b.end_ms > 300 or b.end_ms < closed +| 300) return false;
+-        if (!self.pair) return b.start_ms +| 100 >= closed and b.end_ms - b.start_ms >= 160;
+-        return a.start_ms >= closed and a.end_ms - a.start_ms >= 100 and b.end_ms - b.start_ms >= 100 and
+-            b.end_ms - a.start_ms >= 500;
+-    }
+-};
+-
+-// A fresh timestamp can still cut through the release. Inspect up
+-// to 100 ms of decay and require a stable floor for the rest. Reject
+-// any renewed speech after a pause, even inside that short interval.
+-fn settledEnding(pcm: []const f32, end: u32, text: []const u8) ?usize {
+-    const cut = @as(usize, end) * 16;
+-    if (cut > pcm.len) return null;
+-    if (end == pcm.len / 16 or finalFrication(pcm, cut, text)) return pcm.len;
+-    if (trailingRelease(pcm, cut)) |release| return release;
+-    if (cut < 16000 or pcm.len - cut > 4800) return null;
+-    const peak = peakEnergy(pcm[cut - 16000 .. cut]);
+-    var quiet: usize = 0;
+-    var i = cut;
+-    while (i <= cut + 1600 and i + 1600 <= pcm.len) : (i += 160) {
+-        if (steadyBackground(pcm, i, .clause)) return i;
+-        const energy = frameEnergy(pcm[i..][0..160]);
+-        if (quiet >= 4 and energy > peak * 0.01) return null;
+-        if (energy < peak * 0.0025) quiet += 1 else quiet = 0;
+-    }
+-    return null;
+-}
+-
+-// A closing s or z can begin just after the new timestamp. Require a
+-// short high-frequency release without room for a following vowel.
+-fn finalFrication(pcm: []const f32, cut: usize, text: []const u8) bool {
+-    const sentence = std.mem.trimEnd(u8, text, delimiters);
+-    if (cut >= pcm.len or sentence.len == 0) return false;
+-    const last = std.ascii.toLower(sentence[sentence.len - 1]);
+-    if (last != 's' and last != 'z') return false;
+-    const tail = pcm[cut..];
+-    if (tail.len < 6 * 160 or tail.len > 12 * 160) return false;
+-    var i: usize = 0;
+-    while (i + 160 <= tail.len) : (i += 160) {
+-        const crossings = zeroCrossings(tail[i..][0..160]);
+-        const minimum: usize = if (i < 320) 16 else 90;
+-        if (crossings < minimum) return false;
+-    }
+-    return i == tail.len or frameEnergy(tail[i..]) <= frameEnergy(tail[i - 160 .. i]);
+-}
+-
+ fn verifiedTailEnd(pcm: []const f32, closed: u32, end: u32) ?usize {
+     const ms = pcm.len / 16;
+     if (end <= closed or end > ms) return null;
+@@ -3100,12 +2639,6 @@
+     try expect(!credibleSentence(chunk, 2500, 100, 0.6));
+ }
+ 
+-fn supportedReply(decoded: decoder.DecodedChunk, eot: u32, words: usize, silence: f32) bool {
+-    if (!(decoded.no_speech_prob < silence) or words != 1 or decoded.incomplete() or decoded.failed_quality or decoded.temperature_used != 0) return false;
+-    const score = lexicalScore(decoded.tokens, decoded.token_probs, eot) orelse return false;
+-    return score >= -0.8;
+-}
+-
+ // Ignore timestamp probabilities and the end token when estimating
+ // confidence in the emitted words. Refuse empty or invalid evidence.
+ fn lexicalScore(ids: []const u32, probs: []const f32, eot: u32) ?f32 {
+@@ -3153,52 +2686,7 @@
+     first: []const u8,
+     width: usize,
+     total: usize,
+-    exact: bool = false,
+ };
+-
+-// Ignore an isolated attack that happens to lie at a timestamp cut.
+-// Each third must contain both measurable and locally significant energy.
+-fn clauseActivity(pcm: []const f32) bool {
+-    const n = pcm.len / 3;
+-    const floor = @max(0.00016, peakEnergy(pcm) * 0.005);
+-    return peakEnergy(pcm[0..n]) >= floor and peakEnergy(pcm[n .. 2 * n]) >= floor and
+-        peakEnergy(pcm[2 * n ..]) >= floor;
+-}
+-
+-fn separateClauses(ranges: []const SubSegmentRange, copies: usize, ms: u32) bool {
+-    if (ranges.len != copies or copies < 3) return false;
+-    var end: u32 = 0;
+-    for (ranges) |r| {
+-        if (r.start_ms < end or r.start_ms - end > 200 or r.end_ms > ms or
+-            r.end_ms -| r.start_ms < 800 or r.end_ms - r.start_ms > 3000) return false;
+-        end = r.end_ms;
+-    }
+-    return ms - end <= 200;
+-}
+-
+-// Find the shortest exact unit. Two-word commands cannot supply a
+-// longer clause, even if repeated an even number of times.
+-fn exactClause(text: []const u8, parsed: *const SentenceWords, end_ms: u32) ?ClauseCopy {
+-    if (end_ms < 1000 or parsed.len * 1000 < 3 * @as(u64, end_ms)) return null;
+-    return wholeCopies(text, parsed);
+-}
+-
+-fn wholeCopies(text: []const u8, parsed: *const SentenceWords) ?ClauseCopy {
+-    periods: for (2..parsed.len / 2 + 1) |width| {
+-        if (parsed.len % width != 0) continue;
+-        for (parsed.words[width..parsed.len], 0..) |word, i| {
+-            if (!std.ascii.eqlIgnoreCase(word, parsed.words[i])) continue :periods;
+-        }
+-        if (width == 2) return null;
+-        return .{
+-            .first = text[0 .. text.len - afterRun(text, width).len],
+-            .width = width,
+-            .total = parsed.len,
+-            .exact = true,
+-        };
+-    }
+-    return null;
+-}
+ 
+ // A whole clause repeated in one window, possibly with a conjunction
+ // between copies, or one changed opening word. Never shorten a list of
+@@ -3207,10 +2695,6 @@
+     const width = parsed.len / 2;
+     if (width < 3 or (width == 3 and parsed.len != 6)) return null;
+     if (end_ms < 1000 or parsed.len * 1000 < 4 * @as(u64, end_ms)) return null;
+-    if (repeatedPhrase(text) != 0) return null;
+-    if (wholeCopies(text, parsed)) |copy| {
+-        if (copy.total >= 3 * copy.width) return copy;
+-    }
+     const second = parsed.len - width;
+     if (second != width) {
+         const link = parsed.words[width];
+@@ -3236,24 +2720,7 @@
+     const second = alignment[clause.width].start_ms;
+     const first_ms = alignment[clause.width - 1].end_ms - alignment[0].start_ms;
+     const second_ms = previous - second;
+-    if (!clause.exact) return second_ms <= 60 * (clause.total - clause.width) and second_ms <= first_ms / 2;
+-    if (second_ms > first_ms / 2) return false;
+-    // A closing timestamp can stretch the last word of a short copy.
+-    // Require the preceding words to collapse into the same instant.
+-    if (clause.total == 2 * clause.width) {
+-        const last = alignment[clause.total - 1];
+-        return second_ms <= first_ms / 3 and second_ms <= 120 * clause.width and
+-            last.start_ms - second <= 40 * (clause.width - 1) and last.end_ms - last.start_ms <= 300;
+-    }
+-    // A plausible second repetition followed by several short ones
+-    // must survive. Inspect each extra copy as well as their total.
+-    if (second_ms > 60 * (clause.total - clause.width)) return false;
+-    for (1..clause.total / clause.width) |i| {
+-        const start = i * clause.width;
+-        const end = alignment[start + clause.width - 1].end_ms;
+-        if (end - alignment[start].start_ms > 60 * clause.width) return false;
+-    }
+-    return true;
++    return second_ms <= 60 * (clause.total - clause.width) and second_ms <= first_ms / 2;
+ }
+ 
+ const SentenceWords = struct {
+@@ -3351,69 +2818,6 @@
+     fn needsContext(self: *const SentenceWords, ms: u32, end: u32, score: f32) bool {
+         return ms >= 1800 and ms <= 5000 and end <= ms and ms - end <= 300 and
+             self.len <= 12 and score < -0.32;
+-    }
+-
+-    fn splitIndex(self: *const SentenceWords, evidence: WordEvidence) ?usize {
+-        const i = evidence.weakest;
+-        if (evidence.count != self.len or i < 2 or i >= self.len - 2 or
+-            !(evidence.lowest < 0.40 and evidence.lowest < evidence.second)) return null;
+-        const word = self.words[i];
+-        if (word.len < 5 or !lettersOnly(word)) return null;
+-        for (word[1..]) |c| if (!std.ascii.isLower(c)) return null;
+-        return i;
+-    }
+-
+-    fn supportsSplit(self: *const SentenceWords, text: []const u8, index: usize) bool {
+-        const other = parse(text) orelse return false;
+-        if (other.len != self.len + 1 or index < 2 or index >= self.len - 2) return false;
+-        for (self.words[0..self.len], 0..) |word, i| {
+-            if (i == index) continue;
+-            const j = if (i < index) i else i + 1;
+-            if (!std.ascii.eqlIgnoreCase(word, other.words[j])) return false;
+-        }
+-        const merged = self.words[index];
+-        const first = other.words[index];
+-        const extra = other.words[index + 1];
+-        if (merged.len < 5 or first.len < 3 or extra.len > 3 or !lettersOnly(first) or
+-            std.ascii.eqlIgnoreCase(merged, first)) return false;
+-        for (extra) |c| if (!std.ascii.isLower(c)) return false;
+-        // A shared stem must leave at most two uncertain letters on
+-        // either side. Reject a pure insertion after an intact word.
+-        const stem = @max(merged.len, first.len) - 2;
+-        return stem <= @min(merged.len, first.len) and std.mem.eql(u8, merged[0..stem], first[0..stem]);
+-    }
+-
+-    // After a split syllable, keep both the opening and the last
+-    // three words fixed. Only the weakest interior word can change.
+-    fn supportsDisplacedEdit(self: *const SentenceWords, text: []const u8, weak: WordEvidence, strong: WordEvidence, gain: f32) bool {
+-        const index = weak.weakest;
+-        if (InteriorReview.init(weak, self.len) == null or self.len != strong.count or
+-            !(gain >= 0.025 and strong.second >= 0.5 and strong.lowest >= 0.3 and strong.lowest >= weak.lowest + 0.025)) return false;
+-        const other = parse(text) orelse return false;
+-        if (self.len != other.len) return false;
+-        for (self.words[0..self.len], other.words[0..other.len], 0..) |left, right, i| {
+-            if (i != index and !std.ascii.eqlIgnoreCase(left, right)) return false;
+-        }
+-        const left = self.words[index];
+-        const right = other.words[index];
+-        if (!plainWord(left) or !plainWord(right)) return false;
+-        for (left) |c| if (!std.ascii.isLower(c)) return false;
+-        for (right) |c| if (!std.ascii.isLower(c)) return false;
+-        // Retain the onset. Require a single substitution, or the same
+-        // letters in order with at most two additions. A missing suffix
+-        // alone could be a genuine change in number or tense.
+-        if (!std.mem.eql(u8, left[0..2], right[0..2])) return false;
+-        if (left.len == right.len) return self.oneLetter(&other, index);
+-        const shorter = if (left.len < right.len) left else right;
+-        const longer = if (left.len < right.len) right else left;
+-        if (shorter.len < 3 or longer.len - shorter.len > 2 or std.mem.startsWith(u8, longer, shorter)) return false;
+-        var matched: usize = 0;
+-        for (longer) |c| {
+-            if (shorter[matched] != c) continue;
+-            matched += 1;
+-            if (matched == shorter.len) return true;
+-        }
+-        return false;
+     }
+ 
+     fn supportsContext(self: *const SentenceWords, text: []const u8, gain: f32) bool {
+@@ -3499,72 +2903,6 @@
+     return .{ .tokens = tokens.len, .ms = ms };
+ }
+ 
+-test "a split requires the unique weakest word between stable pairs" {
+-    const expect = std.testing.expect;
+-    const words = SentenceWords.parse("They found painted noon beside the river.").?;
+-    var evidence = WordEvidence{ .count = 7, .weakest = 2, .lowest = 0.39, .second = 0.5 };
+-    try expect(words.splitIndex(evidence) == 2);
+-    evidence.count -= 1;
+-    try expect(words.splitIndex(evidence) == null);
+-    evidence.count += 1;
+-    evidence.second = evidence.lowest;
+-    try expect(words.splitIndex(evidence) == null);
+-    evidence.second = 0.5;
+-    evidence.lowest = 0.4;
+-    try expect(words.splitIndex(evidence) == null);
+-    evidence.lowest = std.math.nan(f32);
+-    try expect(words.splitIndex(evidence) == null);
+-    evidence.lowest = 0.2;
+-    for ([_]usize{ 0, 1, 3, 5, 6, 7 }) |i| {
+-        evidence.weakest = i;
+-        try expect(words.splitIndex(evidence) == null);
+-    }
+-    evidence.weakest = 2;
+-    for ([_][]const u8{ "They found PAINTED noon beside the river.", "They found McKay noon beside the river.", "They found Pat's noon beside the river." }) |text| {
+-        const protected = SentenceWords.parse(text).?;
+-        try expect(protected.splitIndex(evidence) == null);
+-    }
+-}
+-
+-test "splitting a word preserves surrounding words and rejects unrelated insertions" {
+-    const expect = std.testing.expect;
+-    const words = SentenceWords.parse("They found painted noon beside the river.").?;
+-    const revised = "They found paint at noon beside the river.";
+-    try expect(words.supportsSplit(revised, 2));
+-    try expect(!words.supportsSplit(revised, 3));
+-    for ([_][]const u8{
+-        "They found painted at noon beside the river.",
+-        "They found paintings at noon beside the river.",
+-        "They found lunch at noon beside the river.",
+-        "They found paint at noon beside a river.",
+-        "We found paint at noon beside the river.",
+-        "They found paint at 5 beside the river.",
+-        "They found paint then noon beside the river.",
+-        "They found paint to to noon beside the river.",
+-        "They found paint At noon beside the river.",
+-        "They found paint at noon beside the river tonight.",
+-        "They found paint noon beside the river.",
+-        "They found painted noon beside the river.",
+-    }) |text| try expect(!words.supportsSplit(text, 2));
+-    const joined = SentenceWords.parse("We will pickup the books after class.").?;
+-    try expect(joined.supportsSplit("We will pick up the books after class.", 2));
+-}
+-
+-test "split review keeps one ordered pair of caption boundaries" {
+-    const sp = @import("../model/tokenizer.zig").SpecialTokens.fromVocabSize(51_864);
+-    const t = sp.timestamp_begin;
+-    const expect = std.testing.expect;
+-    try expect(singleCaption(sp, &.{ t, 12, 23, t + 90 }));
+-    try expect(!singleCaption(sp, &.{}));
+-    try expect(!singleCaption(sp, &.{ t, t + 10 }));
+-    try expect(!singleCaption(sp, &.{ 12, 23, t + 90 }));
+-    try expect(!singleCaption(sp, &.{ t, 12, 23 }));
+-    try expect(!singleCaption(sp, &.{ t + 30, 12, t + 30 }));
+-    try expect(!singleCaption(sp, &.{ t + 31, 12, t + 30 }));
+-    try expect(!singleCaption(sp, &.{ t, 12, t + 30, t + 31, 23, t + 90 }));
+-    try expect(!singleCaption(sp, &.{ t, sp.eot, t + 30 }));
+-}
+-
+ test "only a timed open phrase can use the window edge for spelling review" {
+     const sp = @import("../model/tokenizer.zig").SpecialTokens.fromVocabSize(51_864);
+     const t = sp.timestamp_begin;
+@@ -3577,12 +2915,6 @@
+     try expect(focusedEnd(sp, &.{ t, 10, t + 21, t + 20, 11 }, 500) == null);
+     try expect(focusedEnd(sp, &.{ t, 10, t + 26, 11 }, 500) == null);
+     try expect(focusedEnd(sp, &.{ t, 10, t + 10 }, 500) == null);
+-}
+-
+-fn singleCaption(sp: @import("../model/tokenizer.zig").SpecialTokens, tokens: []const u32) bool {
+-    if (tokens.len < 3 or !sp.isTimestamp(tokens[0]) or !sp.isTimestamp(tokens[tokens.len - 1])) return false;
+-    for (tokens[1 .. tokens.len - 1]) |id| if (id >= sp.eot) return false;
+-    return tokens[0] < tokens[tokens.len - 1];
+ }
+ 
+ fn compatibleEnd(a: ?decoder.DecodedChunk.Boundary, b: ?decoder.DecodedChunk.Boundary) bool {
+@@ -5119,72 +4451,9 @@
+     }
+ }
+ 
+-test "faint background stays with speech but a quiet voiced word keeps its turn" {
+-    const expect = std.testing.expect;
+-    const cut = 6400;
+-    var samples: [cut + 16000]f32 = @splat(0);
+-    const lead = samples[0..cut];
+-    const next = samples[cut..];
+-    @memset(lead, 0.0004);
+-    try expect(!faintLead(&samples, cut));
+-    @memset(next[0..160], 0.2);
+-    try expect(!faintLead(&samples, cut));
+-    @memset(next, 0.2);
+-    try expect(faintLead(&samples, cut));
+-    try expect(!faintLead(&samples, 0));
+-    try expect(!faintLead(&samples, samples.len));
+-    try expect(!faintLead(samples[0 .. samples.len - 1], cut));
+-    @memset(lead[0 .. cut / 2], 0.00001);
+-    try expect(!faintLead(&samples, cut));
+-    @memset(lead, 0.0004);
+-    lead[100] = 0.01;
+-    try expect(!faintLead(&samples, cut));
+-    @memset(lead, 0.003);
+-    try expect(!faintLead(&samples, cut));
+-    @memset(lead, 0.001);
+-    @memset(next, 0.05);
+-    try expect(!faintLead(&samples, cut));
+-    @memset(next, 0.2);
+-    for (lead, 0..) |*v, i| {
+-        const phase = @as(f32, @floatFromInt(i % 100)) * (2 * std.math.pi / 100.0);
+-        v.* = (8 * @sin(phase) + 6 * @sin(phase * 2)) / 32768.0;
+-    }
+-    try expect(!faintLead(&samples, cut));
+-}
+-
+ test "a zero token budget fails before touching the model or input" {
+     const m: wm_mod.WhisperModel = undefined;
+     try std.testing.expectError(error.InvalidArgument, Session.init(std.testing.allocator, &m, .{ .max_tokens = 0 }));
+-}
+-
+-// A little room tone followed by a pause can look like an isolated
+-// command. Keep these samples in the sentence instead of decoding the
+-// opening alone. Protect voiced words even at a very low level.
+-fn faintLead(pcm: []const f32, cut: usize) bool {
+-    if (cut < 4000 or cut > 9600 or pcm.len > 15 * 16000 or pcm.len < cut + 16000) return false;
+-    const lead = pcm[0..cut];
+-    const peak = @max(std.mem.max(f32, lead), -std.mem.min(f32, lead));
+-    if (peak > 0.006) return false;
+-    const energy = peakEnergy(lead);
+-    if (energy > 160 * 0.002 * 0.002) return false;
+-    const next = pcm[cut..][0..16000];
+-    const voice = peakEnergy(next);
+-    if (voice < 160 * 0.02 * 0.02 or energy > voice * 0.01 * 0.01) return false;
+-    // A brief, softly spoken word can have too few pitched frames
+-    // for a voice decision. A distinct attack and decay still need
+-    // their own turn. Require sound spread across most of the lead.
+-    var quiet: usize = 0;
+-    const frames = lead.len / 160;
+-    for (0..frames) |i| {
+-        if (frameEnergy(lead[i * 160 ..][0..160]) < energy * 0.01) quiet += 1;
+-    }
+-    if (quiet * 4 > frames) return false;
+-    // A single click is insufficient evidence of a louder speaker.
+-    var strong: usize = 0;
+-    for (0..100) |i| {
+-        if (frameEnergy(next[i * 160 ..][0..160]) >= voice * 0.04) strong += 1;
+-    }
+-    return strong >= 5 and !@import("../audio/level.zig").hasVoicing(lead, peak);
+ }
+ 
+ // Look for AC energy to avoid conditioning the decoder on room tone,
+@@ -6202,178 +5471,6 @@
+     try expect(!fricativePair(&pcm));
+ }
+ 
+-test "crossing syllable needs a sustained onset near the cut and a limited tail" {
+-    const expect = std.testing.expect;
+-    const frame = 160;
+-    const cut = 16000;
+-    var pcm: [cut + 61 * frame]f32 = @splat(0);
+-    @memset(pcm[0 .. cut + 7 * frame], 0.1);
+-    try expect(crossingSyllable(pcm[0 .. cut + 22 * frame], cut).?.release == null);
+-    try expect(crossingSyllable(pcm[0 .. cut + 21 * frame], cut) == null);
+-    try expect(crossingSyllable(pcm[0 .. cut + 60 * frame], cut) != null);
+-    try expect(crossingSyllable(&pcm, cut) == null);
+-    try expect(crossingSyllable(&pcm, 0) == null);
+-    try expect(crossingSyllable(&pcm, pcm.len) == null);
+-    @memset(pcm[cut - 5 * frame .. cut], 0);
+-    try expect(crossingSyllable(pcm[0 .. cut + 35 * frame], cut) == null);
+-    @memset(pcm[0..cut], 0.1);
+-    @memset(pcm[cut .. cut + 5 * frame], 0);
+-    try expect(crossingSyllable(pcm[0 .. cut + 35 * frame], cut) == null);
+-}
+-
+-test "crossing syllable distinguishes a stop from a soft reply or another burst" {
+-    const expect = std.testing.expect;
+-    const frame = 160;
+-    const cut = 16000;
+-    var pcm: [cut + 40 * frame]f32 = @splat(0);
+-    @memset(pcm[0 .. cut + 14 * frame], 0.1);
+-    const attack = cut + 20 * frame;
+-    const release = attack + 3 * frame;
+-    for (pcm[attack..release], 0..) |*v, i| v.* = if (i % 4 < 2) -0.009 else 0.009;
+-    try std.testing.expectEqual(@as(?usize, release), crossingSyllable(&pcm, cut).?.release);
+-    try expect(crossingSyllable(pcm[0 .. release + 3 * frame], cut) == null);
+-    @memset(pcm[release + 6 * frame .. release + 10 * frame], 0.002);
+-    try expect(crossingSyllable(&pcm, cut) == null);
+-    @memset(pcm[release..], 0);
+-    @memcpy(pcm[release + 6 * frame .. release + 9 * frame], pcm[attack..release]);
+-    try expect(crossingSyllable(&pcm, cut) == null);
+-    @memset(pcm[release..], 0);
+-    for (pcm[attack..release], 0..) |*v, i| v.* = if (i % 40 < 20) -0.009 else 0.009;
+-    try expect(crossingSyllable(&pcm, cut) == null);
+-    for (pcm[attack .. attack + 10 * frame], 0..) |*v, i| v.* = if (i % 4 < 2) -0.009 else 0.009;
+-    try expect(crossingSyllable(&pcm, cut) == null);
+-}
+-
+-test "crossing syllable keeps words through quoted speech and limits short commands" {
+-    const expect = std.testing.expect;
+-    const line = "Did she find the map?";
+-    const suffix = EndingWords.parse(line, 240, true).?;
+-    try expect(suffix.endsInStop());
+-    try expect(suffix.sameSentence(line, "Did she find the map?\""));
+-    try expect(!suffix.sameSentence(line, "Did he find the map?"));
+-    try expect(!suffix.sameSentence(line, "Did she find the map? Yep."));
+-    try expect(!suffix.sameSentence("We can't go back.", "We cant go back."));
+-    try expect(!suffix.sameSentence("A well-made fine map.", "A well made fine map."));
+-    try expect(EndingWords.parse(line, 240, false) == null);
+-    try expect(EndingWords.parse("Go right now.", 240, true) == null);
+-    try expect(EndingWords.parse("Keep the card for me.", 300, true).?.endsInStop() == false);
+-    try expect(EndingWords.parse("Try again. Try again. Try again.", 300, true) == null);
+-}
+-
+-test "crossing syllable must gain substantial exact time beyond the original close" {
+-    const expect = std.testing.expect;
+-    const suffix = EndingWords.parse("Please take the map.", 240, true).?;
+-    var prev = "the".*;
+-    var last = "map.".*;
+-    var alignment: [4]align_mod.WordTiming = @splat(.{ .text = &.{}, .start_ms = 0, .end_ms = 40, .probability = 1 });
+-    alignment[2] = .{ .text = &prev, .start_ms = 600, .end_ms = 870, .probability = 1 };
+-    alignment[3] = .{ .text = &last, .start_ms = 880, .end_ms = 980, .probability = 1 };
+-    try expect(suffix.supports(&alignment, 1000, 1000));
+-    alignment[3].start_ms = 879;
+-    try expect(!suffix.supports(&alignment, 1000, 1000));
+-    alignment[3].start_ms = 980;
+-    alignment[3].end_ms = 1200;
+-    try expect(suffix.supports(&alignment, 1000, 1240));
+-    alignment[3].start_ms = 981;
+-    try expect(!suffix.supports(&alignment, 1000, 1240));
+-    alignment[3].start_ms = 880;
+-    alignment[3].end_ms = 1199;
+-    try expect(!suffix.supports(&alignment, 1000, 1240));
+-    alignment[3].end_ms = 1200;
+-    alignment[3].approximate = true;
+-    try expect(!suffix.supports(&alignment, 1000, 1240));
+-}
+-
+-test "displaced endings require a distinct word or substantial pair" {
+-    const expect = std.testing.expect;
+-    try expect(EndingWords.parse("Ready for the weekend.", 500, false) != null);
+-    try expect(EndingWords.parse("Ready for the weekend.", 1200, false) == null);
+-    try expect(EndingWords.parse("I have packed the weekend luggage.", 1200, false).?.pair);
+-    try expect(EndingWords.parse("I have packed the wet bag.", 1200, false) == null);
+-    try expect(EndingWords.parse("Next.", 500, false) == null);
+-    try expect(EndingWords.parse("Take the last 2 items.", 500, false) == null);
+-    try expect(EndingWords.parse("Hurry hurry please.", 500, false) == null);
+-    try expect(EndingWords.parse("Try again. Try again. Try again.", 500, false) == null);
+-    try expect(EndingWords.parse("Have a seat by the door before we start.", 500, false) == null);
+-}
+-
+-test "displaced ending requires a squeezed cut and a later exact alignment" {
+-    const expect = std.testing.expect;
+-    const suffix = EndingWords.parse("Travel safely.", 600, false).?;
+-    var first = "Travel".*;
+-    var last = "safely!".*;
+-    var aligned = [_]align_mod.WordTiming{
+-        .{ .text = &first, .start_ms = 0, .end_ms = 840, .probability = 0.8 },
+-        .{ .text = &last, .start_ms = 850, .end_ms = 980, .probability = 0.9 },
+-    };
+-    try expect(suffix.supports(&aligned, 1000, 1000));
+-    aligned[1].start_ms -= 1;
+-    try expect(!suffix.supports(&aligned, 1000, 1000));
+-    aligned[1].start_ms = 900;
+-    aligned[1].end_ms = 1500;
+-    try expect(suffix.supports(&aligned, 1000, 1600));
+-    try expect(!suffix.supports(&aligned, 1000, 1499));
+-    try expect(!suffix.supports(&aligned, 1000, 1801));
+-    try expect(!suffix.supports(aligned[0..1], 1000, 1600));
+-    aligned[1].approximate = true;
+-    try expect(!suffix.supports(&aligned, 1000, 1600));
+-    aligned[1].approximate = false;
+-    aligned[0].end_ms = 901;
+-    try expect(!suffix.supports(&aligned, 1000, 1600));
+-    aligned[0].end_ms = 900;
+-    last[0] = 'b';
+-    try expect(!suffix.supports(&aligned, 1000, 1600));
+-}
+-
+-test "both displaced words must move past the original timestamp" {
+-    const expect = std.testing.expect;
+-    const suffix = EndingWords.parse("We met at the station entrance.", 1200, false).?;
+-    var first = "station".*;
+-    var last = "entrance.".*;
+-    var aligned: [6]align_mod.WordTiming = @splat(.{ .text = &.{}, .start_ms = 0, .end_ms = 20, .probability = 1 });
+-    aligned[4] = .{ .text = &first, .start_ms = 1880, .end_ms = 1940, .probability = 0.9 };
+-    aligned[5] = .{ .text = &last, .start_ms = 1940, .end_ms = 2000, .probability = 0.9 };
+-    try expect(suffix.supports(&aligned, 2000, 2000));
+-    aligned[4].start_ms -= 1;
+-    try expect(!suffix.supports(&aligned, 2000, 2000));
+-    aligned[4].end_ms = 2420;
+-    aligned[5].start_ms = 2420;
+-    aligned[5].end_ms = 2980;
+-    try expect(!suffix.supports(&aligned, 2000, 3200));
+-    aligned[4].start_ms = 2040;
+-    try expect(suffix.supports(&aligned, 2000, 3200));
+-    aligned[4].approximate = true;
+-    try expect(!suffix.supports(&aligned, 2000, 3200));
+-}
+-
+-test "displaced sibilant ends before a fresh vowel" {
+-    const expect = std.testing.expect;
+-    const frame = 160;
+-    var pcm: [13 * frame]f32 = undefined;
+-    for (&pcm, 0..) |*v, i| v.* = if (i % 2 == 0) -0.01 else 0.01;
+-    try expect(finalFrication(&pcm, frame, "Books."));
+-    try expect(!finalFrication(&pcm, frame, "Book."));
+-    try expect(!finalFrication(&pcm, frame, " ."));
+-    try expect(!finalFrication(&pcm, 0, "Books."));
+-    try expect(!finalFrication(&pcm, pcm.len, "Books."));
+-    try expect(!finalFrication(&pcm, 8 * frame, "Books."));
+-    @memset(pcm[10 * frame ..], 0.2);
+-    try expect(!finalFrication(&pcm, frame, "Books."));
+-}
+-
+-test "displaced release stops on a new attack after a pause" {
+-    const expect = std.testing.expect;
+-    const frame = 160;
+-    const at = 16000;
+-    var pcm: [at + 30 * frame]f32 = @splat(0);
+-    for (pcm[0 .. at + 4 * frame], 0..) |*v, i| v.* = if (i % 12 < 6) -0.1 else 0.1;
+-    try std.testing.expectEqual(@as(?usize, at + 4 * frame), settledEnding(&pcm, 1000, "Late."));
+-    try std.testing.expectEqual(@as(?usize, pcm.len), settledEnding(&pcm, 1300, "Late."));
+-    try expect(settledEnding(&pcm, 1301, "Late.") == null);
+-    for (pcm[at + 10 * frame .. at + 20 * frame], 0..) |*v, i| v.* = if (i % 8 < 4) -0.05 else 0.05;
+-    try expect(settledEnding(&pcm, 1000, "Late.") == null);
+-}
+-
+ test "a clipped word needs evidence of a complete loop without new wording" {
+     const expect = std.testing.expect;
+     const phrase = "She saw the birds in flight.";
+@@ -6460,113 +5557,6 @@
+     try expect(!compressedCopy(&aligned, clause));
+     aligned[7].end_ms = 960;
+     aligned[7].start_ms -= 1;
+-    try expect(!compressedCopy(&aligned, clause));
+-}
+-
+-test "crowded clauses use the shortest whole repeated unit" {
+-    const expect = std.testing.expect;
+-    const triple = testClause("Bring the map, bring the map. Bring the map!", 2250).?;
+-    try expect(triple.width == 3 and triple.total == 9 and triple.exact and sameWords(triple.first, "Bring the map"));
+-    try expect(testClause("Bring the map, bring the map. Bring the map!", 2251) == null);
+-    const line = "We saw the lake. ";
+-    const four = testClause(line ++ line ++ line ++ line, 4000).?;
+-    try expect(four.width == 4 and four.total == 16 and four.exact and sameWords(four.first, line));
+-    try expect(testClause(line ++ line ++ "We saw a lake.", 2600) == null);
+-    try expect(testClause(line ++ line ++ line ++ "Today.", 2600) == null);
+-    const command = "Turn left. Turn left. Turn left. Turn left.";
+-    const commands = SentenceWords.parse(command).?;
+-    try expect(exactClause(command, &commands, 2000) == null);
+-    try expect(testClause(command, 2000) == null);
+-    try expect(testClause("Read page 5. " ++ "Read page 5. " ++ "Read page 5. ", 2000) == null);
+-}
+-
+-test "clause activity rejects a missing middle or a lone attack" {
+-    const expect = std.testing.expect;
+-    var pcm: [3 * 1600]f32 = @splat(0);
+-    try expect(!clauseActivity(&pcm));
+-    @memset(pcm[0..160], 0.5);
+-    try expect(!clauseActivity(&pcm));
+-    @memset(pcm[3200..3360], 0.3);
+-    @memset(pcm[1600..1760], 0.002);
+-    try expect(!clauseActivity(&pcm));
+-    @memset(pcm[1600..1760], 0.1);
+-    try expect(clauseActivity(&pcm));
+-}
+-
+-test "separate clauses must cover the window without short or overlapping copies" {
+-    const expect = std.testing.expect;
+-    var ranges: [3]SubSegmentRange = undefined;
+-    for (&ranges, 0..) |*r, i| {
+-        const start: u32 = @intCast(i * 1000);
+-        r.* = .{ .tok_start = 0, .tok_end = 3, .start_ms = start, .end_ms = start + 900 };
+-    }
+-    try expect(separateClauses(&ranges, 3, 3100));
+-    try expect(!separateClauses(&ranges, 4, 3100));
+-    try expect(!separateClauses(&ranges, 3, 3101));
+-    try expect(!separateClauses(&ranges, 3, 2800));
+-    ranges[1].start_ms = 899;
+-    try expect(!separateClauses(&ranges, 3, 3100));
+-    ranges[1].start_ms = 1101;
+-    try expect(!separateClauses(&ranges, 3, 3100));
+-    ranges[1].start_ms = 1000;
+-    ranges[1].end_ms = 1799;
+-    try expect(!separateClauses(&ranges, 3, 3100));
+-    ranges[1].end_ms = 900;
+-    try expect(!separateClauses(&ranges, 3, 3100));
+-}
+-
+-test "fallback clause needs an exact dense copy with a collapsed opening" {
+-    const expect = std.testing.expect;
+-    const doubled = "See you tomorrow. See you tomorrow!";
+-    const parsed = SentenceWords.parse(doubled).?;
+-    const clause = exactClause(doubled, &parsed, 2000).?;
+-    try expect(clause.exact and clause.width == 3 and clause.total == 6);
+-    try expect(exactClause(doubled, &parsed, 2001) == null);
+-    try expect(exactClause(doubled, &parsed, 999) == null);
+-    for ([_][]const u8{ "See you tomorrow. See me tomorrow!", doubled ++ " Again.", "Please come here. And please come here." }) |text| {
+-        const p = SentenceWords.parse(text).?;
+-        try expect(exactClause(text, &p, 1500) == null);
+-    }
+-    const edges = [_]u32{ 220, 940, 1380, 1560, 1580, 1600, 1900 };
+-    var aligned: [6]align_mod.WordTiming = undefined;
+-    for (&aligned, 0..) |*word, i|
+-        word.* = .{ .text = &.{}, .probability = 0.9, .start_ms = edges[i], .end_ms = edges[i + 1] };
+-    try expect(compressedCopy(&aligned, clause));
+-    aligned[5].end_ms += 1;
+-    try expect(!compressedCopy(&aligned, clause));
+-    aligned[5].end_ms = 1900;
+-    aligned[5].start_ms = 1641;
+-    try expect(!compressedCopy(&aligned, clause));
+-    aligned[5].start_ms = 1600;
+-    aligned[4].approximate = true;
+-    try expect(!compressedCopy(&aligned, clause));
+-    aligned[4].approximate = false;
+-    aligned[0].start_ms = 600;
+-    try expect(!compressedCopy(&aligned, clause));
+-}
+-
+-test "each extra clause must be compressed and exactly aligned" {
+-    const expect = std.testing.expect;
+-    const clause = testClause("We saw the lake. " ++ "We saw the lake. " ++ "We saw the lake. ", 3000).?;
+-    var aligned: [12]align_mod.WordTiming = undefined;
+-    for (&aligned, 0..) |*word, i| {
+-        const start: u32 = @intCast(if (i < 4) i * 300 else 1200 + (i - 4) * 40);
+-        word.* = .{ .text = &.{}, .probability = 0.9, .start_ms = start, .end_ms = start + @as(u32, if (i < 4) 300 else 40) };
+-    }
+-    try expect(compressedCopy(&aligned, clause));
+-    aligned[9].approximate = true;
+-    try expect(!compressedCopy(&aligned, clause));
+-    aligned[9].approximate = false;
+-    // The two extra clauses together still average under 60 ms per word.
+-    aligned[11].end_ms = 1600;
+-    try expect(compressedCopy(&aligned, clause));
+-    aligned[11].end_ms += 1;
+-    try expect(!compressedCopy(&aligned, clause));
+-    aligned[11].end_ms = 1520;
+-    for (aligned[8..]) |*word| {
+-        word.start_ms += 300;
+-        word.end_ms += 300;
+-    }
+     try expect(!compressedCopy(&aligned, clause));
+ }
+ 
+@@ -7310,118 +6300,3 @@
+     defer std.testing.allocator.free(ranges);
+     try std.testing.expectEqual(top, ranges[0].end_ms);
+ }
+-
+-test "quiet reply confidence excludes timestamps and needs one complete word" {
+-    var ids = [_]u32{ 110, 5, 6, 120 };
+-    var probs = [_]f32{ 0.001, 0.9, 0.8, 0.001 };
+-    var chunk = decoder.DecodedChunk{
+-        .tokens = &ids,
+-        .token_probs = &probs,
+-        .text = @constCast(" Fine."),
+-        .language = "en",
+-        .language_prob = 1,
+-        .avg_logprob = -0.2,
+-        .no_speech_prob = 0.12,
+-        .compression_ratio = 1,
+-        .temperature_used = 0,
+-        .fallback_triggered = false,
+-    };
+-    const expect = std.testing.expect;
+-    try expect(supportedReply(chunk, 100, 1, 0.6));
+-    try expect(!supportedReply(chunk, 100, 2, 0.6));
+-    try expect(!supportedReply(chunk, 100, 1, 0.12));
+-    chunk.failed_quality = true;
+-    try expect(!supportedReply(chunk, 100, 1, 0.6));
+-    chunk.failed_quality = false;
+-    chunk.temperature_used = 0.2;
+-    try expect(!supportedReply(chunk, 100, 1, 0.6));
+-    chunk.temperature_used = 0;
+-    chunk.reached_limit = true;
+-    try expect(!supportedReply(chunk, 100, 1, 0.6));
+-    chunk.reached_limit = false;
+-    probs = .{ 1, 0.2, 0.4, 1 };
+-    try expect(!supportedReply(chunk, 100, 1, 0.6));
+-    try expect(!supportedReply(chunk, 1, 1, 0.6));
+-}
+-
+-test "a displaced ending permits only a supported interior correction" {
+-    const expect = std.testing.expect;
+-    const weak = WordEvidence{ .count = 7, .weakest = 3, .lowest = 0.35, .second = 0.7 };
+-    const strong = WordEvidence{ .count = 7, .lowest = 0.65, .second = 0.8 };
+-    const original = SentenceWords.parse("They moved the cart through the gate.").?;
+-    const better = "They moved the caret through the gate.";
+-    try expect(original.supportsDisplacedEdit(better, weak, strong, 0.06));
+-    try expect(original.supportsDisplacedEdit("They moved the cast through the gate.", weak, strong, 0.03));
+-    const longer = SentenceWords.parse("They moved the caret through the gate.").?;
+-    try expect(longer.supportsDisplacedEdit("They moved the cart through the gate.", weak, strong, 0.06));
+-    const short = SentenceWords.parse("We saw the pan in the kitchen.").?;
+-    try expect(short.supportsDisplacedEdit("We saw the paint in the kitchen.", weak, strong, 0.04));
+-    for ([_][]const u8{
+-        "They moved the cart through the gate.",
+-        "They moved the carts through the gate.",
+-        "They moved the carding through the gate.",
+-        "They moved the cabin through the gate.",
+-        "They moved the Caret through the gate.",
+-        "They moved the cAret through the gate.",
+-        "They moved the cart's through the gate.",
+-        "They moved the 2nd through the gate.",
+-        "They moved a caret through the gate.",
+-        "They moved the caret through the gates.",
+-        "They moved the caret through the gate, gate.",
+-        "They moved the caret through the gate and waited.",
+-    }) |other| try expect(!original.supportsDisplacedEdit(other, weak, strong, 0.2));
+-    try expect(!original.supportsDisplacedEdit(better, weak, strong, 0.024));
+-    try expect(!original.supportsDisplacedEdit(better, weak, strong, std.math.nan(f32)));
+-    var prev = weak;
+-    prev.weakest = 2;
+-    try expect(!original.supportsDisplacedEdit(better, prev, strong, 0.2));
+-    prev.weakest = 4;
+-    try expect(!original.supportsDisplacedEdit("They moved the cart though the gate.", prev, strong, 0.2));
+-    prev = weak;
+-    prev.second = 0.38;
+-    try expect(!original.supportsDisplacedEdit(better, prev, strong, 0.2));
+-    prev = weak;
+-    prev.lowest = 0.5;
+-    try expect(!original.supportsDisplacedEdit(better, prev, strong, 0.2));
+-    prev = weak;
+-    prev.count -= 1;
+-    try expect(!original.supportsDisplacedEdit(better, prev, strong, 0.2));
+-    var next = strong;
+-    next.lowest = 0.37;
+-    try expect(!original.supportsDisplacedEdit(better, weak, next, 0.2));
+-    next = strong;
+-    next.count += 1;
+-    try expect(!original.supportsDisplacedEdit(better, weak, next, 0.2));
+-}
+-
+-test "a timing vote can disagree only at one fixed interior position" {
+-    const expect = std.testing.expect;
+-    const evidence = WordEvidence{ .count = 8, .weakest = 3, .lowest = 0.32, .second = 0.55 };
+-    var review = InteriorReview.init(evidence, 8).?;
+-    const original = "They saw the bear run through the trees.";
+-    try expect(review.accepts(original, "They saw the bear run through the trees!"));
+-    try expect(!review.disputed);
+-    try expect(review.accepts(original, "They saw the boar run through the trees."));
+-    try expect(review.disputed);
+-    try expect(review.accepts(original, original));
+-    try expect(review.disputed);
+-    // Objections to an opening, an ending or another interior word
+-    // cannot be explained by uncertainty about the selected position.
+-    for ([_][]const u8{
+-        "We saw the bear run through the trees.",
+-        "They saw the boar run through the trees twice.",
+-        "They saw the boar run through the tree.",
+-        "They saw the beast walk through the trees.",
+-        "They saw the bear walk through the trees.",
+-        "They saw the bear bear through the trees.",
+-        "They saw the 2nd run through the trees.",
+-        "They saw the bear run through trees.",
+-    }) |vote| try expect(!review.accepts(original, vote));
+-    try expect(InteriorReview.init(null, 8) == null);
+-    try expect(InteriorReview.init(evidence, 7) == null);
+-    var invalid = evidence;
+-    for ([_]usize{ 0, 1, 5, 6, 7, 8 }) |index| {
+-        invalid.weakest = index;
+-        try expect(InteriorReview.init(invalid, 8) == null);
+-    }
+-}
+--- a/src/audio/level.zig
++++ b/src/audio/level.zig
+@@ -31,23 +31,6 @@
+         return try self.prepare(allocator, pcm);
+     }
+ 
+-    /// Scale only the quiet opening. Keep the following sentence at its
+-    /// recorded level and reserve its original pre-roll for the next turn.
+-    pub fn prepareOpening(self: *QuietSpeech, allocator: std.mem.Allocator, pcm: []const f32, prior: ?usize) !?[]const f32 {
+-        // Already isolated commands have their own onset and retry logic.
+-        // Keep longer boundaries only when both detectors locate the same
+-        // pause to within two frames. The following turn must not shift.
+-        if (prior) |n| {
+-            if (n <= 16800 or n > 24000 or n >= pcm.len) return null;
+-        }
+-        const detected = quietOpening(pcm) orelse return null;
+-        const cut = prior orelse detected;
+-        if (@max(cut, detected) - @min(cut, detected) > 320) return null;
+-        const lead = pcm[0..cut];
+-        const peak = @max(std.mem.max(f32, lead), -std.mem.min(f32, lead));
+-        return try self.apply(allocator, lead, @min(256, 0.25 / peak));
+-    }
+-
+     fn apply(self: *QuietSpeech, allocator: std.mem.Allocator, pcm: []const f32, scale: f32) ![]const f32 {
+         if (scale == 1) {
+             self.gain = 1;
+@@ -59,99 +42,6 @@
+         return self.scratch.items;
+     }
+ };
+-
+-// A faint first word can fall below a turn threshold set by a much
+-// louder sentence. Require a pause and pitch structure on both sides.
+-fn quietOpening(pcm: []const f32) ?usize {
+-    if (pcm.len < 24000 or pcm.len > 15 * 16000) return null;
+-    var peak: f32 = 0;
+-    var gap: usize = 0;
+-    var i: usize = 0;
+-    while (i <= @min(24000, pcm.len - 16000)) : (i += 160) {
+-        const b = pcm[i..][0..160];
+-        const hi = std.mem.max(f32, b);
+-        const lo = std.mem.min(f32, b);
+-        if (i >= 5600 and gap >= 1440 and hi - lo >= 0.0012 and peak >= 0.0006) {
+-            var onset = i;
+-            while (onset < i + 800) : (onset += 16) {
+-                const block = pcm[onset..][0..16];
+-                if (std.mem.max(f32, block) - std.mem.min(f32, block) >= 0.004) break;
+-            }
+-            if (onset == i + 800) onset = i;
+-            const cut = onset - 1360;
+-            const next = pcm[i..][0..16000];
+-            const attack = next[0..2400];
+-            const rise = std.mem.max(f32, attack) - std.mem.min(f32, attack);
+-            const loud = @max(std.mem.max(f32, next), -std.mem.min(f32, next));
+-            if (rise >= @max(0.04, peak * 16) and loud >= @max(0.06, peak * 32) and
+-                sustainedVoice(pcm[0..cut]) and hasVoicing(pcm[0..cut], peak) and
+-                !repeatingTone(pcm[0..cut], peak) and hasVoicing(next, loud)) return cut;
+-        }
+-        peak = @max(peak, hi, -lo);
+-        if (peak > 0.006) return null;
+-        gap = if (hi - lo <= 0.00015) gap + 160 else 0;
+-    }
+-    return null;
+-}
+-
+-// Separated bell strikes can have enough pitched frames in total.
+-// Require 100 ms of connected sound above 30% of peak frame RMS.
+-fn sustainedVoice(lead: []const f32) bool {
+-    var energies: [150]f32 = undefined;
+-    const blocks = energies[0 .. lead.len / 160];
+-    var loudest: f32 = 0;
+-    for (blocks, 0..) |*energy, i| {
+-        energy.* = 0;
+-        for (lead[i * 160 ..][0..160]) |x| energy.* += x * x;
+-        loudest = @max(loudest, energy.*);
+-    }
+-    var run: usize = 0;
+-    for (blocks) |energy| {
+-        run = if (energy > loudest * 0.09) run + 1 else 0;
+-        if (run == 10) return true;
+-    }
+-    return false;
+-}
+-
+-// Look for a quiet answer outside the last padded span. Only a
+-// short, separated voice can bypass the previous speaker's noise floor.
+-// Never move the accepted boundary or pass any sample to both regions.
+-pub fn quietReply(before: []const f32, tail: []const f32) bool {
+-    // Keep the input within the decoder's short command budget. Measure
+-    // the reply itself from the onset so a longer pause cannot hide it.
+-    if (before.len < 16000 or tail.len < 4000 or tail.len > 16800) return false;
+-    const prior = before[before.len - 16000 ..];
+-    const loud = @max(std.mem.max(f32, prior), -std.mem.min(f32, prior));
+-    const peak = quietPeak(tail, @min(0.04, loud * 0.125)) orelse return false;
+-    if (loud < 0.06 or peak < 0.002) return false;
+-    // A pause may extend across the edge. Measure peak-to-peak range
+-    // to avoid mistaking slow DC filter decay for an attack.
+-    const hop = 160;
+-    var quiet: usize = 0;
+-    while (quiet < 6) : (quiet += 1) {
+-        const end = prior.len - quiet * hop;
+-        const block = prior[end - hop .. end];
+-        if (std.mem.max(f32, block) - std.mem.min(f32, block) > 0.0004) break;
+-    }
+-    var i: usize = 0;
+-    while (i + hop <= @min(4800, tail.len)) : (i += hop) {
+-        const block = tail[i..][0..hop];
+-        if (std.mem.max(f32, block) - std.mem.min(f32, block) <= 0.0004) {
+-            quiet += 1;
+-            continue;
+-        }
+-        if (quiet < 6 or tail.len - i < 3200 or tail.len - i > 12800) return false;
+-        if (!sustainedVoice(tail) or !hasVoicing(tail, peak)) return false;
+-        // Reject bells and other stable harmonic signals, including
+-        // those with enough modulation to pass the voice test.
+-        var lag: usize = 40;
+-        while (lag <= 224) : (lag += 2) {
+-            if (periodicity(tail, lag, 4) > 0.93 and periodicity(tail, lag, 1) > 0.93) return false;
+-        }
+-        return true;
+-    }
+-    return false;
+-}
+ 
+ /// Only the faintest range needs support below the default activity floor.
+ pub fn faintSpeech(pcm: []const f32) bool {
+@@ -201,11 +91,10 @@
+     return false;
+ }
+ 
+-/// Look for four voiced 40 ms frames at 20 ms spacing. Pass the
+-/// absolute sample peak for this slice. Require distributed energy,
+-/// excursions on both sides of zero and pitch structure. Raw sign
+-/// flips alone are unstable near the quantization floor.
+-pub fn hasVoicing(pcm: []const f32, peak: f32) bool {
++// Four 40 ms observations, at 20 ms spacing. Require energy distributed
++// across a frame, plausible excursions on both sides of zero, and pitch
++// structure. Raw sign flips alone are unstable near the quantization floor.
++fn hasVoicing(pcm: []const f32, peak: f32) bool {
+     var voiced: usize = 0;
+     var offset: usize = 0;
+     while (offset + 640 <= pcm.len) : (offset += 320) {
+@@ -476,72 +365,3 @@
+         try std.testing.expectEqual(1, speechGain(&pcm));
+     }
+ }
+-
+-test "a faint first word gets its own bounded gain before a louder speaker" {
+-    const expect = std.testing.expect;
+-    var samples: [40000]f32 = @splat(0);
+-    const onset = 14400;
+-    for (&samples, 0..) |*x, i| {
+-        const phase = @as(f32, @floatFromInt(i % 100)) * (2 * std.math.pi / 100.0);
+-        const voice = 0.5 * @sin(phase) + 0.36 * @sin(phase * 2);
+-        if (i < 9600) x.* = voice * 0.002;
+-        if (i >= onset) x.* = voice * 0.2;
+-    }
+-    const original = samples;
+-    const cut = quietOpening(&samples) orelse return error.ExpectedOpening;
+-    try expect(cut >= onset - 1360 and cut < onset);
+-    var state = QuietSpeech{};
+-    defer state.deinit(std.testing.allocator);
+-    try expect((try state.prepareOpening(std.testing.failing_allocator, &samples, cut)) == null);
+-    try expect((try state.prepareOpening(std.testing.failing_allocator, &samples, samples.len)) == null);
+-    try std.testing.expectError(error.OutOfMemory, state.prepareOpening(std.testing.failing_allocator, &samples, null));
+-    const opening = (try state.prepareOpening(std.testing.allocator, &samples, null)).?;
+-    try expect(opening.len == cut and state.gain > 1 and state.gain <= 256);
+-    for (opening, samples[0..cut]) |scaled, source| {
+-        try expect(@abs(scaled) <= 0.250001);
+-        try std.testing.expectEqual(source * state.gain, scaled);
+-    }
+-    try std.testing.expectEqualSlices(f32, &original, &samples);
+-    for (samples[0..9600]) |*x| x.* *= 0.5;
+-    const next = (try state.prepareOpening(std.testing.failing_allocator, &samples, null)).?;
+-    try expect(next.ptr == opening.ptr and state.gain == 256);
+-    try expect(quietOpening(samples[0 .. onset + 15999]) == null);
+-    samples = original;
+-    @memcpy(samples[9600..onset], samples[0 .. onset - 9600]);
+-    try expect(quietOpening(&samples) == null);
+-    samples = original;
+-    for (samples[onset..]) |*x| x.* *= 0.1;
+-    try expect(quietOpening(&samples) == null);
+-    samples[onset] = 0.8;
+-    try expect(quietOpening(&samples) == null);
+-    samples = original;
+-    // A quiet syllable after a pause can precede a loud speaker.
+-    // A later speaker must not justify splitting that syllable off.
+-    @memcpy(samples[onset..][0..4800], samples[0..4800]);
+-    try expect(quietOpening(&samples) == null);
+-    samples = original;
+-    @memset(samples[0..onset], 0);
+-    try expect(quietOpening(&samples) == null);
+-    samples[1200] = 0.003;
+-    try expect(quietOpening(&samples) == null);
+-    samples = original;
+-    samples[1200] = 0.009;
+-    try expect(quietOpening(&samples) == null);
+-}
+-
+-test "separate bell strikes do not form a word before speech" {
+-    var samples: [40000]f32 = @splat(0);
+-    for (&samples, 0..) |*x, i| {
+-        const t = @as(f32, @floatFromInt(i)) / 16000;
+-        if (i < 19200) {
+-            const ramp = 1 - @as(f32, @floatFromInt(i % 5600)) / 5600;
+-            const phase = t * (2 * std.math.pi * 220.0);
+-            x.* = 0.003 * std.math.pow(f32, ramp, 6) * (@sin(phase) + 0.6 * @sin(1.51 * phase));
+-        } else if (i >= 22400) {
+-            const phase = t * (2 * std.math.pi * 160.0);
+-            x.* = 0.1 * @sin(phase) + 0.075 * @sin(phase * 2);
+-        }
+-    }
+-    try std.testing.expect(!sustainedVoice(samples[0..19200]));
+-    try std.testing.expect(quietOpening(&samples) == null);
+-}
+--- a/src/audio/windows.zig
++++ b/src/audio/windows.zig
+@@ -33,8 +33,6 @@
+     score_copy_bytes: u64 = 0,
+     flag_copy_bytes: u64 = 0,
+     recovered_short: bool = false,
+-    // Only the final callback may see a reply beyond the detected spans.
+-    reply: enum { disabled, listening, decoding } = .disabled,
+ 
+     const history = 200;
+ 
+@@ -227,15 +225,6 @@
+             }
+             try receiver.region(pcm[start..span.end_sample], self.base + start);
+             self.committed = self.base + span.end_sample;
+-            if (final and i + 1 == spans.len and self.reply == .listening and self.preserve_faint and self.neural == null and
+-                std.meta.eql(opts, vad.VadOptions{}) and
+-                @import("level.zig").quietReply(pcm[start..span.end_sample], pcm[span.end_sample..]))
+-            {
+-                self.reply = .decoding;
+-                defer self.reply = .listening;
+-                try receiver.region(pcm[span.end_sample..], self.committed);
+-                self.committed = self.base + len;
+-            }
+         }
+         const used = if (final) len else @max(keep, self.committed - self.base) / hop * hop;
+         const frames = if (final) self.scores.items.len else @min(self.scores.items.len, used / hop);
+@@ -494,106 +483,3 @@
+         try std.testing.expectEqualSlices(bool, &flags, win.flags.items);
+     }
+ }
+-
+-fn replyFixture(tail: []f32, vary: bool) void {
+-    var theta: f32 = 0;
+-    for (tail, 0..) |*x, i| {
+-        const t = @as(f32, @floatFromInt(i));
+-        theta += 0.064 + if (vary) @as(f32, 0.000008) * t else 0;
+-        x.* = 0.006 * (@sin(theta) + 0.7 * @sin(theta * 2));
+-    }
+-}
+-
+-test "an isolated quiet reply needs a pause, sustained voicing and changing pitch" {
+-    const level = @import("level.zig");
+-    var lead: [16000]f32 = undefined;
+-    for (&lead, 0..) |*x, i| x.* = 0.2 * @sin(@as(f32, @floatFromInt(i)) * 0.052);
+-    var tail: [8000]f32 = @splat(0);
+-    const expect = std.testing.expect;
+-    try expect(!level.quietReply(&lead, &tail));
+-    tail[2100] = 0.01;
+-    try expect(!level.quietReply(&lead, &tail));
+-    replyFixture(tail[1600..6400], false);
+-    try expect(!level.quietReply(&lead, &tail));
+-    for (tail[1600..6400], 0..) |*x, i| x.* = 0.009 * @sin(0.16 * @as(f32, @floatFromInt(i)));
+-    try expect(!level.quietReply(&lead, &tail));
+-    var random = std.Random.DefaultPrng.init(42);
+-    for (tail[1600..6400]) |*x| x.* = 0.01 * (random.random().float(f32) - 0.5);
+-    try expect(!level.quietReply(&lead, &tail));
+-    replyFixture(tail[1600..6400], true);
+-    try expect(level.quietReply(&lead, &tail));
+-    try expect(!level.quietReply(&lead, tail[1600..]));
+-    try expect(!level.quietReply(&lead, tail[0..3999]));
+-    try expect(!level.quietReply(lead[1..], &tail));
+-    @memset(lead[lead.len - 960 ..], 0);
+-    try expect(level.quietReply(&lead, tail[1600..]));
+-    @memset(&lead, 0.02);
+-    try expect(!level.quietReply(&lead, &tail));
+-}
+-
+-test "quiet reply follows a padded span once at EOF across packet sizes" {
+-    // The padded span ends at 40320. Both the short reply and an
+-    // 800 ms reply preceded by 80 ms of silence fit after that edge.
+-    try checkReplyPackets(48000);
+-    try checkReplyPackets(54400);
+-}
+-
+-fn checkReplyPackets(length: usize) !void {
+-    const Probe = struct {
+-        count: usize = 0,
+-        end: usize = 0,
+-        pub fn region(self: *@This(), samples: []const f32, base: usize) !void {
+-            if (self.count != 0) try std.testing.expectEqual(self.end, base);
+-            self.end = base + samples.len;
+-            self.count += 1;
+-        }
+-    };
+-    const a = std.testing.allocator;
+-    const pcm = try a.alloc(f32, length);
+-    defer a.free(pcm);
+-    @memset(pcm, 0);
+-    for (pcm[0..36800], 0..) |*x, i| x.* = 0.3 * @sin(@as(f32, @floatFromInt(i)) * 0.052);
+-    replyFixture(pcm[41600 .. length - 1600], true);
+-    for ([_]usize{ 71, 4000, 8001, length }) |step| {
+-        for (0..4) |mode| {
+-            var w = Windows{ .a = a, .context = 480000, .options = .{}, .preserve_faint = mode != 1, .reply = if (mode == 2) .disabled else .listening };
+-            defer w.deinit();
+-            if (mode == 3) w.options.?.min_rms *= 2;
+-            var probe = Probe{};
+-            var pos: usize = 0;
+-            while (pos < pcm.len) : (pos += step) try w.push(pcm[pos..@min(pos + step, pcm.len)], &probe);
+-            try std.testing.expectEqual(0, probe.count);
+-            try w.finish(&probe);
+-            try w.finish(&probe);
+-            try std.testing.expectEqual(@as(usize, if (mode == 0) 2 else 1), probe.count);
+-            try std.testing.expectEqual(@as(usize, if (mode == 0) length else 40320), probe.end);
+-            try std.testing.expect(w.reply != .decoding);
+-        }
+-    }
+-}
+-
+-test "pause length and reply length have separate limits" {
+-    const level = @import("level.zig");
+-    var lead: [16000]f32 = undefined;
+-    for (&lead, 0..) |*x, i| x.* = 0.2 * @sin(@as(f32, @floatFromInt(i)) * 0.052);
+-    var input: [16801]f32 = @splat(0);
+-    const expect = std.testing.expect;
+-
+-    // The same answer fits with 60, 180 or 250 ms of silence. At 250 ms
+-    // the whole window reaches the command limit of 1050 ms.
+-    replyFixture(input[4000..16800], true);
+-    for ([_]usize{ 960, 2880, 4000 }) |pause| {
+-        const begin = 4000 - pause;
+-        try expect(level.quietReply(&lead, input[begin..16800]));
+-        try expect(!level.quietReply(&lead, input[begin..16801]));
+-    }
+-    try expect(!level.quietReply(&lead, input[3200..16800]));
+-    // A longer pause must still obey both the 300 ms onset limit and
+-    // the total command budget, even for a shorter answer.
+-    @memset(&input, 0);
+-    replyFixture(input[4640..16800], true);
+-    try expect(level.quietReply(&lead, input[0..16800]));
+-    try expect(!level.quietReply(&lead, &input));
+-    @memset(input[4640..4800], 0);
+-    try expect(!level.quietReply(&lead, input[0..16800]));
+-}

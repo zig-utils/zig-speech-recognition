@@ -1,0 +1,447 @@
+--- a/src/decode/Transcriber.zig
++++ b/src/decode/Transcriber.zig
+@@ -101,10 +101,6 @@
+     connected_repairs: u64 = 0,
+     ending_checks: u64 = 0,
+     confirmed_endings: u64 = 0,
+-    /// Additional searches at a cut through speech, and accepted adjustments.
+-    boundary_checks: u64 = 0,
+-    continued_endings: u64 = 0,
+-    resumed_phrases: u64 = 0,
+     /// Additional searches using the existing encoder output after
+     /// a failed quality check. These do not start expanded passes.
+     quality_checks: u64 = 0,
+@@ -797,51 +793,6 @@
+         keep = true;
+         self.stats.context_revisions += 1;
+         return candidate;
+-    }
+-
+-    // An early timestamp can split a final syllable. Extending the
+-    // caption also consumes the rest of this window, so require two
+-    // complete readings to agree independently on its last words.
+-    fn confirmContinuation(self: *Session, cross: *const kv_mod.CrossKVCache, ms: u32, text: []const u8, search: decoder.DecodeOptions) !bool {
+-        var verify = search;
+-        verify.without_timestamps = true;
+-        verify.temperature_fallback = false;
+-        for ([_]usize{ 1, 3 }) |width| {
+-            verify.beam_size = width;
+-            self.stats.boundary_checks += 1;
+-            const vote = try self.timedSearch(cross, ms, verify);
+-            defer vote.deinit(self.allocator);
+-            if (vote.incomplete() or vote.failed_quality or vote.no_speech_prob >= search.no_speech_threshold or
+-                !agreesOnEnding(text, vote.text)) return false;
+-        }
+-        return true;
+-    }
+-
+-    // A closing timestamp can fall inside the next phrase. Keep it
+-    // in context if a wider search preserves the preceding words and
+-    // transcribes an extension across the observed onset.
+-    fn reviewRestart(self: *Session, cross: *const kv_mod.CrossKVCache, pcm: []const f32, original: decoder.DecodedChunk, search: decoder.DecodeOptions) !?decoder.DecodedChunk {
+-        const ms: u32 = @intCast(pcm.len / 16);
+-        const sp = self.model.tokenizer.special;
+-        const boundary = original.lastBoundary(sp, ms) orelse return null;
+-        const onset = phraseOnset(pcm, @as(usize, boundary.ms) * 16) orelse return null;
+-        var verify = search;
+-        verify.beam_size = 3;
+-        verify.temperature_fallback = false;
+-        self.stats.boundary_checks += 1;
+-        const vote = try self.timedSearch(cross, ms, verify);
+-        var keep = false;
+-        defer if (!keep) vote.deinit(self.allocator);
+-        if (vote.incomplete() or vote.failed_quality or vote.no_speech_prob >= search.no_speech_threshold or
+-            decoder.suspicious(vote.text, ms)) return null;
+-        const end = vote.lastBoundary(sp, ms) orelse return null;
+-        if (end.ms < onset / 16 + 750 or ms - end.ms > 900 or
+-            !continuesPhrase(original.text, vote.text)) return null;
+-        const score = lexicalScore(vote.tokens, vote.token_probs, sp.eot) orelse return null;
+-        if (score < -0.45) return null;
+-        keep = true;
+-        self.stats.resumed_phrases += 1;
+-        return vote;
+     }
+ 
+     fn decodeRegion(self: *Session, pcm_16k: []const f32, base: usize) !void {
+@@ -877,7 +828,6 @@
+         var opening_count: usize = 0;
+         var retain_timestamps = false;
+         var expand_tail = false;
+-        var resumed_tail: ?usize = null;
+         var cursor = bounds.start_sample;
+         var limit = bounds.end_sample;
+         while (cursor < bounds.end_sample) {
+@@ -920,12 +870,7 @@
+             // Dynamic audio_ctx trims trailing silence padding cleanly (keeping >= 1500 when chunk >= 26s)
+             var scratch: [18400]f32 = undefined;
+             const deterministic = h.n_audio_ctx >= 1000 and opts.temperature == 0 and self.draft == null and opts.best_of == 1;
+-            // Keep the search that recovered the closing phrase for
+-            // its remainder. Command anchoring here can make the end
+-            // of an already transcribed word sound like a new command.
+-            const beam_size: usize = if (span.start_sample == resumed_tail) 3 else opts.beam_size;
+-            resumed_tail = null;
+-            const automatic = deterministic and opts.temperature_fallback and beam_size == 1;
++            const automatic = deterministic and opts.temperature_fallback and opts.beam_size == 1;
+             var pulses: [8]PulseFrames = undefined;
+             const envelope = if (deterministic) measurePulses(raw, &pulses) else null;
+             const command = if (deterministic) commandAudio(chunk_pcm) else chunk_pcm;
+@@ -985,7 +930,7 @@
+                 // Auto detection belongs to the recording. Lock it only
+                 // after the first nonempty accepted result.
+                 .language = if (std.mem.eql(u8, self.detected_lang, "und")) opts.language else self.detected_lang,
+-                .beam_size = if (expanded) 1 else beam_size,
++                .beam_size = if (expanded) 1 else opts.beam_size,
+                 .best_of = if (expanded) 1 else opts.best_of,
+                 .seed = opts.seed,
+                 .window_offset = span.start_sample,
+@@ -1034,13 +979,13 @@
+                     // On a repeated phrase, preserve the caller's search width.
+                     // A timestamp-free candidate avoids replaying a closing
+                     // clause at two successive timestamp boundaries.
+-                    search.beam_size = beam_size;
++                    search.beam_size = opts.beam_size;
+                     search.without_timestamps = true;
+                 }
+                 if (automatic and expanded and !keep_timing and rhythm.?.count == 4 and rhythm.?.tail >= 4 * 10400 and search.beam_size == 3) search.without_timestamps = true;
+                 self.recovery.joint_beam_size = @max(self.recovery.joint_beam_size, search.beam_size);
+             }
+-            if (joint_region or (!expanded and h.n_audio_ctx >= 1000 and chunk_dur_ms <= 1050 and opts.temperature == 0 and beam_size == 1 and opts.best_of == 1)) {
++            if (joint_region or (!expanded and h.n_audio_ctx >= 1000 and chunk_dur_ms <= 1050 and opts.temperature == 0 and opts.beam_size == 1 and opts.best_of == 1)) {
+                 search.temperature_fallback = false;
+             }
+             if (expanded) self.recovery.expanded_beam_size = @max(self.recovery.expanded_beam_size, search.beam_size);
+@@ -1075,7 +1020,7 @@
+                 openingMismatch(rhythm, raw.len, decoded.text))
+             {
+                 search.without_timestamps = false;
+-                search.beam_size = if (automatic) @min(3, opts.recovery_beam) else beam_size;
++                search.beam_size = if (automatic) @min(3, opts.recovery_beam) else opts.beam_size;
+                 self.recovery.joint_searches += 1;
+                 const candidate = try self.timedSearch(cross_kv, chunk_dur_ms, search);
+                 if (!candidate.incomplete() and repeatedOpening(candidate.text) and !openingMismatch(rhythm, raw.len, candidate.text)) {
+@@ -1135,7 +1080,7 @@
+                 (first_run.first == first_run.n or (first_run.n == first_run.first + 1 and decoded.avg_logprob < -0.7)) and activityCount(command) == 1;
+             var corroborated = false;
+             const compare_opening = if (rhythm) |r| r.count >= 3 and first_run.first >= 2 and first_run.n > first_run.first else false;
+-            const width = if (automatic) opts.recovery_beam else beam_size;
++            const width = if (automatic) opts.recovery_beam else opts.beam_size;
+             if (((!expanded and (echo or compare_opening)) or (deterministic and short and first_run.n == 1)) and width > 1) {
+                 var compare = search;
+                 compare.temperature_fallback = false;
+@@ -1304,7 +1249,7 @@
+             // recording, even for a disputed first word in a short reply.
+             // Keep the last word fixed and require agreement between a
+             // timestamp-free greedy pass and a complete timed beam.
+-            const reply_candidate = check_failure and expanded and beam_size > 1 and
++            const reply_candidate = check_failure and expanded and opts.beam_size > 1 and
+                 search.beam_size == 1 and chunk_dur_ms <= 2000 and first_run.n == 2 and
+                 first_run.first == 1 and decoded.lastBoundary(model.tokenizer.special, chunk_dur_ms) != null;
+             if (replay_candidate or reply_candidate) {
+@@ -1335,25 +1280,6 @@
+                         decoded = confirmed;
+                         search = other;
+                     } else confirmed.deinit(allocator);
+-                }
+-            }
+-            const review_boundary = automatic and width >= 3 and opts.allow_expansion and !expanded and
+-                !short and !joint_region and !opts.diarize and !model.tokenizer.special.is_multilingual and
+-                opts.prompt == null and dec_opts.hotwords == null and search.prompt_tokens.len == 0 and
+-                search.beam_size == 1 and !search.without_timestamps and rhythm == null and
+-                !decoded.incomplete() and !decoded.failed_quality and decoded.temperature_used == 0 and
+-                decoded.no_speech_prob < opts.no_speech_threshold;
+-            var resumed = false;
+-            if (review_boundary and first_run.n >= 6 and detached_tail == null) {
+-                if (try self.reviewRestart(cross_kv, chunk_pcm, decoded, search)) |candidate| {
+-                    resumed = true;
+-                    self.recovery.search_disagreements += 1;
+-                    disagreement = true;
+-                    margin = null;
+-                    decoded.deinit(allocator);
+-                    decoded = candidate;
+-                    search.beam_size = 3;
+-                    search.temperature_fallback = false;
+                 }
+             }
+             const closing = decoded.lastBoundary(model.tokenizer.special, chunk_dur_ms);
+@@ -1392,7 +1318,7 @@
+             // retrying a verified rhythm or a user-selected search schedule.
+             const fragmented = automatic and !short and !joint_region and enc_ctx < h.n_audio_ctx and
+                 chunk_dur_ms < 8000 and runs.n >= 6 and runs.n * 1000 > 4 * chunk_dur_ms;
+-            const exhausted = decoded.failed_quality and (fragmented or beam_size > 1 or decoded.compression_ratio > opts.compression_ratio_threshold);
++            const exhausted = decoded.failed_quality and (fragmented or opts.beam_size > 1 or decoded.compression_ratio > opts.compression_ratio_threshold);
+             if (opts.allow_expansion and !expanded and h.n_audio_ctx >= 1000 and (implausible or exhausted or (decoded.stopped_on_loop and chunk_dur_ms < 10000))) {
+                 retain_timestamps = broken;
+                 opening_count = runs.first;
+@@ -1547,18 +1473,9 @@
+                             }
+                         }
+                     }
+-                    if (release_end == null and review_boundary and search.beam_size == 1 and runs.n >= 3 and runs.last == 1) {
+-                        if (continuedWordEnd(chunk_pcm, consumed)) |end_sample| {
+-                            if (try self.confirmContinuation(cross_kv, chunk_dur_ms, decoded.text, search)) {
+-                                release_end = end_sample;
+-                                self.stats.continued_endings += 1;
+-                            }
+-                        }
+-                    }
+                     if (release_end == null) {
+                         span.end_sample = span.start_sample + consumed;
+                         cursor = span.end_sample;
+-                        if (resumed) resumed_tail = cursor;
+                         advanced = true;
+                         published = boundary.tokens;
+                     }
+@@ -2759,131 +2676,28 @@
+         matches = if (std.ascii.eqlIgnoreCase(word, b.next() orelse return false)) matches + 1 else 0;
+     }
+     return matches >= 3 and b.next() == null;
+-}
+-
+-fn frameEnergy(block: []const f32) f32 {
+-    var sum: f32 = 0;
+-    for (block) |sample| sum += sample * sample;
+-    return sum;
+-}
+-
+-fn peakEnergy(pcm: []const f32) f32 {
+-    var peak: f32 = 0;
+-    var i: usize = 0;
+-    while (i + 160 <= pcm.len) : (i += 160) peak = @max(peak, frameEnergy(pcm[i..][0..160]));
+-    return peak;
+-}
+-
+-// A single vowel can extend across a rounded timestamp, with a noisy
+-// release. Compare energy in 10 ms frames against the preceding second.
+-// Stop at a fresh attack, including a quiet answer after a pause.
+-fn continuedWordEnd(pcm: []const f32, boundary: usize) ?usize {
+-    const frame = 160;
+-    if (boundary < 16000 or boundary >= pcm.len) return null;
+-    const tail = pcm.len - boundary;
+-    if (tail < 10 * frame or tail > 85 * frame) return null;
+-    const peak = peakEnergy(pcm[boundary - 16000 .. boundary]);
+-    if (peak < frame * 0.001 * 0.001) return null;
+-    const gate = peak * 0.04 * 0.04;
+-    const strong = peak * 0.1 * 0.1;
+-    var last = boundary;
+-    var quiet: usize = 0;
+-    var floor = peak;
+-    var voiced: usize = 0;
+-    var i = boundary - frame;
+-    while (i < pcm.len) : (i += frame) {
+-        const block = pcm[i..@min(i + frame, pcm.len)];
+-        const energy = frameEnergy(block);
+-        if (i < boundary and energy < gate) return null;
+-        if (quiet >= 5 and energy > @max(frame * 0.0001 * 0.0001, floor * 16)) return null;
+-        if (energy < gate) {
+-            quiet += 1;
+-            floor = @min(floor, energy);
+-            continue;
+-        }
+-        // A few final frames of steady background can cross the gate.
+-        // Never bridge a sharp rise or a sustained second sound.
+-        if (quiet >= 5) {
+-            if (pcm.len - i > 6 * frame or energy > 4 * gate) return null;
+-            continue;
+-        }
+-        if (energy > peak * 3) return null;
+-        if (i >= boundary and energy >= strong) {
+-            if (voiced == 0 and i > boundary + 15 * frame) return null;
+-            voiced += 1;
+-        }
+-        last = i + block.len;
+-        floor = peak;
+-        quiet = 0;
+-    }
+-    if (voiced < 4 or last < boundary + 10 * frame or last > boundary + 55 * frame) return null;
+-    return last;
+ }
+ 
+-// A pause of at least 240 ms followed by 50–300 ms of the next
+-// utterance. Report its onset relative to this window.
+-fn phraseOnset(pcm: []const f32, boundary: usize) ?usize {
+-    const frame = 160;
+-    if (boundary < 32000 or boundary >= pcm.len) return null;
+-    const tail = pcm.len - boundary;
+-    if (tail < 16000 or tail > 4 * 16000) return null;
+-    const start = boundary - 16000;
+-    const peak = peakEnergy(pcm[start..boundary]);
+-    if (peak < frame * 0.001 * 0.001) return null;
+-    const gate = peak * 0.1 * 0.1;
+-    var pause: usize = 0;
+-    var heard = false;
+-    var i = start;
+-    while (i + 5 * frame <= boundary) : (i += frame) {
+-        const energy = frameEnergy(pcm[i..][0..frame]);
+-        if (energy < gate) {
+-            pause += 1;
+-            continue;
+-        }
+-        if (heard and pause >= 24 and i + 30 * frame >= boundary) {
+-            var leading: usize = 0;
+-            var following: usize = 0;
+-            var j = i;
+-            while (j < boundary + 30 * frame) : (j += frame) {
+-                if (frameEnergy(pcm[j..][0..frame]) < peak * 0.12 * 0.12) continue;
+-                if (j < boundary) leading += 1 else following += 1;
+-            }
+-            if (leading >= 4 and following >= 8) return i;
+-        }
+-        if (energy >= peak * 0.4 * 0.4) heard = true;
+-        pause = 0;
+-    }
+-    return null;
+-}
+-
+-fn continuesPhrase(text: []const u8, wider: []const u8) bool {
+-    const first = SentenceWords.parse(text) orelse return false;
+-    const other = SentenceWords.parse(wider) orelse return false;
+-    if (other.len < first.len + 3 or other.len > first.len + 10) return false;
+-    var differences: usize = 0;
+-    for (first.words[0..first.len], other.words[0..first.len], 0..) |a, b, i| {
+-        if (std.ascii.eqlIgnoreCase(a, b)) continue;
+-        if (i + 3 >= first.len or differences != 0) return false;
+-        differences += 1;
+-    }
+-    // Don't authorize an echo of the preceding phrase.
+-    for (first.words[first.len - 3 .. first.len], other.words[first.len..][0..3]) |a, b| {
+-        if (!std.ascii.eqlIgnoreCase(a, b)) return true;
+-    }
+-    return false;
+-}
+-
+ fn supportedTail(chunk: []const f32, tail: []const f32) bool {
+     if (chunk.len == 0) return false;
+     // A decaying fricative can have substantial peak-to-peak swing but
+     // contributes little energy. Compare 10 ms RMS against the loudest
+     // frame in the same chunk, preserving recordings at low overall gain.
+-    const peak = peakEnergy(chunk);
+-    const floor = @max(160 * 0.0001 * 0.0001, peak * 0.025 * 0.025);
++    const Energy = struct {
++        fn measure(samples: []const f32) f32 {
++            var sum: f32 = 0;
++            for (samples) |v| sum += v * v;
++            return sum;
++        }
++    };
++    var peak: f32 = 0;
+     var i: usize = 0;
++    while (i + 160 <= chunk.len) : (i += 160) peak = @max(peak, Energy.measure(chunk[i..][0..160]));
++    const floor = @max(160 * 0.0001 * 0.0001, peak * 0.025 * 0.025);
++    i = 0;
+     var voiced: usize = 0;
+     while (i + 160 <= tail.len) : (i += 160) {
+-        if (frameEnergy(tail[i..][0..160]) > floor) voiced += 1;
++        if (Energy.measure(tail[i..][0..160]) > floor) voiced += 1;
+     }
+     // A short decaying vowel can extend beyond the previous boundary.
+     // For a multiword phrase require at least 90 ms of active frames.
+@@ -4572,66 +4386,6 @@
+     if (after_boundary and last <= 1600 and !onset) return 0;
+     if (last != 0) end = @min(end, last + 3840);
+     return end;
+-}
+-
+-test "a continuing final word needs energy across the timestamp without a new attack" {
+-    const frame = 160;
+-    const at = 100 * frame;
+-    var pcm: [at + 86 * frame]f32 = @splat(0);
+-    const audio = pcm[0 .. at + 60 * frame];
+-    @memset(pcm[at - 10 * frame .. at], 0.25);
+-    try std.testing.expect(continuedWordEnd(audio, at) == null);
+-    @memset(pcm[at..][0 .. 24 * frame], 0.125);
+-    try std.testing.expectEqual(@as(?usize, at + 24 * frame), continuedWordEnd(audio, at));
+-    try std.testing.expect(continuedWordEnd(&pcm, at) == null);
+-    try std.testing.expect(continuedWordEnd(audio, at - 1) == null);
+-    try std.testing.expect(continuedWordEnd(audio, audio.len + 1) == null);
+-    // Even a much quieter response is separate after 50 ms of silence.
+-    @memset(pcm[at + 29 * frame ..][0..frame], 0.001);
+-    try std.testing.expect(continuedWordEnd(audio, at) == null);
+-    @memset(pcm[at + 24 * frame ..], 0);
+-    @memset(pcm[at - 2 * frame .. at], 0);
+-    try std.testing.expect(continuedWordEnd(audio, at) == null);
+-    @memset(pcm[at - 2 * frame ..], 0.2);
+-    try std.testing.expect(continuedWordEnd(audio, at) == null);
+-}
+-
+-test "a new phrase must straddle the timestamp and follow a sustained pause" {
+-    const frame = 160;
+-    const at = 200 * frame;
+-    const onset = at - 15 * frame;
+-    var pcm: [at + 150 * frame]f32 = @splat(0);
+-    const expect = std.testing.expect;
+-    @memset(pcm[0 .. onset - 25 * frame], 0.25);
+-    @memset(pcm[onset..at], 0.125);
+-    try expect(phraseOnset(&pcm, at) == null);
+-    @memset(pcm[at..], 0.11);
+-    try std.testing.expectEqual(@as(?usize, onset), phraseOnset(&pcm, at));
+-    try expect(phraseOnset(&pcm, at - 1) == null);
+-    try expect(phraseOnset(&pcm, pcm.len) == null);
+-    try expect(phraseOnset(pcm[0 .. at + 15999], at) == null);
+-    @memset(pcm[onset - 25 * frame .. onset - 22 * frame], 0.125);
+-    try expect(phraseOnset(&pcm, at) == null);
+-    @memset(pcm[0..onset], 0);
+-    try expect(phraseOnset(&pcm, at) == null);
+-    @memset(pcm[0 .. onset - 25 * frame], 0.00001);
+-    @memset(pcm[onset..], 0.00001);
+-    try expect(phraseOnset(&pcm, at) == null);
+-}
+-
+-test "a wider reading needs a matching sentence ending followed by new words" {
+-    const first = "We left the bags in the hall.";
+-    try std.testing.expect(continuesPhrase(first, "We left the bags in the hall. Then we went outside."));
+-    try std.testing.expect(continuesPhrase(first, "We put the bags in the hall. Then we went outside."));
+-    for ([_][]const u8{
+-        "We left the bags in the hall.",
+-        "We left the bags in the hall. Thank you.",
+-        "We left the bags in the hall. In the hall.",
+-        "We left the bags in the room. Then we went outside.",
+-        "We put our bags in the hall. Then we went outside.",
+-        "We left the bags in the hall. Then we went out and out and went back inside again.",
+-        "We left the bags in the hall. Wait wait wait.",
+-    }) |other| try std.testing.expect(!continuesPhrase(first, other));
+ }
+ 
+ test "finished timestamps include releases but retain fresh and sustained speech" {
+--- a/ts/index.ts
++++ b/ts/index.ts
+@@ -353,10 +353,6 @@
+     connected_repairs: number
+     ending_checks: number
+     confirmed_endings: number
+-    /** Searches, final words kept together and phrases recovered across a pause. */
+-    boundary_checks: number
+-    continued_endings: number
+-    resumed_phrases: number
+     quality_checks: number
+     confirmed_recoveries: number
+     spelling_checks: number
+--- a/tests/recognition-parity.ts
++++ b/tests/recognition-parity.ts
+@@ -44,8 +44,7 @@
+     throw new Error('Expected a spoken transcript with window measurements')
+   for (const count of [windows.active_frames, windows.faint_frames, windows.quiet_regions, windows.level_scratch_bytes, windows.quality_checks,
+     windows.confirmed_recoveries, windows.spelling_checks, windows.spelling_revisions, windows.lexical_checks, windows.lexical_revisions,
+-    windows.context_checks, windows.context_revisions, windows.boundary_checks,
+-    windows.continued_endings, windows.resumed_phrases]) {
++    windows.context_checks, windows.context_revisions]) {
+     if (!Number.isSafeInteger(count) || count < 0) throw new Error('Invalid decoder counter')
+   }
+   if (windows.faint_frames > windows.active_frames || Boolean(windows.quiet_regions) !== Boolean(windows.level_scratch_bytes) ||
+@@ -54,7 +53,6 @@
+       (windows.spelling_revisions && !result.timings.low_confidence_windows) ||
+       windows.context_revisions > windows.context_checks || windows.context_checks > windows.retry_count ||
+       (windows.context_revisions && !result.timings.low_confidence_windows) ||
+-      2 * windows.continued_endings + windows.resumed_phrases > windows.boundary_checks ||
+       windows.lexical_revisions * 2 > windows.lexical_checks)
+     throw new Error('Inconsistent decoder counters')
+   const lexical = result.segments.filter(s => (s.warning_flags ?? 0) & 128)
+@@ -69,9 +67,6 @@
+     recoveries: windows.confirmed_recoveries,
+     spellingChecks: windows.spelling_checks,
+     spellingRevisions: windows.spelling_revisions,
+-    boundaryChecks: windows.boundary_checks,
+-    continuedEndings: windows.continued_endings,
+-    resumedPhrases: windows.resumed_phrases,
+     contextChecks: windows.context_checks,
+     contextRevisions: windows.context_revisions,
+     lexicalChecks: windows.lexical_checks,

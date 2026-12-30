@@ -1,0 +1,5 @@
+trial,build,cpu_ms,time,duration_ms,edits,decoded,context_checks,context_revisions
+0,before,16637,5931,373875.0,54,5970464,0,0
+0,after,20043,6968,373875.0,51,6144064,3,2
+1,after,20721,7251,373875.0,51,6144064,3,2
+1,before,16444,5784,373875.0,54,5970464,0,0

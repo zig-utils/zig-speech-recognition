@@ -1,0 +1,170 @@
+--- a/src/decode/diarize.zig
++++ b/src/decode/diarize.zig
+@@ -18,5 +18,5 @@
+     /// Fixed number of speakers (0 = automatic clustering via cosine similarity threshold).
+     num_speakers: usize = 0,
+-    /// Similarity threshold for automatic clustering and persistent voice matching (higher -> more speakers).
++    /// Cosine similarity merge threshold when `num_speakers == 0` (higher -> more speakers).
+     merge_threshold: f32 = 0.80,
+     max_speakers: usize = 12,
+@@ -436,65 +436,5 @@
+ 
+     fn similarity(x: *const Vector, y: *const Vector) f32 {
+-        return compare(x, y, null);
+-    }
+-
+-    fn compare(x: *const Vector, y: *const Vector, raw: ?*f32) f32 {
+-        const xx = cosineSim(x, x);
+-        const yy = cosineSim(y, y);
+-        const xy = cosineSim(x, y);
+-        const original = xy / @sqrt(@max(1e-20, xx * yy));
+-
+-        if (raw) |out| out.* = original;
+-        // Slots 0 and 20 carry pitch quantiles only for brief utterances.
+-        // A sentence has zeros there by design. Do not let the extra
+-        // dimensions of a short reply penalize an otherwise strong match.
+-        const extra_x = x[0] * x[0] + x[20] * x[20];
+-        const extra_y = y[0] * y[0] + y[20] * y[20];
+-        // A persistent centroid retains traces of earlier replies. Only
+-        // compare across lengths when quantiles represent at most 5% of
+-        // one squared norm and at least 15% of the other.
+-        if (extra_x > 0.05 * xx and extra_y > 0.05 * yy) return original;
+-        if (extra_x < 0.15 * xx and extra_y < 0.15 * yy) return original;
+-
+-        // Normalize each centroid by its timbre block, restoring the
+-        // common scale of log pitch, spectral centroid and zero crossings.
+-        // Missing pitch or a degenerate timbre block cannot justify a merge.
+-        if ((x[42] == 0 and x[43] == 0) or (y[42] == 0 and y[43] == 0)) return original;
+-        var tx = xx - extra_x;
+-        var ty = yy - extra_y;
+-        var cross = xy - x[0] * y[0] - x[20] * y[20];
+-        for (40..EMBED_DIM) |i| {
+-            tx -= x[i] * x[i];
+-            ty -= y[i] * y[i];
+-            cross -= x[i] * y[i];
+-        }
+-        if (tx < 1e-6 * xx or ty < 1e-6 * yy or tx <= 0 or ty <= 0) return original;
+-        const sx = 1 / @sqrt(tx);
+-        const sy = 1 / @sqrt(ty);
+-        const timbre = @min(1, cross * sx * sy);
+-        // Twice the usual cosine distance on timbre, plus the distance
+-        // between the shared acoustic features. This intentionally requires
+-        // closer agreement than comparing two clips of similar duration.
+-        var score = 2 * timbre - 1;
+-        for (40..EMBED_DIM) |i| {
+-            const delta = x[i] * sx - y[i] * sy;
+-            score -= 0.5 * delta * delta;
+-        }
+-        if (score <= original) return original;
+-
+-        // Similar pitch and a similar spread of spectral energy can still
+-        // describe different people. Require strong agreement between
+-        // their mean spectra independently of the standard deviations.
+-        var mx: f32 = 0;
+-        var my: f32 = 0;
+-        var dot: f32 = 0;
+-        for (1..DIAR_N_MFCC) |i| {
+-            mx += x[i] * x[i];
+-            my += y[i] * y[i];
+-            dot += x[i] * y[i];
+-        }
+-        if (mx <= 0 or my <= 0) return original;
+-        const mean = dot / @sqrt(mx * my);
+-        return @max(original, @min(score, 4 * mean - 3));
++        return cosineSim(x, y) / @sqrt(@max(1e-20, cosineSim(x, x) * cosineSim(y, y)));
+     }
+ 
+@@ -577,13 +517,6 @@
+             var best: f32 = -1;
+             var second: f32 = -1;
+-            var chosen_score: f32 = -1;
+-            var crossed_threshold = false;
+-            for (self.sums.items[0..known], 0..) |*prior, id| {
+-                var raw: f32 = undefined;
+-                const score = compare(v, prior, &raw);
+-                if (id == chosen) {
+-                    chosen_score = score;
+-                    crossed_threshold = raw < opts.merge_threshold and score >= opts.merge_threshold;
+-                }
++            for (self.sums.items[0..known]) |*prior| {
++                const score = similarity(v, prior);
+                 if (score > best) {
+                     second = best;
+@@ -591,9 +524,5 @@
+                 } else second = @max(second, score);
+             }
+-            // Flag a reuse supported only by the shared features, even
+-            // when the adjusted score clears the threshold comfortably.
+-            if (crossed_threshold or @abs(best - opts.merge_threshold) < 0.04 or best - second < 0.04 or
+-                (chosen < known and chosen_score + 0.04 < best))
+-                self.ambiguous_windows += 1;
++            if (@abs(best - opts.merge_threshold) < 0.04 or best - second < 0.04 or (chosen < known and similarity(v, &self.sums.items[chosen]) + 0.04 < best)) self.ambiguous_windows += 1;
+         };
+         for (items, labels) |v, local| {
+@@ -919,66 +848,4 @@
+     defer a.free(ids);
+     try std.testing.expectEqualSlices(u32, &.{ unknown_speaker, unknown_speaker }, ids);
+-}
+-
+-test "short pitch features do not create a new identity for a returning voice" {
+-    const a = std.testing.allocator;
+-    var bank = Speakers{};
+-    defer bank.deinit(a);
+-    var long: Speakers.Vector = @splat(0);
+-    long[1] = 1;
+-    long[42] = 0.35;
+-    long[43] = 0.1;
+-    var brief = long;
+-    brief[0] = 1.2;
+-    brief[20] = -0.8;
+-    brief[42] = 0.1;
+-    var other = long;
+-    other[42] = -1.1;
+-    var different_timbre = long;
+-    different_timbre[1] = 0.6;
+-    different_timbre[2] = 0.8;
+-    try std.testing.expect(Speakers.similarity(&brief, &long) > 0.8);
+-    try std.testing.expectApproxEqAbs(Speakers.similarity(&long, &brief), Speakers.similarity(&brief, &long), 0.00001);
+-    try std.testing.expect(Speakers.similarity(&brief, &other) < 0.8);
+-    try std.testing.expect(Speakers.similarity(&brief, &different_timbre) < 0.8);
+-    var ids = [_]u32{0};
+-    for (0..8) |_| try bank.assign(a, &.{long}, &ids, .{});
+-    try bank.assign(a, &.{other}, &ids, .{});
+-    try std.testing.expectEqual(1, ids[0]);
+-    ids[0] = 0;
+-    for (0..3) |i| {
+-        try bank.assign(a, &.{brief}, &ids, .{});
+-        try std.testing.expectEqual(0, ids[0]);
+-        try std.testing.expectEqual(i + 1, bank.ambiguous_windows);
+-        for (0..8) |_| try bank.assign(a, &.{long}, &ids, .{});
+-    }
+-    try std.testing.expectEqual(2, bank.sums.items.len);
+-}
+-
+-test "common pitch and energy spread cannot mask different mean spectra" {
+-    var sentence: Speakers.Vector = @splat(0);
+-    sentence[1] = 0.2;
+-    sentence[21] = 1;
+-    sentence[42] = 0.4;
+-    var response = sentence;
+-    response[0] = 1.5;
+-    response[1] = 0;
+-    response[2] = 0.2;
+-    try std.testing.expect(Speakers.similarity(&sentence, &response) < 0.8);
+-}
+-
+-test "a silent or pitchless centroid has no alternative match" {
+-    const zero: Speakers.Vector = @splat(0);
+-    var plain = zero;
+-    plain[1] = 1;
+-    var brief = plain;
+-    brief[0] = 2;
+-    brief[42] = 0.2;
+-    try std.testing.expectEqual(@as(f32, 0), Speakers.similarity(&zero, &brief));
+-    try std.testing.expect(Speakers.similarity(&plain, &brief) < 0.8);
+-    var missing = brief;
+-    missing[1] = 0;
+-    plain[42] = 0.2;
+-    try std.testing.expect(Speakers.similarity(&plain, &missing) < 0.8);
+ }
+ 

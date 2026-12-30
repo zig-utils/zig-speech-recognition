@@ -1,0 +1,459 @@
+--- a/src/decode/Transcriber.zig
++++ b/src/decode/Transcriber.zig
+@@ -585,8 +585,7 @@
+             var scratch: [18400]f32 = undefined;
+             const deterministic = h.n_audio_ctx >= 1000 and opts.temperature == 0 and self.draft == null and opts.best_of == 1;
+             const automatic = deterministic and opts.temperature_fallback and opts.beam_size == 1;
+-            var pulses: [8]PulseFrames = undefined;
+-            const envelope = if (deterministic) measurePulses(raw, &pulses) else null;
++            const rhythm = if (deterministic) regularPulses(raw) else null;
+             const command = if (deterministic) commandAudio(chunk_pcm) else chunk_pcm;
+             const short = command.len <= 16800;
+             const anchored = automatic and !alternative_command and short;
+@@ -606,7 +605,6 @@
+             self.t_mel_ns += monotonicNs() -| tm0;
+             defer mel.deinit(allocator);
+ 
+-            const rhythm = if (envelope) |r| refineOpening(r, pulses[0..r.count], mel) else null;
+             const te0 = monotonicNs();
+             const enc = try engine.encodeMelWithWorkspace(allocator, &self.shared_enc_ws, model, mel.data, mel.n_frames, enc_ctx, opts.n_threads);
+             self.t_enc_ns += monotonicNs() -| te0;
+@@ -689,7 +687,7 @@
+                 joint_region = true;
+                 joint_end = span.end_sample;
+                 self.recovery.joint_searches += 1;
+-                if (automatic) search.beam_size = @min(if (rhythm.?.count == 4 or envelope.?.count == 4) @as(usize, 3) else 2, @max(1, opts.recovery_beam)) else if (expanded) {
++                if (automatic) search.beam_size = @min(if (rhythm.?.count == 4) @as(usize, 3) else 2, @max(1, opts.recovery_beam)) else if (expanded) {
+                     // On a repeated phrase, preserve the caller's search width.
+                     // A timestamp-free candidate avoids replaying a closing
+                     // clause at two successive timestamp boundaries.
+@@ -708,11 +706,11 @@
+             // A sequence of distinct beats followed by one short phrase
+             // cannot support two complete copies of the list. Recheck using
+             // the same acoustic features, never delete a repeated instruction.
+-            if (rhythm != null and search.beam_size > 1 and (openingMismatch(rhythm, raw.len, decoded.text) or listReplay(decoded.text, rhythm.?.count, (raw.len - rhythm.?.tail) / 16))) {
++            if (rhythm != null and search.beam_size > 1 and (rhythmMismatch(raw, decoded.text) or listReplay(decoded.text, rhythm.?.count, (raw.len - rhythm.?.tail) / 16))) {
+                 search.beam_size -= 1;
+                 self.recovery.joint_searches += 1;
+                 const alternative = try self.timedSearch(cross_kv, chunk_dur_ms, search);
+-                if (!alternative.incomplete() and alternative.text.len != 0 and !openingMismatch(rhythm, raw.len, alternative.text) and (!repeatedOpening(decoded.text) or repeatedOpening(alternative.text)) and !listReplay(alternative.text, rhythm.?.count, (raw.len - rhythm.?.tail) / 16)) {
++                if (!alternative.incomplete() and alternative.text.len != 0 and !rhythmMismatch(raw, alternative.text) and (!repeatedOpening(decoded.text) or repeatedOpening(alternative.text)) and !listReplay(alternative.text, rhythm.?.count, (raw.len - rhythm.?.tail) / 16)) {
+                     decoded.deinit(allocator);
+                     decoded = alternative;
+                 } else alternative.deinit(allocator);
+@@ -721,43 +719,16 @@
+             // the timestamp-constrained candidate on the same encoder output.
+             // Never override an explicit request to suppress timestamps.
+             if (expanded and rhythm != null and !opts.without_timestamps and search.without_timestamps and
+-                openingMismatch(rhythm, raw.len, decoded.text))
++                rhythmMismatch(raw, decoded.text))
+             {
+                 search.without_timestamps = false;
+                 search.beam_size = if (automatic) @min(3, opts.recovery_beam) else opts.beam_size;
+                 self.recovery.joint_searches += 1;
+                 const candidate = try self.timedSearch(cross_kv, chunk_dur_ms, search);
+-                if (!candidate.incomplete() and repeatedOpening(candidate.text) and !openingMismatch(rhythm, raw.len, candidate.text)) {
++                if (!candidate.incomplete() and repeatedOpening(candidate.text) and !rhythmMismatch(raw, candidate.text)) {
+                     decoded.deinit(allocator);
+                     decoded = candidate;
+                 } else candidate.deinit(allocator);
+-            }
+-            // When timestamp decoding fails the compression limit on a long
+-            // run, try one pass without timestamp tokens on the same audio.
+-            // Only accept a shorter, complete run with the same word and
+-            // unchanged instruction. Keep excess copies for DTW verification.
+-            if (expanded and automatic and opts.recovery_beam >= 2 and !search.without_timestamps and
+-                decoded.failed_quality and decoded.compression_ratio > opts.compression_ratio_threshold and
+-                rhythm != null and rhythm.?.count >= 4)
+-            {
+-                const run = repeatEdges(decoded.text);
+-                if (run.first > rhythm.?.count and run.n > run.first) {
+-                    var other = search;
+-                    other.beam_size = 2;
+-                    other.without_timestamps = true;
+-                    self.recovery.joint_searches += 1;
+-                    const candidate = try self.timedSearch(cross_kv, chunk_dur_ms, other);
+-                    const alt = repeatEdges(candidate.text);
+-                    if (!candidate.incomplete() and !candidate.failed_quality and
+-                        alt.first >= rhythm.?.count and alt.first < run.first and
+-                        sameFirst(decoded.text, candidate.text) and
+-                        sameWords(afterRun(decoded.text, run.first), afterRun(candidate.text, alt.first)))
+-                    {
+-                        decoded.deinit(allocator);
+-                        decoded = candidate;
+-                        search = other;
+-                    } else candidate.deinit(allocator);
+-                }
+             }
+             // When one short island yields a complete word in a loop,
+             // require a second search to independently agree on that word.
+@@ -781,7 +752,6 @@
+             }
+             const echo = deterministic and short and first_run.first >= 2 and
+                 (first_run.first == first_run.n or (first_run.n == first_run.first + 1 and decoded.avg_logprob < -0.7)) and activityCount(command) == 1;
+-            var corroborated = false;
+             const compare_opening = if (rhythm) |r| r.count >= 3 and first_run.first >= 2 and first_run.n > first_run.first else false;
+             const width = if (automatic) opts.recovery_beam else opts.beam_size;
+             if (((!expanded and (echo or compare_opening)) or (deterministic and short and first_run.n == 1)) and width > 1) {
+@@ -813,17 +783,11 @@
+                     (compare_opening and first_run.first != rhythm.?.count and alt.first == rhythm.?.count and
+                         alt.n > alt.first and sameWords(afterRun(candidate.text, alt.first), afterRun(decoded.text, first_run.first)) and sameFirst(decoded.text, candidate.text))))
+                 {
+-                    // A completed one-word vote can corroborate a loop
+-                    // before the loop-specific retry below sees it. Preserve
+-                    // this evidence even if the chosen spelling ends in an
+-                    // ellipsis. Confidence warnings still report the dispute.
+-                    corroborated = anchored and !expanded and decoded.stopped_on_loop and
+-                        chunk_dur_ms < 1000 and first_run.n >= 3 and first_run.first == first_run.n and
+-                        echo and alt.n == 1;
+                     decoded.deinit(allocator);
+                     decoded = candidate;
+                 } else candidate.deinit(allocator);
+             }
++            var corroborated = false;
+             if (anchored and !expanded and opts.recovery_beam >= 2 and decoded.stopped_on_loop and chunk_dur_ms < 1000) {
+                 const run = repeatEdges(decoded.text);
+                 if (run.n >= 3 and run.first == run.n) {
+@@ -860,14 +824,7 @@
+             } else false;
+             const supported = if (rhythm) |r| supportedRun(decoded.text, r.count, (raw.len - r.tail) / 16) else false;
+             const runs = repeatEdges(decoded.text);
+-            // If a distinct beat is already followed by a full instruction,
+-            // an extra copy of the opening can be checked by word alignment
+-            // below. A new search can instead lose the word change entirely.
+-            const align_excess = if (rhythm) |r| envelope.?.count > r.count and
+-                runs.first == r.count + 1 and runs.n >= runs.first + 3 and
+-                chunk_dur_ms <= 6500 and !decoded.incomplete() and !decoded.failed_quality and
+-                supportedRun(decoded.text, runs.first, (raw.len - r.tail) / 16) else false;
+-            const replay = if (rhythm) |r| (r.count >= 3 and runs.first >= 2 and ((!supported and !align_excess) or repeatedIntrusion(decoded.text, r.count) or (runs.n > r.count + 1 and runs.last >= 2))) or
++            const replay = if (rhythm) |r| (r.count >= 3 and runs.first >= 2 and (!supported or repeatedIntrusion(decoded.text, r.count) or (runs.n > r.count + 1 and runs.last >= 2))) or
+                 (r.count == 2 and runs.first > 3 and runs.n > runs.first) or listReplay(decoded.text, r.count, (raw.len - r.tail) / 16) else false;
+             const phrase_replay = deterministic and chunk_dur_ms <= 4000 and repeatedPhrase(decoded.text) > activityCount(command);
+             // An isolated short attack with several long, low-confidence
+@@ -901,37 +858,20 @@
+             const disputed = if (rhythm) |r| runs.n == runs.first + 2 and
+                 ((opening_count < 2 and runs.first == r.count + 1) or
+                     (opening_count >= 2 * r.count and runs.first == r.count)) else false;
+-            // When the expanded search misses a copy before a distinct
+-            // final beat, keep its decoded prefix. Retrying short fragments
+-            // alone can change their spelling. Leave three beats with the
+-            // instruction so the retry still has a regular opening.
+-            var keep_opening: ?usize = null;
+-            if (automatic and width > 1 and expanded and detached_tail == null and !decoded.incomplete() and
+-                rhythm != null and rhythm.?.count >= 5 and envelope.?.count > rhythm.?.count and
+-                runs.first + 1 == rhythm.?.count and runs.n > runs.first and
+-                raw.len - envelope.?.tail <= 24000)
+-            {
+-                keep_opening = wordPrefixEnd(&model.tokenizer, decoded.tokens, rhythm.?.count - 3);
+-            }
+             // When the joint searches disagree with the audio, decode the
+             // two sides of the measured pause once, without synthesizing
+             // words. Keep their sample coordinates on the recording clock.
+-            if (keep_opening == null and expanded and detached_tail == null and rhythm != null and rhythm.?.count >= 3 and
++            if (expanded and detached_tail == null and rhythm != null and rhythm.?.count >= 3 and
+                 (disputed or (runs.first >= 2 and runs.first + 1 == rhythm.?.count and runs.n > runs.first) or
+                     (rhythm.?.count >= 5 and decoded.incomplete() and runs.first >= 2)) and
+-                raw.len - envelope.?.tail <= 24000)
++                raw.len - rhythm.?.tail <= 24000)
+             {
+                 cursor = span.start_sample;
+-                // Keep the first group short to avoid the token loop limit.
+-                // Preserve three repeats before a change when possible.
++                // Keep two beats with the instruction. An isolated long
++                // run otherwise tends to hit the token loop limit and
++                // fall back to a cut in the middle of an active syllable.
+                 const r = rhythm.?;
+-                const split = if (envelope.?.count > r.count and r.count >= 5)
+-                    pulses[r.count - 3].start * 160
+-                else if (r.count >= 4 and !(disputed and opening_count < 2))
+-                    r.last_pair
+-                else
+-                    r.tail;
+-                limit = cursor + split - 1440;
++                limit = cursor + (if (r.count >= 4 and !(disputed and opening_count < 2)) r.last_pair else r.tail) - 1440;
+                 if (width == 1 or runs.first != r.count) {
+                     self.recovery.count_disagreements += 1;
+                     self.low_confidence_windows += 1;
+@@ -945,14 +885,6 @@
+             if ((expanded or h.n_audio_ctx < 1000) and !decoded.incomplete() and exhausted) return error.LowQualityTranscript;
+             var advanced = false;
+             var published = decoded.tokens.len;
+-            if (keep_opening) |cut| {
+-                span.end_sample = span.start_sample + pulses[rhythm.?.count - 3].start * 160 - 1440;
+-                cursor = span.end_sample;
+-                detached_tail = cursor;
+-                advanced = true;
+-                published = cut;
+-                self.recovery.command_retries += 1;
+-            }
+             // A preceding number series can bias the next speaker's
+             // instruction toward another number. Retain the decoded
+             // prefix and retry only the disputed speaker's own audio.
+@@ -1017,7 +949,7 @@
+             const split_unverified = runs.first >= 3 and margin == null and (expanded or (joint_region and span.end_sample < joint_end));
+             const unverified = (compare_opening or joint_region and runs.first >= 2) and width == 1;
+             var acoustic_warning = weak_baseline;
+-            var weak = empty_retry or prior_disagreement or weak_baseline or disagreement or count_error or unverified or decoded.failed_quality or (short and (decoded.avg_logprob < -0.8 or decoder.suspicious(decoded.text, chunk_dur_ms))) or openingMismatch(rhythm, raw.len, decoded.text);
++            var weak = empty_retry or prior_disagreement or weak_baseline or disagreement or count_error or unverified or decoded.failed_quality or (short and (decoded.avg_logprob < -0.8 or decoder.suspicious(decoded.text, chunk_dur_ms))) or rhythmMismatch(raw, decoded.text);
+             const prompted = self.first_decode and opts.prompt != null;
+             self.first_decode = false;
+ 
+@@ -1076,7 +1008,7 @@
+             if (empty_retry or split_unverified) flags |= Warning.retry;
+             if (acoustic_warning) flags |= Warning.acoustic;
+             if (prior_disagreement or disagreement) flags |= Warning.disagreement;
+-            if (count_error or openingMismatch(rhythm, raw.len, decoded.text) or (short and runs.first == runs.n and runs.n > 1)) flags |= Warning.rhythm;
++            if (count_error or rhythmMismatch(raw, decoded.text) or (short and runs.first == runs.n and runs.n > 1)) flags |= Warning.rhythm;
+             if (unverified) flags |= Warning.capped;
+             if (conflict) flags |= Warning.context;
+             if (decoded.failed_quality or (weak and flags == 0)) flags |= Warning.quality;
+@@ -1201,9 +1133,7 @@
+                     } else if (replayed_list and sub_ranges.len == 1) {
+                         try trimAlignedReplay(allocator, &seg_text, &seg_words);
+                     } else if (rhythm != null and (rhythm.?.count >= 3 or excess_pair) and sub_ranges.len == 1) {
+-                        const tail_ms = span.startMs() +| @as(u32, @intCast(envelope.?.tail / 16));
+-                        const count = alignedOpeningCount(rhythm.?.count, envelope.?.count, tail_ms, seg_text, seg_words);
+-                        try reconcileRhythm(allocator, count, tail_ms, &seg_text, &seg_words);
++                        try reconcileRhythm(allocator, rhythm.?.count, span.startMs() +| @as(u32, @intCast(rhythm.?.tail / 16)), &seg_text, &seg_words);
+                     } else try reconcileRepeats(allocator, audio, &seg_text, &seg_words);
+                 }
+                 if (segments.items.len != 0) {
+@@ -1635,16 +1565,6 @@
+     var skip: [48]bool = @splat(false);
+     @memset(skip[mid..n], true);
+     try removeAligned(a, text, words, skip[0..n], mid);
+-}
+-
+-// A change in emphasis can look like a different final word. Shorten a
+-// repeated run only if the next decoded word starts before the connected
+-// clause by at least the minimum pause used to separate the beats (100 ms).
+-fn alignedOpeningCount(refined: usize, beats: usize, tail_ms: u32, text: []const u8, words: []const align_mod.WordTiming) usize {
+-    if (refined == beats) return beats;
+-    const run = repeatEdges(text);
+-    if (run.n != words.len or run.first >= words.len) return beats;
+-    return if (words[run.first].start_ms +| 100 <= tail_ms) refined else beats;
+ }
+ 
+ fn reconcileRhythm(a: std.mem.Allocator, count: usize, tail_ms: u32, text: *[]u8, words: *[]align_mod.WordTiming) !void {
+@@ -2374,12 +2294,9 @@
+     return std.mem.endsWith(u8, text, "...") or (word.len >= 3 and std.mem.indexOfNone(u8, word, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") == null);
+ }
+ pub fn rhythmMismatch(pcm: []const f32, text: []const u8) bool {
+-    return openingMismatch(regularPulses(pcm), pcm.len, text);
+-}
+-fn openingMismatch(rhythm: ?Rhythm, samples: usize, text: []const u8) bool {
+-    const r = rhythm orelse return false;
++    const r = regularPulses(pcm) orelse return false;
+     const edge = repeatEdges(text);
+-    return r.count >= 3 and edge.first >= 2 and (!supportedRun(text, r.count, (samples - r.tail) / 16) or repeatedIntrusion(text, r.count));
++    return r.count >= 3 and edge.first >= 2 and (!supportedRun(text, r.count, (pcm.len - r.tail) / 16) or repeatedIntrusion(text, r.count));
+ }
+ /// Connected speech may never fall below the silence floor between
+ /// repeated syllables. A regular envelope is weak evidence only. Never
+@@ -2638,60 +2555,7 @@
+     return words[words.len - 1].end_ms;
+ }
+ 
+-const PulseFrames = struct {
+-    start: usize,
+-    end: usize,
+-};
+-
+-fn pulseDistance(mel: mel_mod.MelSpectrogram, a: PulseFrames, b: PulseFrames) f32 {
+-    // Compare the spectral shapes of the attack, middle and release.
+-    // Center each difference across frequencies to discount level changes.
+-    var total: f32 = 0;
+-    const bins: f32 = @floatFromInt(mel.n_mels);
+-    for (0..3) |part| {
+-        var sum: f32 = 0;
+-        var sq: f32 = 0;
+-        for (0..mel.n_mels) |m| {
+-            const row = mel.data[m * mel.n_frames ..][0..mel.n_frames];
+-            const delta = pulseLevel(row, a, part) - pulseLevel(row, b, part);
+-            sum += delta;
+-            sq += delta * delta;
+-        }
+-        total += sq - sum * sum / bins;
+-    }
+-    return total / (3 * bins);
+-}
+-
+-fn pulseLevel(row: []const f32, pulse: PulseFrames, part: usize) f32 {
+-    const len = pulse.end - pulse.start;
+-    const frames = row[pulse.start + part * len / 3 .. pulse.start + (part + 1) * len / 3];
+-    var sum: f32 = 0;
+-    for (frames) |x| sum += x;
+-    return sum / @as(f32, @floatFromInt(frames.len));
+-}
+-
+-fn refineOpening(r: Rhythm, pulses: []const PulseFrames, mel: mel_mod.MelSpectrogram) Rhythm {
+-    // A new command may occupy the last beat of an otherwise regular
+-    // sequence. Require three similar examples and a clear spectral
+-    // separation from every one of them before moving the boundary.
+-    if (r.count < 4 or mel.n_mels == 0 or pulses[r.count - 1].end > mel.n_frames) return r;
+-    const last = pulses[r.count - 1];
+-    var within: f32 = 0;
+-    var between: f32 = 1;
+-    for (pulses[0 .. r.count - 1], 0..) |pulse, i| {
+-        between = @min(between, pulseDistance(mel, pulse, last));
+-        for (pulses[0..i]) |prev| within = @max(within, pulseDistance(mel, pulse, prev));
+-        // Require an RMS difference of at least 0.1 in normalized
+-        // log-Mel units and twice the largest difference in the run.
+-        if (between < 0.01 or between < 4 * within) return r;
+-    }
+-    return .{ .count = r.count - 1, .tail = last.start * 160, .last_pair = pulses[r.count - 3].start * 160 };
+-}
+-
+ fn regularPulses(pcm: []const f32) ?Rhythm {
+-    return measurePulses(pcm, null);
+-}
+-fn measurePulses(pcm: []const f32, pulses: ?*[8]PulseFrames) ?Rhythm {
+     if (pcm.len < 22000 or pcm.len > 128000) return null;
+     const threshold = @max(0.00015, @min(0.0012, (std.mem.max(f32, pcm) - std.mem.min(f32, pcm)) * 0.01));
+     var start: usize = 0;
+@@ -2708,7 +2572,6 @@
+             const w = last - start;
+             if (n == 8 or w < 2400 or w > 12160 or i - last > 6400) return null;
+             if (n == 0) width = w else if (w * 3 < width * 2 or w * 2 > width * 3) return null;
+-            if (pulses) |bounds| bounds[n] = .{ .start = start / 160, .end = last / 160 };
+             n += 1;
+             last_pair = prior;
+             prior = start;
+@@ -2718,33 +2581,6 @@
+     }
+     if (n < 2 or last - start < width * 5 / 4) return null;
+     return .{ .count = n, .tail = start, .last_pair = last_pair };
+-}
+-
+-// Return a token boundary before the next word, never a byte offset
+-// inside a subword token. Timestamp tokens also separate words.
+-fn wordPrefixEnd(tokenizer: anytype, ids: []const u32, count: usize) ?usize {
+-    var fields: usize = 0;
+-    var inside = false;
+-    for (ids, 0..) |id, i| {
+-        if (id >= tokenizer.special.eot) {
+-            inside = false;
+-            continue;
+-        }
+-        var continued = false;
+-        for (tokenizer.tokenBytes(id)) |byte| {
+-            if (std.mem.indexOfScalar(u8, delimiters, byte) != null) {
+-                inside = false;
+-                continue;
+-            }
+-            if (!inside) {
+-                if (fields == count) return if (continued or i == 0) null else i;
+-                fields += 1;
+-            }
+-            continued = true;
+-            inside = true;
+-        }
+-    }
+-    return null;
+ }
+ 
+ // Keep two short lists joined by a longer phrase together. The similar
+@@ -3182,103 +3018,6 @@
+     }
+ }
+ 
+-test "spectral change moves the opening boundary only after three similar pulses" {
+-    // Alternating bands distinguish two spectra. Per-pulse gain changes
+-    // in log space alone must leave the measured count intact.
+-    var data: [4 * 80]f32 = @splat(0);
+-    const mel = mel_mod.MelSpectrogram{ .data = &data, .n_frames = 80, .n_mels = 4 };
+-    const r = Rhythm{ .count = 4, .tail = 80 * 160, .last_pair = 40 * 160 };
+-    const pulses = [_]PulseFrames{
+-        .{ .start = 0, .end = 15 },  .{ .start = 20, .end = 35 },
+-        .{ .start = 40, .end = 55 }, .{ .start = 60, .end = 75 },
+-    };
+-    for (0..4) |m| @memset(data[m * 80 + 60 ..][0..15], 0.8);
+-    try std.testing.expectEqualDeep(r, refineOpening(r, &pulses, mel));
+-    @memset(data[60..75], 0.2);
+-    const changed = refineOpening(r, &pulses, mel);
+-    try std.testing.expectEqual(3, changed.count);
+-    try std.testing.expectEqual(60 * 160, changed.tail);
+-    try std.testing.expectEqual(20 * 160, changed.last_pair);
+-    try std.testing.expect(!openingMismatch(changed, 32000, "go go go stop and wait"));
+-    try std.testing.expect(openingMismatch(r, 32000, "go go go stop and wait"));
+-    @memset(data[20..35], -0.6);
+-    try std.testing.expectEqualDeep(r, refineOpening(r, &pulses, mel));
+-    const pair = Rhythm{ .count = 3, .tail = 60 * 160, .last_pair = 20 * 160 };
+-    try std.testing.expectEqualDeep(pair, refineOpening(pair, pulses[0..3], mel));
+-    var short = mel;
+-    short.n_frames = 70;
+-    try std.testing.expectEqualDeep(r, refineOpening(r, &pulses, short));
+-}
+-
+-test "retaining an opening never cuts inside a subword token" {
+-    const Tokens = struct {
+-        special: struct { eot: u32 = 10 } = .{},
+-        fn tokenBytes(_: @This(), id: u32) []const u8 {
+-            return ([_][]const u8{ " Tu", "rn", ",", " turn", " now", "rn now", " turn now" })[id];
+-        }
+-    };
+-    const tok = Tokens{};
+-    try std.testing.expectEqual(6, wordPrefixEnd(tok, &.{ 10, 0, 1, 2, 3, 2, 4 }, 2).?);
+-    try std.testing.expectEqual(5, wordPrefixEnd(tok, &.{ 0, 1, 2, 3, 10, 4 }, 2).?);
+-    try std.testing.expectEqual(null, wordPrefixEnd(tok, &.{ 3, 0, 5 }, 2));
+-    try std.testing.expectEqual(null, wordPrefixEnd(tok, &.{ 3, 6 }, 2));
+-    try std.testing.expectEqual(null, wordPrefixEnd(tok, &.{ 3, 3 }, 2));
+-}
+-
+-test "a spectral change alone cannot remove the final repetition" {
+-    var words: [6]align_mod.WordTiming = undefined;
+-    const text = "no no no no please listen";
+-    words[4].start_ms = 2480;
+-    try std.testing.expectEqual(4, alignedOpeningCount(3, 4, 2500, text, &words));
+-    words[4].start_ms = 2400;
+-    try std.testing.expectEqual(3, alignedOpeningCount(3, 4, 2500, text, &words));
+-    try std.testing.expectEqual(4, alignedOpeningCount(3, 4, 2500, text, words[0..5]));
+-    try std.testing.expectEqual(4, alignedOpeningCount(3, 4, 2500, "no no no no no no", &words));
+-    try std.testing.expectEqual(4, alignedOpeningCount(4, 4, 2500, text, &words));
+-}
+-
+-test "distinct beat before the connected clause cannot justify another copy" {
+-    const a = std.testing.allocator;
+-    for ([_]u32{ 1600, 2200 }) |clause_start| {
+-        var text = try a.dupe(u8, "hold hold hold hold go on now");
+-        defer a.free(text);
+-        var words = try a.alloc(align_mod.WordTiming, 7);
+-        defer {
+-            for (words) |w| w.deinit(a);
+-            a.free(words);
+-        }
+-        var tokens = std.mem.tokenizeScalar(u8, text, ' ');
+-        for (words, 0..) |*word, i| word.* = .{
+-            .text = try a.dupe(u8, tokens.next().?),
+-            .start_ms = @intCast(i * 500),
+-            .end_ms = @intCast(i * 500 + 500),
+-            .probability = 0.9,
+-        };
+-        try reconcileRhythm(a, 3, clause_start, &text, &words);
+-        const keep = clause_start == 1600;
+-        try std.testing.expectEqualStrings(if (keep) "hold hold hold hold go on now" else "hold hold hold go on now", text);
+-        try std.testing.expectEqual(@as(usize, if (keep) 7 else 6), words.len);
+-        for (words[1..], words[0 .. words.len - 1]) |next, prior| try std.testing.expect(next.start_ms >= prior.end_ms);
+-        try std.testing.expectEqualStrings("go", words[words.len - 3].text);
+-    }
+-}
+-
+-test "pulse frame spans exclude the pauses and connected instruction" {
+-    var pcm: [42000]f32 = @splat(0);
+-    for (0..4) |i| {
+-        for (0..20) |j| pcm[1600 + i * 8000 + j * 160] = 0.2;
+-    }
+-    for (0..40) |j| pcm[33600 + j * 160] = 0.2;
+-    var bounds: [8]PulseFrames = undefined;
+-    const envelope = measurePulses(&pcm, &bounds).?;
+-    try std.testing.expectEqual(4, envelope.count);
+-    try std.testing.expectEqual(33600, envelope.tail);
+-    for (bounds[0..4], 0..) |pulse, i| {
+-        try std.testing.expectEqual(10 + 50 * i, pulse.start);
+-        try std.testing.expectEqual(pulse.start + 20, pulse.end);
+-    }
+-}
+-
+ test "a five-pulse retry starts within the pause before the final pair" {
+     var samples: [64000]f32 = @splat(0);
+     for (0..6) |i| {

@@ -1,0 +1,80 @@
+--- a/src/decode/Transcriber.zig
++++ b/src/decode/Transcriber.zig
+@@ -778,10 +778,7 @@
+         const second = candidate.lastBoundary(sp, ms) orelse return null;
+         if (ms - second.ms > 300 or !compatibleEnd(end, second)) return null;
+         const improved = lexicalScore(candidate.tokens, candidate.token_probs, sp.eot) orelse return null;
+-        // Spacing around a hyphen alone should not replace punctuation
+-        // or move a caption boundary.
+-        if (sameWordsSeparatedBy(greedy.text, candidate.text, delimiters ++ "-") or
+-            !words.supportsContext(candidate.text, improved - score)) return null;
++        if (!words.supportsContext(candidate.text, improved - score)) return null;
+ 
+         var verify = search;
+         verify.temperature_fallback = false;
+@@ -2149,20 +2146,15 @@
+         // inserting or dropping a word from an otherwise intact phrase.
+         if (common == @min(self.len, other.len)) return false;
+         const strong = gain >= 0.15;
+-        if (other.len > self.len and !strong) return false;
+-        if (other.len == self.len) {
+-            var changed_long_word = false;
+-            for (self.words[0..self.len], other.words[0..other.len], 0..) |left, right, i| {
+-                if (std.ascii.eqlIgnoreCase(left, right)) continue;
+-                // At corresponding word positions, don't replace a
+-                // possible name with a more probable spelling. Initial
+-                // capitalization alone is not name evidence.
+-                const root = nameRoot(left);
+-                if (i != 0 and root.len > 1 and std.ascii.isUpper(root[0]) and lettersOnly(root)) return false;
+-                if (@max(left.len, right.len) > 3) changed_long_word = true;
+-            }
++        if (!strong) {
++            if (other.len > self.len) return false;
+             // A small sentence-level gain can come from punctuation.
+-            if (!strong and !changed_long_word) return false;
++            // Don't let it decide a change confined to short words.
++            if (other.len == self.len) {
++                for (self.words[0..self.len], other.words[0..other.len]) |left, right| {
++                    if (@max(left.len, right.len) > 3 and !std.ascii.eqlIgnoreCase(left, right)) break;
++                } else return false;
++            }
+         }
+         // Keep a pair of consecutive words at one edge. If the ending
+         // itself changes, demand a much larger gain and stable opening.
+@@ -3771,11 +3763,8 @@
+     return std.ascii.eqlIgnoreCase(a.next() orelse return false, b.next() orelse return false);
+ }
+ fn sameWords(l: []const u8, r: []const u8) bool {
+-    return sameWordsSeparatedBy(l, r, delimiters);
+-}
+-fn sameWordsSeparatedBy(l: []const u8, r: []const u8, separators: []const u8) bool {
+-    var a = std.mem.tokenizeAny(u8, l, separators);
+-    var b = std.mem.tokenizeAny(u8, r, separators);
++    var a = std.mem.tokenizeAny(u8, l, delimiters);
++    var b = std.mem.tokenizeAny(u8, r, delimiters);
+     while (a.next()) |w| if (!std.ascii.eqlIgnoreCase(w, b.next() orelse return false)) return false;
+     return b.next() == null;
+ }
+@@ -4498,22 +4487,6 @@
+     try expect(!words.supportsContext("Please bring the bright green bag back today.", 0.4));
+     try expect(!words.supportsContext("Please bring the bag back today.", 0.4));
+     try expect(words.supportsContext("Please bring the backpack back today.", 0.1));
+-}
+-
+-test "context review preserves apparent names and ignores rehyphenation" {
+-    const expect = std.testing.expect;
+-    const words = SentenceWords.parse("We read Morgan's poem by the lake.") orelse return error.TestUnexpectedResult;
+-    try expect(!words.supportsContext("We read Megan's poem by the lake.", 0.3));
+-    try expect(!words.supportsContext("They read more poems by the lake.", 0.4));
+-    try expect(words.supportsContext("They read Morgan's poem by the lake.", 0.1));
+-    try expect(words.supportsContext("We read morgan's poems by the lake.", 0.1));
+-    const prefix = SentenceWords.parse("Warm days are coming to the valley.") orelse return error.TestUnexpectedResult;
+-    try expect(prefix.supportsContext("Long days are coming to the valley.", 0.2));
+-    const a = "The well-known family came home today.";
+-    const b = "The well known family came home today!";
+-    try expect(!sameWords(a, b));
+-    try expect(sameWordsSeparatedBy(a, b, delimiters ++ "-"));
+-    try expect(!sameWordsSeparatedBy(a, "The well-known family left home today!", delimiters ++ "-"));
+ }
+ 
+ test "sentence review keeps word order, length and ending" {

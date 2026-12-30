@@ -1,0 +1,29 @@
+--- a/src/decode/Transcriber.zig
++++ b/src/decode/Transcriber.zig
+@@ -781,7 +781,6 @@
+             }
+             const echo = deterministic and short and first_run.first >= 2 and
+                 (first_run.first == first_run.n or (first_run.n == first_run.first + 1 and decoded.avg_logprob < -0.7)) and activityCount(command) == 1;
+-            var corroborated = false;
+             const compare_opening = if (rhythm) |r| r.count >= 3 and first_run.first >= 2 and first_run.n > first_run.first else false;
+             const width = if (automatic) opts.recovery_beam else opts.beam_size;
+             if (((!expanded and (echo or compare_opening)) or (deterministic and short and first_run.n == 1)) and width > 1) {
+@@ -813,17 +812,11 @@
+                     (compare_opening and first_run.first != rhythm.?.count and alt.first == rhythm.?.count and
+                         alt.n > alt.first and sameWords(afterRun(candidate.text, alt.first), afterRun(decoded.text, first_run.first)) and sameFirst(decoded.text, candidate.text))))
+                 {
+-                    // A completed one-word vote can corroborate a loop
+-                    // before the loop-specific retry below sees it. Preserve
+-                    // this evidence even if the chosen spelling ends in an
+-                    // ellipsis. Confidence warnings still report the dispute.
+-                    corroborated = anchored and !expanded and decoded.stopped_on_loop and
+-                        chunk_dur_ms < 1000 and first_run.n >= 3 and first_run.first == first_run.n and
+-                        echo and alt.n == 1;
+                     decoded.deinit(allocator);
+                     decoded = candidate;
+                 } else candidate.deinit(allocator);
+             }
++            var corroborated = false;
+             if (anchored and !expanded and opts.recovery_beam >= 2 and decoded.stopped_on_loop and chunk_dur_ms < 1000) {
+                 const run = repeatEdges(decoded.text);
+                 if (run.n >= 3 and run.first == run.n) {
