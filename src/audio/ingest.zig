@@ -13,7 +13,27 @@ pub const TARGET_SAMPLE_RATE: u32 = 16_000;
 /// Dialogue honors a WAV speaker mask, drops LFE, favors front center
 /// and follows the left channel during sustained stereo phase cancellation.
 pub const Mix = union(enum) { mean, dialogue, channel: u8 };
+pub const DetectionScan = struct {
+    scanned_ms: usize = 0,
+    reason: enum { speech, silence, scan_limit } = .silence,
+};
+/// Finite header checks are optional for open-ended recordings.
+pub const WaveReport = struct {
+    format_code: ?u16 = null,
+    finite_container: bool = false,
+    finite_data: bool = true,
+    checked_sample_count: bool = false,
+    trailing_payload: ?bool = null,
+    trailing_kind: enum { unchecked, none, zero_prefix, container, other } = .unchecked,
+    sample_metadata: enum { absent, unknown, known } = .absent,
+    unclaimed_format_bytes: u64 = 0,
+    failure: ?[]const u8 = null,
+};
+
 pub const PreprocessOptions = struct {
+    strict_wave: bool = false,
+    wave_report: ?*WaveReport = null,
+    detection_scan: ?*DetectionScan = null,
     track_id: ?u64 = null,
     mix: Mix = .dialogue,
     remove_dc: bool = true,
@@ -50,6 +70,8 @@ pub fn loadMono16kFromBytes(
 pub const MonoSink = struct {
     track_id: ?u64 = null,
     mix: Mix = .dialogue,
+    strict_wave: bool = false,
+    wave_report: ?*WaveReport = null,
     ctx: *anyopaque,
     cancelled: ?*const std.atomic.Value(bool) = null,
     write: *const fn (*anyopaque, []const f32) anyerror!void,
@@ -72,15 +94,16 @@ pub const Source = union(enum) {
     mono: []const f32,
 
     pub fn stream(self: Source, a: std.mem.Allocator, target: MonoSink) !void {
+        if (target.track_id != null and (self == .mono or self == .s16le or self == .f32_pcm)) return error.TrackNotFound;
         switch (self) {
-            .bytes => |data| _ = try decodeContainer(a, data, .{}, target),
-            .pipe => |f| _ = try f.decodePipe(a, .{}, target),
-            .reader => |f| _ = try f.decodeReader(a, null, .{}, target),
-            .file => |f| _ = try decodeFile(a, f.io, f.path, .{}, target, f.temp_dir),
+            .bytes => |data| _ = try decodeContainer(a, data, .{ .strict_wave = target.strict_wave, .wave_report = target.wave_report }, target),
+            .pipe => |f| _ = try f.decodePipe(a, .{ .strict_wave = target.strict_wave, .wave_report = target.wave_report }, target),
+            .reader => |f| _ = try f.decodeReader(a, null, .{ .strict_wave = target.strict_wave, .wave_report = target.wave_report }, target),
+            .file => |f| _ = try decodeFile(a, f.io, f.path, .{ .strict_wave = target.strict_wave, .wave_report = target.wave_report }, target, f.temp_dir),
             .mono => |samples| {
                 var rest = samples;
                 while (rest.len > 0) {
-                    const n = @min(8192, rest.len);
+                    const n: usize = @min(8192, rest.len);
                     try validateSamples(rest[0..n]);
                     try target.send(rest[0..n]);
                     rest = rest[n..];
@@ -103,7 +126,7 @@ pub const Source = union(enum) {
                 try dst.stream.configure(a, f.rate, f.channels);
                 var rest = f.bytes;
                 while (rest.len != 0) {
-                    const n = @min(8192, rest.len / stride);
+                    const n: usize = @min(8192, rest.len / stride);
                     const mono = try dst.stream.frames.addManyAsSlice(a, n);
                     try mixS16(mono, rest[0 .. n * stride], f.channels, dst.mix, &dst.stereo);
                     try dst.drain(false);
@@ -116,15 +139,83 @@ pub const Source = union(enum) {
 
     /// Filtering is continuous. Only level measurement needs a whole block.
     pub fn conditioned(self: Source, a: std.mem.Allocator, opts: PreprocessOptions, target: MonoSink) !void {
-        if (!opts.remove_dc and !opts.normalize_peak and !opts.normalize_rms and !opts.highpass_80hz) return self.stream(a, .{ .ctx = target.ctx, .write = target.write, .cancelled = target.cancelled, .track_id = opts.track_id, .mix = opts.mix });
+        if (!opts.remove_dc and !opts.normalize_peak and !opts.normalize_rms and !opts.highpass_80hz) return self.stream(a, .{ .ctx = target.ctx, .write = target.write, .cancelled = target.cancelled, .strict_wave = opts.strict_wave, .wave_report = opts.wave_report, .track_id = opts.track_id, .mix = opts.mix });
         var pre = Conditioner{ .a = a, .opts = opts, .target = target };
         defer pre.samples.deinit(a);
-        try self.stream(a, .{ .track_id = opts.track_id, .mix = opts.mix, .ctx = &pre, .write = Conditioner.push, .cancelled = target.cancelled });
+        try self.stream(a, .{ .strict_wave = opts.strict_wave, .wave_report = opts.wave_report, .track_id = opts.track_id, .mix = opts.mix, .ctx = &pre, .write = Conditioner.push, .cancelled = target.cancelled });
         try pre.flush();
     }
 
-    /// Language detection only consumes the first model window.
+    /// Search up to two minutes for 60 ms of sustained activity. Retain a short
+    /// pre-roll and at most one encoder window, regardless of input length.
+    pub fn speechPrefix(self: Source, a: std.mem.Allocator, opts: PreprocessOptions, cancelled: ?*const std.atomic.Value(bool)) ![]f32 {
+        const Head = struct {
+            data: []f32,
+            allocator: std.mem.Allocator,
+            prev: f32 = 0,
+            crossings: usize = 0,
+            floor: ?f64 = null,
+            used: usize = 0,
+            scanned: usize = 0,
+            active: bool = false,
+            consecutive: usize = 0,
+            power: f64 = 0,
+            sum: f64 = 0,
+            fn write(ctx: *anyopaque, samples: []const f32) !void {
+                const h: *@This() = @ptrCast(@alignCast(ctx));
+                for (samples) |x| {
+                    const history = 3200 + 3 * 320;
+                    if (h.active) {
+                        h.data[h.used] = x;
+                        h.used += 1;
+                    } else {
+                        h.data[h.scanned % history] = x;
+                        h.used = @min(history, h.used + 1);
+                    }
+                    h.scanned += 1;
+                    if (!h.active) {
+                        if ((x > 0) != (h.prev > 0)) h.crossings += 1;
+                        h.prev = x;
+                        h.power += @as(f64, x) * x;
+                        h.sum += x;
+                        if (h.scanned % 320 == 0) {
+                            const power = @max(0, (h.power - h.sum * h.sum / 320) / 320);
+                            const floor = h.floor orelse @min(power, 0.0001);
+                            // Learn steady low-level ambience without allowing a
+                            // loud introduction to raise the gate indefinitely.
+                            h.floor = @min(0.0001, floor + (power - floor) * (if (power < floor) @as(f64, 0.2) else 0.01));
+                            const threshold = @max(0.0006 * 0.0006, @min(0.000225, 2.25 * floor));
+                            h.consecutive = if (h.crossings < 125 and power > threshold) h.consecutive + 1 else 0;
+                            h.active = h.consecutive == 3;
+                            h.crossings = 0;
+                            if (h.active) h.data = try h.allocator.realloc(h.data, 30 * 16000);
+                            if (h.active and h.used == history) std.mem.rotate(f32, h.data[0..history], h.scanned % history);
+                            h.power = 0;
+                            h.sum = 0;
+                            if (!h.active and h.scanned >= 120 * 16000) return error.PrefixComplete;
+                        }
+                    }
+                    if (h.active and h.used == h.data.len) return error.PrefixComplete;
+                }
+            }
+        };
+        var h = Head{ .allocator = a, .data = try a.alloc(f32, 3200 + 3 * 320) };
+        errdefer a.free(h.data);
+        self.conditioned(a, opts, .{ .ctx = &h, .write = Head.write, .cancelled = cancelled }) catch |err| if (err != error.PrefixComplete) return err;
+        // Recheck sustained periodic carriers after the inexpensive onset test.
+        if (h.active and @import("vad.zig").singleCarrier(h.data[0..h.used])) h.active = false;
+        if (opts.detection_scan) |scan| scan.* = .{ .scanned_ms = h.scanned / 16, .reason = if (h.active) .speech else if (h.scanned >= 120 * 16000) .scan_limit else .silence };
+        return a.realloc(h.data, if (h.active) h.used else 0);
+    }
+
     pub fn prefix(self: Source, a: std.mem.Allocator, limit: usize) ![]f32 {
+        const result = try self.rawPrefix(a, limit);
+        applyPreprocess(result, .{});
+        return result;
+    }
+
+    /// Decoded mono samples before the DC filter changes boundary silence.
+    pub fn rawPrefix(self: Source, a: std.mem.Allocator, limit: usize) ![]f32 {
         const Head = struct {
             data: []f32,
             used: usize = 0,
@@ -139,9 +230,7 @@ pub const Source = union(enum) {
         var head = Head{ .data = try a.alloc(f32, limit) };
         errdefer a.free(head.data);
         self.stream(a, .{ .ctx = &head, .write = Head.write }) catch |err| if (err != error.PrefixComplete) return err;
-        const result = try a.realloc(head.data, head.used);
-        applyPreprocess(result, .{});
-        return result;
+        return a.realloc(head.data, head.used);
     }
 };
 
@@ -180,7 +269,7 @@ pub const ReaderSource = struct {
     io: std.Io,
     temp_dir: ?[]const u8 = null,
     storage_limit: u64 = std.math.maxInt(u64),
-    raw: ?struct { rate: u32, channels: u8 } = null,
+    raw: ?struct { rate: u32, channels: u8, big_endian: bool = false } = null,
 
     fn decodeReader(self: ReaderSource, a: std.mem.Allocator, reader: ?*std.Io.File.Reader, opts: PreprocessOptions, target: ?MonoSink) anyerror!MonoAudio16k {
         if (target) |t| if (t.cancelled) |flag| {
@@ -211,11 +300,26 @@ pub const ReaderSource = struct {
 
     fn decodeBody(self: ReaderSource, a: std.mem.Allocator, reader: ?*std.Io.File.Reader, opts: PreprocessOptions, target: ?MonoSink) anyerror!MonoAudio16k {
         const input = self.input;
+        const track = if (target) |t| t.track_id else opts.track_id;
         if (self.raw) |pcm| {
+            if (track != null) return error.TrackNotFound;
             if (pcm.rate == 0 or pcm.channels == 0) return error.InvalidAudioFormat;
-            return readPcm(a, input, .s16le, pcm.channels, pcm.rate, std.math.maxInt(u64), opts, target);
+            return readPcm(a, input, if (pcm.big_endian) .s16be else .s16le, pcm.channels, pcm.rate, std.math.maxInt(u64), opts, target);
         }
-        const kind = audio.AudioFormat.fromMagicBytes(try input.peek(12));
+        // Probe the actual codec before choosing channel roles and track policy.
+        while (std.mem.eql(u8, try input.peek(3), "ID3")) {
+            const header = try input.take(10);
+            var size: u64 = 0;
+            for (header[6..10]) |v| {
+                if (v >= 128) return error.InvalidAudio;
+                size = size * 128 + v;
+            }
+            if (header[3] == 4 and header[5] & 0x10 != 0) size += 10;
+            try skip(input, size, target);
+        }
+        const header = try input.peek(12);
+        const kind: audio.AudioFormat = if (std.mem.startsWith(u8, header, "BW64")) .wav else audio.AudioFormat.fromMagicBytes(header);
+        if (track != null and kind != .webm and kind != .m4a and kind != .alac) return error.TrackNotFound;
         if (kind == .aiff) {
             const h = try audio.AiffHeader.read(input);
             if (h.channels <= 0 or h.channels > 255 or !std.math.isFinite(h.sample_rate) or h.sample_rate < 1 or h.sample_rate > std.math.maxInt(u32)) return error.InvalidAudio;
@@ -225,7 +329,7 @@ pub const ReaderSource = struct {
             return readPcm(a, input, format, @intCast(h.channels), @intFromFloat(h.sample_rate), bytes, opts, target);
         }
         if (kind != .wav) {
-            var dst = Sink{ .allocator = a, .target = target, .mix = if (target) |t| t.mix else opts.mix };
+            var dst = Sink{ .flac = kind == .flac, .allocator = a, .target = target, .mix = if (target) |t| t.mix else opts.mix };
             defer dst.deinit();
             const sink = audio.PcmSink{ .track_id = if (target) |t| t.track_id else opts.track_id, .context = &dst, .writeFn = Sink.writeCompressed };
             const result = switch (kind) {
@@ -241,15 +345,11 @@ pub const ReaderSource = struct {
             };
             _ = result catch |err| {
                 if (dst.consumer_error) |consumer| return consumer;
-                return switch (err) {
-                    error.TrackNotFound, error.StreamFormatChanged, error.UnsupportedTimeline, error.TemporaryStorageLimit, error.SeekRequired, error.PacketTooLarge, error.IndexTooLarge, error.OutOfMemory, error.ReadFailed, error.Cancelled, error.Canceled, error.NoSpaceLeft, error.DiskQuota, error.InputOutput => err,
-                    error.TemporaryFileUnavailable, error.AccessDenied, error.PermissionDenied, error.ReadOnlyFileSystem, error.FileNotFound, error.NotDir, error.PathAlreadyExists, error.EnvironmentVariableMissing => error.TemporaryFileUnavailable,
-                    else => error.InvalidAudio,
-                };
+                return compressedError(err, kind, dst.stream.rate != 0);
             };
             return dst.finish(opts);
         }
-        return readWave(a, input, opts, target);
+        return readWave(a, input, opts, target, reader != null);
     }
 
     fn skip(input: *std.Io.Reader, n: u64, target: ?MonoSink) !void {
@@ -262,7 +362,19 @@ pub const ReaderSource = struct {
         }
     }
 
-    fn readWave(a: std.mem.Allocator, input: *std.Io.Reader, opts: PreprocessOptions, target: ?MonoSink) !MonoAudio16k {
+    fn readWave(a: std.mem.Allocator, input: *std.Io.Reader, opts: PreprocessOptions, target: ?MonoSink, bounded: bool) !MonoAudio16k {
+        if (opts.wave_report) |report| report.* = .{};
+        var cues: std.AutoHashMapUnmanaged(u32, void) = .empty;
+        var labels: std.AutoHashMapUnmanaged(u32, void) = .empty;
+        defer cues.deinit(a);
+        defer labels.deinit(a);
+        var pad_bits: u16 = 0;
+        var reason: []const u8 = "invalid RIFF header or size";
+        errdefer if (opts.strict_wave) {
+            if (opts.wave_report) |report| report.failure = reason;
+        };
+        var fact: ?u32 = null;
+        var finite_data = true;
         const riff = try input.take(12);
         if (!std.mem.eql(u8, riff[8..12], "WAVE")) return error.InvalidAudio;
         const unknown = std.math.maxInt(u32);
@@ -271,6 +383,16 @@ pub const ReaderSource = struct {
         var dst = Sink{ .allocator = a, .target = target, .mix = if (target) |t| t.mix else opts.mix };
         defer dst.deinit();
         var sample_format: ?audio.SampleFormat = null;
+        const wide = std.mem.eql(u8, riff[0..4], "RF64") or std.mem.eql(u8, riff[0..4], "BW64");
+        if (wide and opts.strict_wave and declared != unknown) return error.InvalidAudio;
+        var ds_seen = false;
+        var sample_count: u64 = 0;
+        var frames: u64 = 0;
+        var frame_size: u64 = 0;
+        // Preserve the ds64 occurrence order. Only the first data chunk uses dataSize.
+        var table: [][12]u8 = &.{};
+        defer a.free(table);
+        var next: usize = 0;
         var extended: ?u64 = null;
         var payload = false;
         while (left == null or left.? != 0) {
@@ -282,10 +404,21 @@ pub const ReaderSource = struct {
             if (n != 8) return error.InvalidAudio;
             const id = chunk[0..4];
             const data = std.mem.eql(u8, id, "data");
+            reason = "invalid chunk identifier or length";
+            if (opts.strict_wave) for (id) |byte| {
+                if (byte < 32 or byte > 126) return error.InvalidAudio;
+            };
             var size: u64 = std.mem.readInt(u32, chunk[4..8], .little);
-            if (data and size == unknown) {
-                size = extended orelse if (left) |rem| rem - 8 else std.math.maxInt(u64);
-                extended = null;
+            if (wide and !ds_seen and !std.mem.eql(u8, id, "ds64")) return error.InvalidAudio;
+
+            if (size == unknown) {
+                if (data and !payload and extended != null) {
+                    size = extended.?;
+                } else if (ds_seen) {
+                    if (next >= table.len or !std.mem.eql(u8, id, table[next][0..4])) return error.InvalidAudio;
+                    size = std.mem.readInt(u64, table[next][4..12], .little);
+                    next += 1;
+                } else if (data) size = if (left) |rem| rem - 8 else std.math.maxInt(u64);
             }
             const open = size == std.math.maxInt(u64) and left == null;
             if (!open and size > std.math.maxInt(u64) - 9) return error.InvalidAudio;
@@ -295,17 +428,32 @@ pub const ReaderSource = struct {
                 left = rem - total;
             }
             if (data) {
-                try feedPcm(&dst, input, sample_format orelse return error.InvalidAudio, size);
+                if (open) finite_data = false;
+                reason = "invalid frame size or dataSize";
+                if (opts.strict_wave and !open) {
+                    if (frame_size == 0 or size % frame_size != 0) return error.InvalidAudio;
+                    if (!payload and extended != null and extended.? != std.math.maxInt(u64) and (extended.? != 0 or (sample_count != 0 and sample_count != std.math.maxInt(u64))) and extended.? != size) return error.InvalidAudio;
+                }
+                reason = "incomplete PCM frame or nonzero valid-bit padding";
+                const actual = try feedPcm(&dst, input, sample_format orelse return error.InvalidAudio, size, pad_bits);
+                frames = try std.math.add(u64, frames, actual / frame_size);
                 payload = true;
                 if (open) break;
                 if (size % 2 != 0) try input.discardAll(1);
                 continue;
             }
             var scratch: [40]u8 = undefined;
-            const prefix: usize = @intCast(@min(size, scratch.len));
+            const list = std.mem.eql(u8, id, "LIST");
+            const cue = std.mem.eql(u8, id, "cue ");
+            var prefix: usize = @intCast(@min(size, if (list or cue) @as(usize, 4) else if (std.mem.eql(u8, id, "ds64")) @as(usize, 28) else scratch.len));
             try input.readSliceAll(scratch[0..prefix]);
             if (std.mem.eql(u8, id, "fmt ")) {
+                reason = "invalid fmt extension, rate, mask or block alignment";
+                if (size >= 18) if (opts.wave_report) |report| {
+                    report.unclaimed_format_bytes = (size - 18) -| std.mem.readInt(u16, scratch[16..18], .little);
+                };
                 if (sample_format != null or size < 16) return error.InvalidAudio;
+                if (opts.strict_wave and (size == 17 or (size >= 18 and std.mem.readInt(u16, scratch[16..18], .little) > size - 18))) return error.InvalidAudio;
                 var code = std.mem.readInt(u16, scratch[0..2], .little);
                 const channels = std.mem.readInt(u16, scratch[2..4], .little);
                 const bits = std.mem.readInt(u16, scratch[14..16], .little);
@@ -316,29 +464,108 @@ pub const ReaderSource = struct {
                     if (!std.mem.eql(u8, scratch[26..40], "\x00\x00\x00\x00\x10\x00\x80\x00\x00\xaa\x00\x38\x9b\x71")) return error.InvalidAudio;
                     code = std.mem.readInt(u16, scratch[24..26], .little);
                     const valid = std.mem.readInt(u16, scratch[18..20], .little);
-                    if (valid == 0 or valid > bits or (code != 1 and (code != 3 or valid != bits))) return error.InvalidAudio;
+                    if (valid == 0 or valid > bits or (code != 1 and valid != bits)) return error.InvalidAudio;
+                    if (opts.strict_wave) pad_bits = bits - valid;
                     // Valid PCM bits are left justified in the container.
                     const mask = std.mem.readInt(u32, scratch[20..24], .little);
+                    if (opts.strict_wave and mask & ~@as(u32, 0x3ffff) != 0) return error.InvalidAudio;
                     if (mask != 0 and @popCount(mask) != channels) return error.InvalidAudio;
                     dst.channel_mask = mask;
                 }
                 const fmt = audio.WavHeader{ .format_code = code, .channels = channels, .bits_per_sample = bits, .sample_rate = std.mem.readInt(u32, scratch[4..8], .little), .byte_rate = std.mem.readInt(u32, scratch[8..12], .little), .block_align = std.mem.readInt(u16, scratch[12..14], .little), .data_size = 0, .data_offset = 0, .num_samples = null };
+                if (opts.strict_wave and @as(u64, fmt.sample_rate) * fmt.block_align != fmt.byte_rate) return error.InvalidAudio;
                 if (channels == 0 or channels > 255 or fmt.sample_rate == 0) return error.InvalidAudio;
+                if (opts.wave_report) |report| report.format_code = code;
+                if (code != 1 and code != 3 and code != 6 and code != 7) return error.UnsupportedWaveEncoding;
+                if ((code == 6 or code == 7) and bits != 8) return error.InvalidAudio;
+                frame_size = fmt.block_align;
                 sample_format = fmt.getSampleFormat() orelse return error.InvalidAudio;
                 if (@as(usize, channels) * sample_format.?.bytesPerSample() != fmt.block_align) return error.InvalidAudio;
                 try dst.stream.configure(a, fmt.sample_rate, @intCast(channels));
-            } else if (std.mem.eql(u8, id, "ds64")) {
-                if (size < 28 or payload) return error.InvalidAudio;
+            } else if (wide and std.mem.eql(u8, id, "ds64")) {
+                reason = "invalid ds64 table";
+                if (size < 28 or payload or ds_seen) return error.InvalidAudio;
+                sample_count = std.mem.readInt(u64, scratch[16..24], .little);
+                ds_seen = true;
+                const entries = std.mem.readInt(u32, scratch[24..28], .little);
+                if (entries > 65536 or 28 + entries * 12 > size) return error.InvalidAudio;
+                table = try a.alloc([12]u8, entries);
+                try input.readSliceAll(std.mem.sliceAsBytes(table));
+                prefix += entries * 12;
                 const length = std.mem.readInt(u64, scratch[0..8], .little);
                 if (length != 0 and length != std.math.maxInt(u64)) {
                     if (length < 4 + total) return error.InvalidAudio;
                     left = length - 4 - total;
                 }
                 extended = std.mem.readInt(u64, scratch[8..16], .little);
-            } else if (std.mem.eql(u8, id, "LIST") and size >= 4 and std.mem.eql(u8, scratch[0..4], "wavl")) return error.UnsupportedWaveList;
+            } else if (opts.strict_wave and std.mem.eql(u8, id, "fact")) {
+                reason = "invalid or duplicate fact";
+                if (size < 4 or fact != null) return error.InvalidAudio;
+                fact = std.mem.readInt(u32, scratch[0..4], .little);
+            } else if (list) {
+                reason = "invalid LIST type or nested metadata length";
+                if (size >= 4 and std.mem.eql(u8, scratch[0..4], "wavl")) return error.UnsupportedWaveList;
+                if (opts.strict_wave) {
+                    if (size < 4) return error.InvalidAudio;
+                    for (scratch[0..4]) |c| if (c < 32 or c > 126) return error.InvalidAudio;
+                    const adtl = std.mem.eql(u8, scratch[0..4], "adtl");
+                    if (adtl or std.mem.eql(u8, scratch[0..4], "INFO")) {
+                        while (prefix < size) {
+                            if (size - prefix < 8) return error.InvalidAudio;
+                            const hdr = try input.take(8);
+                            for (hdr[0..4]) |c| if (c < 32 or c > 126) return error.InvalidAudio;
+                            const len: u64 = std.mem.readInt(u32, hdr[4..8], .little);
+                            const extent = len + len % 2;
+                            if (extent > size - prefix - 8) return error.InvalidAudio;
+                            var used: u64 = 0;
+                            if (adtl and (std.mem.eql(u8, hdr[0..4], "labl") or std.mem.eql(u8, hdr[0..4], "note") or std.mem.eql(u8, hdr[0..4], "ltxt"))) {
+                                if (len < 4 or (std.mem.eql(u8, hdr[0..4], "ltxt") and len < 20)) return error.InvalidAudio;
+                                const ref = std.mem.readInt(u32, (try input.take(4))[0..4], .little);
+                                try labels.put(a, ref, {});
+                                used = 4;
+                            }
+                            try skip(input, extent - used, target);
+                            prefix = try std.math.add(usize, prefix, std.math.cast(usize, extent + 8) orelse return error.InvalidAudio);
+                        }
+                    }
+                }
+            } else if (opts.strict_wave and cue) {
+                reason = "invalid cue count or duplicate cue identifier";
+                if (size < 4) return error.InvalidAudio;
+                const count = std.mem.readInt(u32, scratch[0..4], .little);
+                if (size != 4 + @as(u64, count) * 24) return error.InvalidAudio;
+                for (0..count) |_| {
+                    const point = try input.take(24);
+                    if ((try cues.getOrPut(a, std.mem.readInt(u32, point[0..4], .little))).found_existing) return error.InvalidAudio;
+                    prefix += 24;
+                }
+            } else if (opts.strict_wave and std.mem.eql(u8, id, "bext") and size < 602) {
+                reason = "truncated broadcast metadata";
+                return error.InvalidAudio;
+            }
             try skip(input, size + size % 2 - prefix, target);
         }
-        if (!payload) return error.InvalidAudio;
+        reason = "label references a missing cue point";
+        var refs = labels.keyIterator();
+        while (refs.next()) |ref| if (!cues.contains(ref.*)) return error.InvalidAudio;
+        reason = "fact or ds64 sample count disagrees with decoded frames";
+        if (opts.strict_wave and fact != null and fact.? != unknown and fact.? != frames) return error.InvalidAudio;
+        if (opts.wave_report) |report| {
+            report.finite_container = left != null;
+            report.finite_data = finite_data;
+            report.sample_metadata = if ((fact != null and fact.? != unknown) or (sample_count != 0 and sample_count != std.math.maxInt(u64))) .known else if (ds_seen or fact != null) .unknown else .absent;
+            report.checked_sample_count = opts.strict_wave and report.sample_metadata == .known;
+            if (bounded and left != null) {
+                const extra = input.peek(4) catch |err| switch (err) {
+                    error.EndOfStream => input.buffered(),
+                    else => return err,
+                };
+                report.trailing_payload = extra.len > 0;
+                report.trailing_kind = if (extra.len == 0) .none else if (std.mem.allEqual(u8, extra, 0)) .zero_prefix else if (std.mem.eql(u8, extra, "RIFF") or std.mem.eql(u8, extra, "RF64") or std.mem.eql(u8, extra, "BW64")) .container else .other;
+            }
+        }
+        if (opts.strict_wave and sample_count != 0 and sample_count != std.math.maxInt(u64) and sample_count != frames) return error.InvalidAudio;
+        if (!payload or (opts.strict_wave and next != table.len)) return error.InvalidAudio;
         return dst.finish(opts);
     }
 
@@ -346,11 +573,11 @@ pub const ReaderSource = struct {
         var dst = Sink{ .allocator = a, .target = target, .mix = if (target) |t| t.mix else opts.mix };
         defer dst.deinit();
         try dst.stream.configure(a, rate, channels);
-        try feedPcm(&dst, input, format, size);
+        _ = try feedPcm(&dst, input, format, size, 0);
         return dst.finish(opts);
     }
 
-    fn feedPcm(dst: *Sink, input: *std.Io.Reader, format: audio.SampleFormat, size: u64) !void {
+    fn feedPcm(dst: *Sink, input: *std.Io.Reader, format: audio.SampleFormat, size: u64, pad_bits: u16) !u64 {
         const a = dst.allocator;
         const channels = dst.stream.channels;
         const rate = dst.stream.rate;
@@ -370,21 +597,69 @@ pub const ReaderSource = struct {
             };
             const available: usize = @intCast(@min(remaining, input.bufferedLen()));
             const complete = available - available % stride;
-            const frame = audio.AudioFrame.initFromData(a, input.buffered()[0..complete], complete / stride, format, channels, rate);
-            try dst.write(&frame);
+            if (pad_bits != 0) {
+                const bytes = input.buffered()[0..complete];
+                var off: usize = 0;
+                while (off < complete) : (off += format.bytesPerSample()) {
+                    for (0..pad_bits / 8) |k| if (bytes[off + k] != 0) return error.InvalidAudio;
+                    const mask = (@as(u8, 1) << @intCast(pad_bits % 8)) - 1;
+                    if (bytes[off + pad_bits / 8] & mask != 0) return error.InvalidAudio;
+                }
+            }
+            if (format == .alaw or format == .ulaw) {
+                // Expand G.711 before mixing. The generic frame accessor treats
+                // companded samples as silence. Keep the scratch frame bounded.
+                var linear: [8192]u8 = undefined;
+                var rest = input.buffered()[0..complete];
+                while (rest.len > 0) {
+                    const n = @min(rest.len, linear.len / 2 / channels * channels);
+                    for (rest[0..n], 0..) |byte, i| std.mem.writeInt(i16, linear[i * 2 ..][0..2], expandLaw(byte, format == .alaw), .little);
+                    const frame = audio.AudioFrame.initFromData(a, linear[0 .. 2 * n], n / channels, .s16le, channels, rate);
+                    try dst.write(&frame);
+                    rest = rest[n..];
+                }
+            } else {
+                const frame = audio.AudioFrame.initFromData(a, input.buffered()[0..complete], complete / stride, format, channels, rate);
+                try dst.write(&frame);
+            }
             input.toss(complete);
             remaining -= complete;
         }
+        return size - remaining;
     }
 };
+
+fn compressedError(err: anyerror, kind: audio.AudioFormat, started: bool) anyerror {
+    // The pinned Ogg decoder rejects a layout change before the second
+    // link reaches the PCM sink. Preserve that distinction at our boundary.
+    if (err == error.UnsupportedFormat and started and (kind == .opus or kind == .ogg)) return error.StreamFormatChanged;
+    // AAC-LC channel configurations beyond stereo currently surface as
+    // InvalidHeader in the MP4 decoder. Do not reclassify truncated data.
+    if (err == error.InvalidHeader and kind == .m4a and !started) return error.UnsupportedCodecOrLayout;
+    if (err == error.UnsupportedCodec and (kind == .webm or kind == .m4a)) return error.UnsupportedCodecOrLayout;
+    return switch (err) {
+        error.UnsupportedChannelCount, error.UnsupportedChannelLayout => error.UnsupportedChannelLayout,
+        error.TrackNotFound, error.StreamFormatChanged, error.UnsupportedTimeline, error.TemporaryStorageLimit, error.SeekRequired, error.PacketTooLarge, error.IndexTooLarge, error.OutOfMemory, error.ReadFailed, error.Cancelled, error.Canceled, error.NoSpaceLeft, error.DiskQuota, error.InputOutput => err,
+        error.TemporaryFileUnavailable, error.AccessDenied, error.PermissionDenied, error.ReadOnlyFileSystem, error.FileNotFound, error.NotDir, error.PathAlreadyExists, error.EnvironmentVariableMissing => error.TemporaryFileUnavailable,
+        else => error.InvalidAudio,
+    };
+}
 
 fn decodeContainer(allocator: std.mem.Allocator, bytes: []const u8, opts: PreprocessOptions, target: ?MonoSink) !MonoAudio16k {
     if (bytes.len == 0 or bytes.len > max_audio_bytes) return error.InvalidAudio;
 
-    switch (audio.AudioFormat.fromMagicBytes(bytes)) {
+    const kind: audio.AudioFormat = if (std.mem.startsWith(u8, bytes, "BW64")) .wav else audio.AudioFormat.fromMagicBytes(bytes);
+    if (std.mem.startsWith(u8, bytes, "ID3")) {
+        var input = std.Io.Reader.fixed(bytes);
+        const src = ReaderSource{ .input = &input, .io = std.Io.Threaded.global_single_threaded.io() };
+        return src.decodeReader(allocator, null, opts, target);
+    }
+    const track = if (target) |t| t.track_id else opts.track_id;
+    if (track != null and kind != .webm and kind != .m4a and kind != .alac) return error.TrackNotFound;
+    switch (kind) {
         .wav => {
             var input = std.Io.Reader.fixed(bytes);
-            return ReaderSource.readWave(allocator, &input, opts, target) catch |err| switch (err) {
+            return ReaderSource.readWave(allocator, &input, opts, target, true) catch |err| switch (err) {
                 error.EndOfStream => error.InvalidAudio,
                 else => err,
             };
@@ -398,12 +673,9 @@ fn decodeContainer(allocator: std.mem.Allocator, bytes: []const u8, opts: Prepro
         else => {},
     }
 
-    var dst = Sink{ .allocator = allocator, .target = target, .mix = if (target) |t| t.mix else opts.mix };
+    var dst = Sink{ .flac = kind == .flac, .allocator = allocator, .target = target, .mix = if (target) |t| t.mix else opts.mix };
     defer dst.deinit();
-    _ = audio.decodeCompressed(allocator, bytes, .{ .track_id = if (target) |t| t.track_id else opts.track_id, .context = &dst, .writeFn = Sink.writeCompressed }) catch |err| switch (err) {
-        error.OutOfMemory, error.TrackNotFound, error.StreamFormatChanged, error.UnsupportedTimeline => return err,
-        else => return dst.consumer_error orelse error.InvalidAudio,
-    };
+    _ = audio.decodeCompressed(allocator, bytes, .{ .track_id = if (target) |t| t.track_id else opts.track_id, .context = &dst, .writeFn = Sink.writeCompressed }) catch |err| return dst.consumer_error orelse compressedError(err, kind, dst.stream.rate != 0);
     return dst.finish(opts);
 }
 
@@ -429,6 +701,7 @@ const Sink = struct {
     delivered: usize = 0,
     consumer_error: ?anyerror = null,
     channel_mask: u32 = 0,
+    flac: bool = false,
     mix: Mix = .dialogue,
     stereo: Stereo = .{},
 
@@ -483,10 +756,19 @@ const Sink = struct {
         if (samples.len % channels != 0) return error.InvalidAudio;
         var remaining = samples;
         while (remaining.len != 0) {
-            const n = @min(8192, remaining.len / channels);
+            const n: usize = @min(8192, remaining.len / channels);
             const block = remaining[0 .. n * channels];
             const mono = try self.stream.frames.addManyAsSlice(a, n);
-            try mixF32(mono, block, channels, self.mix, &self.stereo);
+            // Native FLAC order is L,R,C,[LFE],surround for 3 and 5..8 channels.
+            if (self.flac and self.mix == .dialogue and (channels == 3 or channels >= 5)) {
+                for (mono, 0..) |*v, i| {
+                    const row = block[i * channels ..][0..channels];
+                    var sum = 0.5 * (row[0] + row[1]) + row[2];
+                    const sides = row[if (channels >= 6) @as(usize, 4) else 3..];
+                    for (sides) |sample| sum += 0.25 * sample;
+                    v.* = sum / (2 + 0.25 * @as(f32, @floatFromInt(sides.len)));
+                }
+            } else try mixF32(mono, block, channels, self.mix, &self.stereo);
             try validateSamples(mono);
             try self.drain(false);
             remaining = remaining[block.len..];
@@ -503,7 +785,7 @@ const Sink = struct {
                 const c = self.mix.channel;
                 if (c >= frame.channels) return error.InvalidChannel;
                 for (mono, 0..) |*v, i| v.* = frame.getSampleF32(start + i, c);
-            } else if (self.mix == .dialogue and self.channel_mask != 0 and frame.channels > 2) {
+            } else if (self.mix == .dialogue and self.channel_mask != 0 and self.channel_mask != 3) {
                 for (mono, 0..) |*v, i| {
                     var mask = self.channel_mask;
                     var sum: f32 = 0;
@@ -534,7 +816,7 @@ const Sink = struct {
                 slice.num_samples = n;
                 extractFrameToMono(&slice, mono);
             }
-            if (frame.channels == 2 and self.mix == .dialogue) {
+            if (frame.channels == 2 and self.mix == .dialogue and (self.channel_mask == 0 or self.channel_mask == 3)) {
                 for (mono, 0..) |*v, i| v.* = self.stereo.protect(v.*, frame.getSampleF32(start + i, 0));
             }
             try validateSamples(mono);
@@ -969,12 +1251,30 @@ const Conditioner = struct {
 };
 
 const level_window: usize = TARGET_SAMPLE_RATE;
-const Highpass = struct { x: ?f32 = null, y: f32 = 0 };
+const Highpass = struct { x: ?f32 = null, y: f32 = 0, gain: ?f32 = null };
+
+// Carry the actual last gain across chunks, including a short EOF block.
+fn slew(samples: []f32, state: *Highpass, target: f32, limit: f32) usize {
+    const previous = state.gain orelse target;
+    state.gain = target;
+    if (previous == target) return 0;
+    const n = @min(samples.len, TARGET_SAMPLE_RATE / 50);
+    for (samples[0..n], 0..) |*v, i| {
+        const f = @as(f32, @floatFromInt(i + 1)) / @as(f32, @floatFromInt(n));
+        v.* = std.math.clamp(v.* * (previous + (target - previous) * f), -limit, limit);
+    }
+    return n;
+}
 
 pub fn applyPreprocess(samples: []f32, opts: PreprocessOptions) void {
     var filter = Highpass{};
     var i: usize = 0;
     while (i < samples.len) : (i += level_window) preprocess(samples[i..@min(samples.len, i + level_window)], opts, &filter);
+}
+
+/// Decay of the continuous DC removal or speech high-pass filter.
+pub fn highpassDecay(highpass_80hz: bool) f32 {
+    return if (highpass_80hz) 0.9695 else 0.9960884;
 }
 
 fn preprocess(samples: []f32, opts: PreprocessOptions, filter: *Highpass) void {
@@ -983,7 +1283,7 @@ fn preprocess(samples: []f32, opts: PreprocessOptions, filter: *Highpass) void {
 
     if (opts.highpass_80hz or opts.remove_dc) {
         // A single continuous RC filter rejects DC at 10 Hz or rumble at 80 Hz.
-        const alpha: f32 = if (opts.highpass_80hz) 0.9695 else 0.9960884;
+        const alpha = highpassDecay(opts.highpass_80hz);
         var prev_x: f32 = filter.x orelse samples[0];
         var prev_y: f32 = filter.y;
         for (samples) |*s| {
@@ -995,7 +1295,10 @@ fn preprocess(samples: []f32, opts: PreprocessOptions, filter: *Highpass) void {
             prev_y = y;
             s.* = y;
         }
-        filter.* = .{ .x = prev_x, .y = prev_y };
+        // The leveler also owns state across blocks. Resetting its
+        // gain here would turn each ramp into a one-sample jump.
+        filter.x = prev_x;
+        filter.y = prev_y;
     }
 
     if (opts.normalize_rms) {
@@ -1008,19 +1311,19 @@ fn preprocess(samples: []f32, opts: PreprocessOptions, filter: *Highpass) void {
         var sq: f64 = @reduce(.Add, sq_v);
         while (i < samples.len) : (i += 1) sq += @as(f64, samples[i]) * @as(f64, samples[i]);
         const rms: f32 = @floatCast(@sqrt(sq / @as(f64, @floatFromInt(samples.len))));
-        if (rms > 1e-4) {
+        if (rms > 1e-4 or @import("level.zig").normalizeFaint(samples, rms)) {
             // Target -20 dBFS (0.10 RMS), capped at 10x (+20 dB) gain with SIMD soft-clipping guard
             const gain = @min(@as(f32, 10.0), 0.10 / rms);
             const gv: V8 = @splat(gain);
             const lo_v: V8 = @splat(-0.98);
             const hi_v: V8 = @splat(0.98);
-            i = 0;
+            i = slew(samples, filter, gain, 0.98);
             while (i + 8 <= samples.len) : (i += 8) {
                 const scaled = @as(V8, samples[i..][0..8].*) * gv;
                 samples[i..][0..8].* = @min(hi_v, @max(lo_v, scaled));
             }
             while (i < samples.len) : (i += 1) samples[i] = std.math.clamp(samples[i] * gain, -0.98, 0.98);
-        }
+        } else filter.gain = null;
     } else if (opts.normalize_peak) {
         var pk_v: V8 = @splat(0.0);
         var i: usize = 0;
@@ -1032,12 +1335,12 @@ fn preprocess(samples: []f32, opts: PreprocessOptions, filter: *Highpass) void {
         if (peak > 1e-4) {
             const gain = 0.95 / peak;
             const gv: V8 = @splat(gain);
-            i = 0;
+            i = slew(samples, filter, gain, 0.95);
             while (i + 8 <= samples.len) : (i += 8) {
                 samples[i..][0..8].* = @as(V8, samples[i..][0..8].*) * gv;
             }
             while (i < samples.len) : (i += 1) samples[i] *= gain;
-        }
+        } else filter.gain = null;
     }
 }
 
@@ -1420,7 +1723,15 @@ test "live conversion reuses storage after warmup and retains only incomplete fr
 test "WAV payloads share one clock and reject malformed extensible GUIDs" {
     const a = std.testing.allocator;
     const bytes = "RIFF\x34\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x80\x3e\x00\x00\x00\x7d\x00\x00\x02\x00\x10\x00data\x02\x00\x00\x00\x00\x20data\x06\x00\x00\x00\x00\x40\x00\x60\x00\x20";
-    const pcm = try loadMono16kFromBytes(a, bytes, .{ .remove_dc = false });
+    var changed = bytes.*;
+    for ([_]u32{ 0, 31999 }) |rate| {
+        std.mem.writeInt(u32, changed[28..32], rate, .little);
+        try std.testing.expectError(error.InvalidAudio, loadMono16kFromBytes(a, &changed, .{ .strict_wave = true }));
+        const tolerant = try loadMono16kFromBytes(a, &changed, .{});
+        tolerant.deinit(a);
+        try std.testing.expectError(error.InvalidAudio, (Source{ .bytes = &changed }).speechPrefix(a, .{ .strict_wave = true }, null));
+    }
+    const pcm = try loadMono16kFromBytes(a, bytes, .{ .remove_dc = false, .strict_wave = true });
     defer pcm.deinit(a);
     try std.testing.expectEqualSlices(f32, &.{ 0.25, 0.5, 0.75, 0.25 }, pcm.samples);
     const ext = "RIFF\x40\x00\x00\x00WAVEfmt \x28\x00\x00\x00\xfe\xff\x01\x00\x80\x3e\x00\x00\x00\xfa\x00\x00\x04\x00\x20\x00\x16\x00\x18\x00\x04\x00\x00\x00\x01\x00\x00\x00\x00\x00\x10\x00\x80\x00\x00\xaa\x00\x38\x9b\x71data\x04\x00\x00\x00\x00\x00\x00\x40";
@@ -1467,4 +1778,164 @@ test "cancellation stops WebM metadata skipping before the next source transfer"
     const source = Source{ .reader = .{ .input = &input.reader, .io = std.testing.io } };
     try std.testing.expectError(error.Cancelled, source.stream(std.testing.allocator, .{ .ctx = &input, .write = Input.write, .cancelled = &input.cancel }));
     try std.testing.expectEqual(1, input.calls);
+}
+
+test "large interleaved blocks preserve full-width frame offsets and drop FLAC LFE" {
+    var sink = Sink{ .allocator = std.testing.allocator, .flac = true };
+    defer sink.deinit();
+    const data = try std.testing.allocator.alloc(f32, 8200 * 6);
+    defer std.testing.allocator.free(data);
+    @memset(data, 0);
+    for (0..8200) |i| data[6 * i + 3] = 0.9;
+    data[data.len - 4] = 0.5;
+    try Sink.writeCompressed(&sink, data, .{ .sample_rate = 16000, .channels = 6 });
+    try std.testing.expectEqual(8200, sink.output.items.len);
+    for (sink.output.items[0..8199]) |v| try std.testing.expectEqual(0, v);
+    try std.testing.expectApproxEqAbs(@as(f32, 0.2), sink.output.items[8199], 0.0001);
+}
+
+test "front center and LFE in a two-channel WAV are not a stereo pair" {
+    const bytes = "RIFF\x40\x00\x00\x00WAVEfmt \x28\x00\x00\x00\xfe\xff\x02\x00\x80\x3e\x00\x00\x00\xfa\x00\x00\x04\x00\x10\x00\x16\x00\x10\x00\x0c\x00\x00\x00\x01\x00\x00\x00\x00\x00\x10\x00\x80\x00\x00\xaa\x00\x38\x9b\x71data\x04\x00\x00\x00\x00\x00\x00\x40";
+    const pcm = try loadMono16kFromBytes(std.testing.allocator, bytes, .{ .remove_dc = false });
+    defer pcm.deinit(std.testing.allocator);
+    try std.testing.expectEqualSlices(f32, &.{0}, pcm.samples);
+}
+
+test "tagged FLAC in memory uses the same decoder as bare FLAC" {
+    const a = std.testing.allocator;
+    const bare = @embedFile("fixtures/pulse.flac");
+    const expected = try loadMono16kFromBytes(a, bare, .{});
+    defer expected.deinit(a);
+    const actual = try loadMono16kFromBytes(a, "ID3\x04\x00\x00\x00\x00\x00\x00" ++ bare, .{});
+    defer actual.deinit(a);
+    try std.testing.expectEqualSlices(f32, expected.samples, actual.samples);
+}
+
+fn expandLaw(byte: u8, alaw: bool) i16 {
+    const code = byte ^ (if (alaw) @as(u8, 0x55) else 0xff);
+    const exponent: u4 = @intCast((code >> 4) & 7);
+    const mantissa: i16 = code & 15;
+    const magnitude = if (alaw) (if (exponent == 0) mantissa * 16 + 8 else (mantissa * 16 + 264) << (exponent - 1)) else ((mantissa * 8 + 132) << exponent) - 132;
+    return if ((code & 128 != 0) == alaw) magnitude else -magnitude;
+}
+test "G.711 segments preserve silence, sign and peak" {
+    try std.testing.expectEqual(@as(i16, 0), expandLaw(255, false));
+    try std.testing.expectEqual(@as(i16, -32124), expandLaw(0, false));
+    try std.testing.expectEqual(@as(i16, 32124), expandLaw(128, false));
+    try std.testing.expectEqual(@as(i16, 8), expandLaw(0xd5, true));
+    try std.testing.expectEqual(@as(i16, -32256), expandLaw(0x2a, true));
+}
+
+test "a short transient does not consume the speech detection window" {
+    const a = std.testing.allocator;
+    const pcm = try a.alloc(f32, 32 * 16000);
+    defer a.free(pcm);
+    @memset(pcm, 0);
+    pcm[12] = 0.5;
+    const tail = pcm[pcm.len - 3200 ..];
+    for (tail, 0..) |*x, i| x.* = if (i % 16 < 8) 0.1 else -0.1;
+    const head = try (Source{ .mono = pcm }).speechPrefix(a, .{ .remove_dc = false }, null);
+    defer a.free(head);
+    try std.testing.expectEqual(6400, head.len);
+    try std.testing.expectEqualSlices(f32, tail, head[3200..]);
+}
+
+test "normalization slews across adjacent blocks" {
+    const a = std.testing.allocator;
+    const pcm = try a.alloc(f32, 2 * level_window);
+    defer a.free(pcm);
+    for ([_]bool{ true, false }) |rms| {
+        @memset(pcm[0..level_window], 0.1);
+        @memset(pcm[level_window..], 0.05);
+        @memset(pcm[level_window + 320 ..], 0.6);
+        applyPreprocess(pcm, .{ .normalize_rms = rms, .normalize_peak = !rms, .remove_dc = false });
+        try std.testing.expect(pcm[level_window] > pcm[level_window + 319]);
+        try std.testing.expect(std.mem.max(f32, pcm) <= 0.981);
+    }
+}
+
+test "RMS normalization extends to faint varying speech and rejects stationary low-level inputs" {
+    var pcm: [16000]f32 = undefined;
+    const unit: f32 = 1.0 / 32768.0;
+    const opts = PreprocessOptions{ .normalize_rms = true, .remove_dc = false };
+    for (&pcm, 0..) |*x, i| {
+        const scale: f32 = if (i < 3200) 8 else 0.5;
+        x.* = if (i % 64 < 32) scale * unit * 0.6 else -scale * unit * 0.6;
+    }
+    const original = pcm;
+    applyPreprocess(&pcm, .{ .remove_dc = false });
+    try std.testing.expectEqualSlices(f32, &original, &pcm);
+    applyPreprocess(&pcm, opts);
+    for (pcm, original) |scaled, input| try std.testing.expectEqual(input * 10, scaled);
+
+    // The same level in a click, a steady tone or background noise must
+    // not acquire the gain used for sustained speech.
+    for (0..4) |kind| {
+        var seed: u32 = 17;
+        for (&pcm, 0..) |*x, i| {
+            seed = seed *% 1664525 +% 1013904223;
+            x.* = switch (kind) {
+                0 => 0,
+                1 => if (i == 8000) 128 * unit else 0,
+                2 => 4 * unit * @sin(@as(f32, @floatFromInt(i)) * 0.173),
+                else => unit * (@as(f32, @floatFromInt(seed >> 24)) - 128) / 30,
+            };
+        }
+        const before = pcm;
+        applyPreprocess(&pcm, opts);
+        try std.testing.expectEqualSlices(f32, &before, &pcm);
+    }
+}
+
+test "continuous filters preserve gain ramps through packet boundaries and short tails" {
+    const a = std.testing.allocator;
+    const input = try a.alloc(f32, 2 * level_window + 97);
+    defer a.free(input);
+    for (input, 0..) |*x, i| {
+        const magnitude: f32 = if (i < level_window + 320) 0.08 else if (i < 2 * level_window) 0.5 else 0.12;
+        x.* = if (i % 2 == 0) magnitude else -magnitude;
+    }
+    const Compare = struct {
+        remaining: []const f32,
+        fn check(ctx: *anyopaque, samples: []const f32) !void {
+            const c: *@This() = @ptrCast(@alignCast(ctx));
+            try std.testing.expect(samples.len <= c.remaining.len);
+            try std.testing.expectEqualSlices(f32, c.remaining[0..samples.len], samples);
+            c.remaining = c.remaining[samples.len..];
+        }
+    };
+    for ([_]bool{ false, true }) |highpass| {
+        for ([_]bool{ false, true }) |rms| {
+            // In the reference path, the continuous filter cannot
+            // overwrite the gain because the two stages run separately.
+            const reference = try a.dupe(f32, input);
+            defer a.free(reference);
+            applyPreprocess(reference, .{ .highpass_80hz = highpass });
+            applyPreprocess(reference, .{ .remove_dc = false, .normalize_rms = rms, .normalize_peak = !rms });
+            try std.testing.expect(@abs(reference[level_window]) > 3 * @abs(reference[level_window + 319]));
+            const opts = PreprocessOptions{ .highpass_80hz = highpass, .normalize_rms = rms, .normalize_peak = !rms };
+            const actual = try a.dupe(f32, input);
+            defer a.free(actual);
+            applyPreprocess(actual, opts);
+            try std.testing.expectEqualSlices(f32, reference, actual);
+            var consumer = Compare{ .remaining = reference };
+            try (Source{ .mono = input }).conditioned(a, opts, .{ .ctx = &consumer, .write = Compare.check });
+            try std.testing.expectEqual(0, consumer.remaining.len);
+        }
+    }
+}
+
+test "language scan learns a steady noise floor and retains quiet onset" {
+    const a = std.testing.allocator;
+    const samples = try a.alloc(f32, 35 * 16000);
+    defer a.free(samples);
+    for (samples, 0..) |*v, i| v.* = if (i % 128 < 64) 0.002 else -0.002;
+    const voice = samples[samples.len - 6400 ..];
+    for (voice, 0..) |*v, i| v.* = if (i % 32 < 16) 0.006 else -0.006;
+    var scan: DetectionScan = .{};
+    const head = try (Source{ .mono = samples }).speechPrefix(a, .{ .remove_dc = false, .detection_scan = &scan }, null);
+    defer a.free(head);
+    try std.testing.expectEqual(9600, head.len);
+    try std.testing.expectEqualSlices(f32, voice, head[3200..]);
+    try std.testing.expect(scan.reason == .speech);
 }
