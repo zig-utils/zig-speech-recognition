@@ -4,31 +4,28 @@
 //! matches at every decoder step, and boosts valid next continuations cleanly!
 const std = @import("std");
 const tok_mod = @import("../model/tokenizer.zig");
-const unicode = @import("../unicode.zig");
 
 fn upperBasic(cp: u21) u21 {
     if (cp >= 'a' and cp <= 'z') return cp - 32;
     if ((cp >= 0x00E0 and cp <= 0x00F6) or (cp >= 0x00F8 and cp <= 0x00FE)) return cp - 32;
     if (cp >= 0x0430 and cp <= 0x044F) return cp - 32;
-    if (cp == 0x0451) return 0x0401;
-    return cp;
+    if ((cp >= 0x03B1 and cp <= 0x03C1) or (cp >= 0x03C3 and cp <= 0x03CB)) return cp - 32;
+    return switch (cp) {
+        0x00FF => 0x0178,
+        0x0153 => 0x0152,
+        0x0451 => 0x0401,
+        else => cp,
+    };
 }
 
-/// Lowercase every scalar, or uppercase only the first. Whole scalars are
-/// rewritten, so `Parañaque`, `ÁNGELES` and `ñ`-initial names stay valid UTF-8.
-fn recase(a: std.mem.Allocator, text: []const u8, title: bool) ![]u8 {
-    var out: std.ArrayList(u8) = .empty;
-    errdefer out.deinit(a);
+/// Uppercase the first scalar. Whole scalars are rewritten, so `ñora` becomes
+/// `Ñora` and stays valid UTF-8.
+fn capitalize(a: std.mem.Allocator, text: []const u8) ![]u8 {
     var it = (try std.unicode.Utf8View.init(text)).iterator();
-    var first = true;
-    while (it.nextCodepoint()) |cp| {
-        const mapped = if (title) (if (first) upperBasic(cp) else cp) else unicode.toLowerBasic(cp);
-        first = false;
-        var buf: [4]u8 = undefined;
-        const n = std.unicode.utf8Encode(mapped, &buf) catch unreachable;
-        try out.appendSlice(a, buf[0..n]);
-    }
-    return out.toOwnedSlice(a);
+    const first = it.nextCodepoint() orelse return a.dupe(u8, text);
+    var buf: [4]u8 = undefined;
+    const n = try std.unicode.utf8Encode(upperBasic(first), &buf);
+    return std.mem.concat(a, u8, &.{ buf[0..n], text[it.i..] });
 }
 
 pub const HotwordTrie = struct {
@@ -42,6 +39,7 @@ pub const HotwordTrie = struct {
     nodes: []Node,
     max_prefix: usize,
     boost: f32 = 2.5,
+    tokenizer_calls: usize = 0,
 
     pub fn init(
         allocator: std.mem.Allocator,
@@ -57,8 +55,10 @@ pub const HotwordTrie = struct {
 
         var seen = std.StringHashMap(void).init(allocator);
         defer seen.deinit();
+        var calls: usize = 0;
         const addUnique = struct {
-            fn push(a: std.mem.Allocator, unique: *std.StringHashMap(void), list: *std.ArrayList([]u32), tok: *const tok_mod.Tokenizer, s: []const u8) !void {
+            fn push(counter: *usize, a: std.mem.Allocator, unique: *std.StringHashMap(void), list: *std.ArrayList([]u32), tok: *const tok_mod.Tokenizer, s: []const u8) !void {
+                counter.* += 1;
                 const enc = try tok.encode(a, s);
                 errdefer a.free(enc);
                 if (enc.len == 0 or (try unique.getOrPut(std.mem.sliceAsBytes(enc))).found_existing) {
@@ -69,34 +69,39 @@ pub const HotwordTrie = struct {
             }
         }.push;
 
+        var inputs = std.StringHashMap(void).init(allocator);
+        defer inputs.deinit();
         for (phrases) |raw_phrase| {
             const phrase = std.mem.trim(u8, raw_phrase, " \t\r\n");
-            if (phrase.len == 0) continue;
+            if (phrase.len == 0 or (try inputs.getOrPut(phrase)).found_existing) continue;
 
             // Variant 1 & 2: exact bare + leading-space phrase
-            try addUnique(allocator, &seen, &seqs, tokenizer, phrase);
+            try addUnique(&calls, allocator, &seen, &seqs, tokenizer, phrase);
             const spaced_str = try std.fmt.allocPrint(allocator, " {s}", .{phrase});
             defer allocator.free(spaced_str);
-            try addUnique(allocator, &seen, &seqs, tokenizer, spaced_str);
+            try addUnique(&calls, allocator, &seen, &seqs, tokenizer, spaced_str);
 
             // Variant 3 & 4: lowercase bare + leading-space phrase (improves mid-sentence recall!)
-            const lower_str = try recase(allocator, phrase, false);
+            const lower_str = try @import("../casefold.zig").normalize(allocator, phrase, false);
             defer allocator.free(lower_str);
             if (!std.mem.eql(u8, lower_str, phrase)) {
-                try addUnique(allocator, &seen, &seqs, tokenizer, lower_str);
+                try addUnique(&calls, allocator, &seen, &seqs, tokenizer, lower_str);
                 const lower_spaced = try std.fmt.allocPrint(allocator, " {s}", .{lower_str});
                 defer allocator.free(lower_spaced);
-                try addUnique(allocator, &seen, &seqs, tokenizer, lower_spaced);
+                try addUnique(&calls, allocator, &seen, &seqs, tokenizer, lower_spaced);
             }
 
-            // Variant 5 & 6: Title-Case bare + leading-space phrase (improves sentence-start recall!)
-            const title_str = try recase(allocator, phrase, true);
-            defer allocator.free(title_str);
-            if (!std.mem.eql(u8, title_str, phrase)) {
-                try addUnique(allocator, &seen, &seqs, tokenizer, title_str);
+            // Variant 5 & 6: sentence-start spellings, bare and with a leading space.
+            // Capitalize both the caller's casing and the lowercase form, so `barangay
+            // San Isidro` keeps its names and `ÁNGELES` also gains `Ángeles`.
+            for ([_][]const u8{ phrase, lower_str }) |spelling| {
+                const title_str = try capitalize(allocator, spelling);
+                defer allocator.free(title_str);
+                if (std.mem.eql(u8, title_str, phrase)) continue;
+                try addUnique(&calls, allocator, &seen, &seqs, tokenizer, title_str);
                 const title_spaced = try std.fmt.allocPrint(allocator, " {s}", .{title_str});
                 defer allocator.free(title_spaced);
-                try addUnique(allocator, &seen, &seqs, tokenizer, title_spaced);
+                try addUnique(&calls, allocator, &seen, &seqs, tokenizer, title_spaced);
             }
         }
 
@@ -146,7 +151,7 @@ pub const HotwordTrie = struct {
             for (owned) |seq| allocator.free(seq);
             allocator.free(owned);
         }
-        return .{ .sequences = owned, .nodes = try nodes.toOwnedSlice(allocator), .max_prefix = longest, .boost = boost };
+        return .{ .tokenizer_calls = calls, .sequences = owned, .nodes = try nodes.toOwnedSlice(allocator), .max_prefix = longest, .boost = boost };
     }
 
     fn advance(nodes: []const Node, start: usize, id: u32) usize {
@@ -320,4 +325,19 @@ test "invalid UTF-8 hotwords are rejected instead of boosting stray bytes" {
     var tok = try byteTokenizer(a);
     defer tok.deinit(a);
     try std.testing.expectError(error.InvalidUtf8, HotwordTrie.init(a, &tok, &.{"Para\xc3"}, 3));
+}
+
+test "case variants preserve original accented and Greek hotwords once" {
+    const a = std.testing.allocator;
+    const pieces = [_][]const u8{ " ", "\xc3", "\x89", "\xa9", "\xce", "\x91", "\xb1", "É", "é", "Α", "α" };
+    const raw = try a.alloc([]u8, pieces.len);
+    for (raw, pieces) |*dst, src| dst.* = try a.dupe(u8, src);
+    var tok = try tok_mod.Tokenizer.initFromTokens(a, raw, 64);
+    defer tok.deinit(a);
+    var trie = try HotwordTrie.init(a, &tok, &.{ "é", "É", "α" }, 2);
+    defer trie.deinit(a);
+    try std.testing.expectEqual(8, trie.sequences.len);
+    var logits: [64]f32 = @splat(0);
+    trie.applyBias(&.{}, &logits);
+    for (logits[7..11]) |boost| try std.testing.expectEqual(1, boost);
 }
