@@ -1,0 +1,91 @@
+en 12,34,567 vs 1234567 DIFF en wer 1 0.125
+en 1,2,345 vs 1 2345 match en wer 0 0
+en 12,345,678 vs 12345678 match en wer 0 0
+en 1.25,000 vs 1.25000 match en wer 0 0
+en 1.2.3 vs 1 2 3 DIFF en wer 1 0.2
+en 1.2.3 vs 1 2.3 match en wer 0 0
+en 3.14 vs three point one four match en wer 0 0
+en 00012 vs 12 DIFF en wer 1 0.6
+en 0.50 vs 0.5 DIFF en wer 1 0.25
+en we’d vs we would DIFF en wer 2 1.25
+en one oh five vs 105 DIFF en wer 1 0.6666666666666666
+en 1st vs first match en wer 0 0
+en 1 billion vs 1000000000 DIFF en wer 1 1
+en $1.00 vs one dollar DIFF en wer 0.5 0.25
+en one dollar fifty cents vs $1.50 DIFF en wer 0.75 0.6666666666666666
+en 50 percent vs 50% match en wer 0 0
+en 21 vs twenty-one match en wer 0 0
+en minus three vs -3 match en wer 0 0
+en one and two vs 3 DIFF en wer 1 1
+en one two three vs 123 DIFF en wer 1 0.4
+en seven eleven vs 18 DIFF en wer 1 0.75
+en twelve thirty vs 42 DIFF en wer 1 0.8
+en one hundred one vs 101 match en wer 0 0
+en it's vs it has DIFF en wer 0.5 0.4
+en she's vs she is match en wer 0 0
+en John's vs John is DIFF en wer 2 0.3333333333333333
+en OK vs okay match en wer 0 0
+en can't vs cannot match en wer 0 0
+en Dr. Jones vs doctor Jones DIFF en wer 0.5 0.5
+en colour vs color match en wer 0 0
+en colouring vs coloring DIFF en wer 1 0.1111111111111111
+en favourite vs favorite DIFF en wer 1 0.1111111111111111
+en um vs  match en wer 0 0
+en music vs [music] match en wer 0 0
+en road vs road [noise] DIFF en wer 1 1.5
+en 9:30 vs nine thirty match en wer 0 0
+en 12/25 vs 1225 DIFF en wer 1 0.2
+en 5–7 vs 5 7 match en wer 0 0
+en 2+2 vs 2 2 match en wer 0 0
+en 1e3 vs 1000 DIFF en wer 1 1
+en １ vs 1 DIFF en wer 1 1
+en €1.50 vs one euro fifty DIFF en wer 1 0.6
+en I bought two apples vs I bought 2 apples match en wer 0 0
+en-US one vs 1 DIFF und wer 1 1
+pt-BR 1,5 vs 1.5 DIFF und wer 1 0.3333333333333333
+zh 北京 北京 vs 北京北京 DIFF zh cer 1 0.2
+zh 中国人 vs 中 國 人 DIFF zh cer 3 1
+zh-Hans 你好 vs 你号 DIFF und wer 1 0.5
+ja 今日は vs 今日 は DIFF ja cer 2 0.3333333333333333
+fr 1 500,25 vs 1500,25 DIFF fr wer 1 0.125
+de 1.500 vs 1500 match de wer 0 0
+de 1.000.000,56 vs 1000000,56 match de wer 0 0
+hi १२ vs 12 DIFF hi wer 1 1
+ko 서울 vs 서 울 DIFF ko wer 2 0.5
+tr I vs ı DIFF tr wer 1 1
+tr İ vs i DIFF tr wer 1 0.5
+es un vs 1 DIFF es wer 1 1
+sv 1,000 vs 1.000 DIFF sv wer 1 0.25
+xx i vs I match und wer 0 0
+ar ١٢٣ vs 123 DIFF ar wer 1 1
+quotedBench 0 '{"model":"tiny.en","cpu":"aarch64_dotprod","threads":4,"load_ms":2.22,"duration_ms":4969,"best_ms":75,"mean_ms":75.00,"rtf":0.0151,"realtime_x":66.3,"timings":{"mel_' ''
+extraStream 1 '' '{"error":{"kind":"FileNotFound","message":"FileNotFound"}}\n'
+skipSecond 2 '' '{"error":{"kind":"TooManyArguments","message":"Too many arguments provided"}}\n'
+unsupportedFlag 2 '' "Error: Unknown option '--redacts'\n"
+hotword-boost 1 '' 'Error: InvalidArgument\n'
+vad-min-silence-ms 1 '' 'Error: InvalidVadOptions\n'
+max-line-width 0 'The quick-brown fox jumps over the lazy dog. Please call me back on Friday morning.\n' ''
+jobs 0 'The quick-brown fox jumps over the lazy dog. Please call me back on Friday morning.\n' ''
+speakers 0 'The quick-brown fox jumps over the lazy dog. Please call me back on Friday morning.\n' ''
+no-speech-threshold 0 'The quick-brown fox jumps over the lazy dog. Please call me back on Friday morning.\n' ''
+benchQuoted 0 '{"model":"tiny.en","cpu":"aarch64_dotprod","threads":4,"load_ms":2.96,"duration_ms":1250,"best_ms":1,"mean_ms":1.00,"rtf":0.0008,"realtime_x":1250.0,"timings":{"mel_' ''
+twoNames 0 'Trained LoRA adapter (rank=8, alpha=16.0, epochs=1, samples=1, online_example_loss=8.3583, online_token_loss=8.3583, supervised_tokens=2) -> /var/folders/cv/vscx5425' ''
+twoNames artifact b'\x08\x01\x00\x00\x00\x00\x00\x00{"__met'
+sameValidation 0 'Saved adapter validation token_loss=8.099547\nTrained LoRA adapter (rank=8, alpha=16.0, epochs=1, samples=1, online_example_loss=8.3583, online_token_loss=8.3583, sup' 'Attached 1 adapter(s) from /var/folders/cv/vscx542522j3h3vknn13gbbw0000gn/T/tmpweri2zb4/adam.bin\n'
+reloadValidation 1 '' 'Error: IncompatibleCheckpoint\n'
+badExtension 0 'Trained LoRA adapter (rank=8, alpha=16.0, epochs=1, samples=1, online_example_loss=8.3583, online_token_loss=8.3583, supervised_tokens=2) -> /var/folders/cv/vscx5425' ''
+adapterAsBase 1 '' '{"error":{"kind":"MissingVocabulary","message":"MissingVocabulary"}}\n'
+missingBatch 1 '' 'Error: Inputs with the same filename stem would overwrite one output\n'
+materialized_missing_input False
+cafébatch 0 '' ''
+outputs café cafe [('cafe.txt', 1), ('café.txt', 84)]
+Äbatch 0 '' ''
+outputs Ä ä [('Ä.txt', 1), ('cafe.txt', 1), ('café.txt', 84)]
+moon--no-vad 1 '' 'Error: Moonshine does not support Whisper search, VAD or batch settings\n'
+moon--without-timestamps 1 '' 'Error: Moonshine does not support Whisper search, VAD or batch settings\n'
+moon--live 0 '[0.00s -> 4.97s] The quick brown fox jumps over the lazy dog, please call me back on Friday morning.\n' ''
+moon--no-dynamic-ctx 1 '' 'Error: Moonshine does not support Whisper search, VAD or batch settings\n'
+presetReport 0 '{"files":1,"silence_files":0,"false_speech_files":0,"wer":16.000000,"cer":15.200000,"substitutions":1,"insertions":15,"deletions":0,"ref_words":1,"duration_ms":4969,' ''
+presetReport output 1713 b'{"line":1,"path"'
+presetTrain 0 'Trained LoRA adapter (rank=8, alpha=16.0, epochs=1, samples=1, online_example_loss=7.4454, online_token_loss=7.4454, supervised_tokens=2) -> /var/folders/cv/vscx5425' ''
+presetTrain output 24848 b'\x08\x01\x00\x00\x00\x00\x00\x00{"__meta'

@@ -1,0 +1,32 @@
+estimated visible by DOM search [0] in original []
+hello, world visible by DOM search [0] in original [0]
+confidence visible by DOM search [2] in original []
+00:01 visible by DOM search [0, 1, 2, 3] in original []
+transcript.srt 1
+00:00:00,000 --> 00:00:01,650
+[SPEAKER_102]
+Hello, world
+
+2
+00:00:01,650 --> 00:00:01,653
+a
+b	c
+x
+
+3
+00:00:01,653 --> 00:00:01,657
+€15.50 💕
+
+4
+00:00:01,660 --> 00:00:01,999
+[SPEAKER_03]
+alpha & beta
+<c>gamma</c>
+-->
+four
+
+5
+00:03:04
+,555
+
+

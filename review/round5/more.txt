@@ -1,0 +1,12 @@
+batch 1 0 [('Ä.txt', 1)]
+batch 2 0 [('Ä.txt', 84)]
+step 50 ms 29989 first five [256, 512, 768, 1024, 1280] edits 20
+step 200 ms 4008 first five [512, 768, 1024, 1280, 1536] edits 0
+step 201 ms 3433 first five [512, 768, 1024, 1280, 1536] edits 0
+step 500 ms 690 first five [512, 1024, 1536, 2048, 3072] edits 0
+step 1000 ms 451 first five [1024, 2016, 3008, 4064, 4969] edits 0
+step 1500 ms 486 first five [1536, 3056, 4512, 4969] edits 0
+flac 0 b'' b'The quick-brown fox jumps over the lazy '
+mp3 0 b'' b'The quick brown fox jumps over the lazy '
+aac 0 b'' b'The quick brown fox jumps over the lazy '
+opus 0 b'' b'The quick-brown fox jumps over the lazy '

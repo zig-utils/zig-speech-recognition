@@ -1,0 +1,165 @@
+gain1 q8  329 ms 0 edits / 16 words The quick-brown fox jumps over the lazy dog. Please call me back on Friday morning.
+gain1 live  400 ms 0 edits / 16 words the quick brown fox jumps over the lazy dog. Please call me back on Friday morning.
+gain1 moon  1006 ms 0 edits / 16 words The quick brown fox jumps over the lazy dog, please call me back on Friday morning.
+gain0.05 q8  158 ms 0 edits / 16 words The Quick Brown Fox jumps over the lazy dog. Please call me back on Friday morning.
+gain0.05 live  380 ms 0 edits / 16 words the quick brown fox jumps over the lazy dog. Please call me back on Friday morning.
+gain0.05 moon  147 ms 0 edits / 16 words The quick brown fox jumps over the lazy dog, please call me back on Friday morning.
+gain0.01 q8  141 ms 0 edits / 16 words The Quick Brown Fox jumps over the Lazy Dog. Please call me back on Friday morning.
+gain0.01 live  389 ms 0 edits / 16 words the quick brown fox jumps over the lazy dog. Please call me back on Friday morning.
+gain0.01 moon  180 ms 0 edits / 16 words The quick brown fox jumps over the lazy dog, please call me back on Friday morning.
+gain0.003 q8  150 ms 0 edits / 16 words The Quick Brown Fox jumps over the lazy dog. Please call me back on Friday morning.
+gain0.003 live  452 ms 0 edits / 16 words The quick brown fox jumps over the lazy dog. Please call me back on Friday morning.
+gain0.003 moon  146 ms 0 edits / 16 words The quick brown fox jumps over the lazy dog. Please call me back on Friday morning.
+gain0.001 q8  133 ms 2 edits / 16 words The Quick Round Box jumps over the lazy dog. Please call me back on Friday morning.
+gain0.001 live  379 ms 2 edits / 16 words The quick round box jumps over the lazy dog. Please call me back on Friday morning.
+gain0.001 moon  147 ms 1 edits / 16 words The quick brown box jumps over the lazy dog. Please call me back on Friday morning.
+sandwich0 q8  475 ms 0 edits / 48 words The quick-brown fox jumps over the lazy dog. Please call me back on Friday morning. The Quick Brown Fox jumps over the lazy dog. Please call me back on Friday morning. The Quick Brown Fox jumps over the lazy dog. Please call me back on Friday morning.
+sandwich0 live  2278 ms 16 edits / 48 words the quick brown fox jumps over the lazy dog. Please call me back on Friday morning. The Quick Brown Fox jumps over the Lazy Dog. Please call me back on Friday morning.
+sandwich0 moon  401 ms 16 edits / 48 words The quick brown fox jumps over the lazy dog, please call me back on Friday morning. The quick brown fox jumps over the lazy dog. Please call me back on Friday morning.
+sandwich80 q8  474 ms 0 edits / 48 words The quick brown fox jumps over the lazy dog. Please call me back on Friday morning. The Quick Brown Fox jumps over the lazy dog. Please call me back on Friday morning. The Quick Brown Fox jumps over the lazy dog. Please call me back on Friday morning.
+sandwich80 live  3431 ms 4 edits / 48 words the quick brown fox jumps over the lazy dog. Please call me back on Friday morning. The Quick Brown Fox The Quick Brown Fox jumps over the lazy dog. Please call me back on Friday morning. The Quick Brown Fox jumps over the lazy dog, please call me back on Friday morning.
+sandwich80 moon  461 ms 16 edits / 48 words The quick brown fox jumps over the lazy dog, please call me back on Friday morning. The quick brown fox jumps over the lazy dog. Please call me back on Friday morning.
+sandwich500 q8  428 ms 0 edits / 48 words The quick brown fox jumps over the lazy dog. Please call me back on Friday morning. The Quick Brown Fox jumps over the lazy dog. Please call me back on Friday morning. The Quick Brown Fox jumps over the lazy dog. Please call me back on Friday morning.
+sandwich500 live  3310 ms 0 edits / 48 words the quick brown fox jumps over the lazy dog. Please call me back on Friday morning. The Quick Brown Fox jumps over the lazy dog. Please call me back on Friday morning. The Quick Brown Fox jumps over the lazy dog. Please call me back on Friday morning.
+sandwich500 moon  394 ms 16 edits / 48 words The quick brown fox jumps over the lazy dog, please call me back on Friday morning. The quick brown fox jumps over the lazy dog. Please call me back on Friday morning.
+sandwich1300 q8  465 ms 0 edits / 48 words The quick-brown fox jumps over the lazy dog. Please call me back on Friday morning. The quick- brown fox jumps over the lazy dog. Please call me back on Friday morning. The quick-brown fox jumps over the lazy dog. Please call me back on Friday morning.
+sandwich1300 live  1516 ms 0 edits / 48 words the quick brown fox jumps over the lazy dog. Please call me back on Friday morning. The quick brown fox jumps over the lazy dog. Please call me back on Friday morning. The quick brown fox jumps over the lazy dog. Please call me back on Friday morning.
+sandwich1300 moon  434 ms 7 edits / 48 words The quick brown fox jumps over the lazy dog, please call me back on Friday morning. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. Please call me back on Friday morning.
+repeat3 q8  - ms - edits / - words (1, b'Error: LowQualityTranscript\n')
+repeat3 live  2740 ms 0 edits / 48 words the quick brown fox jumps over the lazy dog. Please call me back on Friday morning. The Quick Brown Fox jumps over the Lazy Dog. Please call me back on Friday morning. The Quick Brown Fox jumps over the lazy dog. Please call me back on Friday morning.
+repeat3 moon  502 ms 0 edits / 48 words The Quick Brown Fox jumps over the lazy dog. Please call me back on Friday morning. The Quick Brown Fox jumps over the lazy dog. Please call me back on Friday morning. The quick brown fox jumps over the lazy dog, please call me back on Friday morning.
+repeat5 q8  - ms - edits / - words (1, b'Error: LowQualityTranscript\n')
+repeat5 live  6345 ms 0 edits / 80 words the quick brown fox jumps over the lazy dog. Please call me back on Friday morning. The Quick Brown Fox jumps over the Lazy Dog. Please call me back on Friday morning. The Quick Brown Fox jumps over the lazy dog. Please call me back on Friday morning. The quick brown fox jumps over the lazy dog. Please call me back on Friday morning. The quick brown fox jumps over the lazy dog. Please call me back on Friday morning.
+repeat5 moon  853 ms 0 edits / 80 words The Quick Brown Fox jumps over the lazy dog. Please call me back on Friday morning. The Quick Brown Fox jumps over the lazy dog. Please call me back on Friday morning. The Quick Brown Fox jumps over the lazy dog. Please call me back on Friday morning. The Quick Brown Fox jumps over the lazy dog. Please call me back on Friday morning. The quick brown fox jumps over the lazy dog, please call me back on Friday morning.
+repeat7 q8  - ms - edits / - words (1, b'Error: LowQualityTranscript\n')
+repeat7 live  - ms - edits / - words (1, b'{"error":{"kind":"LowQualityTranscript","message":"LowQualityTranscript"}}\n')
+repeat7 moon  1881 ms 0 edits / 112 words The Quick Brown Fox jumps over the lazy dog. Please call me back on Friday morning. The Quick Brown Fox jumps over the lazy dog. Please call me back on Friday morning. The Quick Brown Fox jumps over the lazy dog. Please call me back on Friday morning. The Quick Brown Fox jumps over the lazy dog. Please call me back on Friday morning. The Quick Brown Fox jumps over the lazy dog, please call me back on Friday morning, the Quick Brown Fox jumps over the lazy dog. Please call me back on Friday morning, the quick brown fox jumps over the lazy dog, please call me back on Friday morning.
+hum q8  8 ms 0 edits / 0 words 
+hum live  338 ms 0 edits / 0 words 
+hum moon  107 ms 1 edits / 0 words You
+dc q8  7 ms 0 edits / 0 words 
+dc live  340 ms 0 edits / 0 words 
+dc moon  15 ms 0 edits / 0 words 
+hiss q8  110 ms 0 edits / 0 words 
+hiss live  299 ms 0 edits / 0 words 
+hiss moon  110 ms 1 edits / 0 words You
+Samantha0 q8  173 ms 0 edits / 15 words Please collect the six red folders and hand them to Lisa at the reception desk.
+Samantha0 q5  351 ms 0 edits / 15 words Please collect the six red folders and hand them to Lisa at the reception desk.
+Samantha0 live  356 ms 0 edits / 15 words Please collect the six red folders and hand them to Lisa at the reception desk.
+Samantha0 moon  134 ms 2 edits / 15 words Please collect the six red folders and hand them to lease out the reception desk.
+Samantha0 full --no-dynamic-ctx 955 ms 0 edits / 15 words Please collect the six red folders and hand them to Lisa at the reception desk.
+Daniel0 q8  2819 ms 0 edits / 15 words Please collect the six red folders and hand them to Lisa at the reception desk.
+Daniel0 q5  3392 ms 1 edits / 15 words Please collect the six red folders and hand them to Lisa at the reception desk. Please
+Daniel0 live  363 ms 1 edits / 15 words He's collect the six red folders and hand them to Lisa at the reception desk.
+Daniel0 moon  126 ms 0 edits / 15 words Please collect the six red folders and hand them to Lisa at the reception desk.
+Daniel0 full --no-dynamic-ctx 1875 ms 2 edits / 15 words Please collect the six red folders and hand them to Lisa at the reception desk. Thank you.
+Karen0 q8  158 ms 2 edits / 15 words Please collect the six red folders and hand them to Lisa at the reception desk. Please please
+Karen0 q5  239 ms 2 edits / 15 words Please collect the six red folders and hand them to Lisa at the reception desk. Please please
+Karen0 live  351 ms 0 edits / 15 words Please collect the six red folders and hand them to Lisa at the reception desk.
+Karen0 moon  132 ms 3 edits / 15 words Please collect the 6 red folders and hand them to lease her at the reception desk.
+Karen0 full --no-dynamic-ctx 968 ms 5 edits / 15 words Please click the 6th redfold as in hand them to Lisa at the reception desk.
+Samantha1 q8  309 ms 1 edits / 12 words She knows which project is due before the end of next week. Take
+Samantha1 q5  1575 ms 1 edits / 12 words She knows which project is due before the end of next week. Click
+Samantha1 live  341 ms 0 edits / 12 words She knows which project is due before the end of next week.
+Samantha1 moon  115 ms 0 edits / 12 words She knows which project is due before the end of next week.
+Samantha1 full --no-dynamic-ctx 1990 ms 2 edits / 12 words She knows which project is due before the end of next week. Thank you.
+Daniel1 q8  129 ms 0 edits / 12 words She knows which project is due before the end of next week.
+Daniel1 q5  164 ms 0 edits / 12 words She knows which project is due before the end of next week.
+Daniel1 live  297 ms 0 edits / 12 words she knows which project is due before the end of next week.
+Daniel1 moon  112 ms 0 edits / 12 words She knows which project is due before the end of next week.
+Daniel1 full --no-dynamic-ctx 1194 ms 0 edits / 12 words She knows which project is due before the end of next week.
+Karen1 q8  154 ms 0 edits / 12 words She knows which project is due before the end of next week.
+Karen1 q5  234 ms 0 edits / 12 words She knows which project is due before the end of next week.
+Karen1 live  369 ms 0 edits / 12 words She knows which project is due before the end of next week.
+Karen1 moon  159 ms 0 edits / 12 words She knows which project is due before the end of next week.
+Karen1 full --no-dynamic-ctx 1501 ms 0 edits / 12 words She knows which project is due before the end of next week.
+Samantha2 q8  212 ms 2 edits / 11 words the rainy season all was starts a little earlier in the north.
+Samantha2 q5  2313 ms 1 edits / 11 words rainy season always starts a little earlier in the north.
+Samantha2 live  171 ms 3 edits / 11 words rainy season all was starts a little earlier in the north.
+Samantha2 moon  102 ms 0 edits / 11 words The rainy season always starts a little earlier in the north.
+Samantha2 full --no-dynamic-ctx 1996 ms 1 edits / 11 words rainy season always starts a little earlier in the north.
+Daniel2 q8  149 ms 0 edits / 11 words The rainy season always starts a little earlier in the north.
+Daniel2 q5  201 ms 0 edits / 11 words The rainy season always starts a little earlier in the north.
+Daniel2 live  1402 ms 0 edits / 11 words The rainy season always starts a little earlier in the north.
+Daniel2 moon  132 ms 0 edits / 11 words The rainy season always starts a little earlier in the north.
+Daniel2 full --no-dynamic-ctx 1153 ms 0 edits / 11 words The rainy season always starts a little earlier in the north.
+Karen2 q8  106 ms 0 edits / 11 words the rainy season always starts a little earlier in the north.
+Karen2 q5  137 ms 0 edits / 11 words the rainy season always starts a little earlier in the north.
+Karen2 live  253 ms 0 edits / 11 words The rainy season always starts a little earlier in the north.
+Karen2 moon  97 ms 0 edits / 11 words The rainy season always starts a little earlier in the north.
+Karen2 full --no-dynamic-ctx 1933 ms 1 edits / 11 words rainy season always starts a little earlier in the north.
+Samantha3 q8  1283 ms 0 edits / 8 words Ready, set, go, stop, go, wait, stop, go.
+Samantha3 q5  387 ms 9 edits / 8 words Ready, set, go, stop, go, wait, stop, go, go! Stop, go, go, go, wait, stop, go, go!
+Samantha3 live  1486 ms 0 edits / 8 words Ready, set, go, stop, go, wait, stop, go.
+Samantha3 moon  144 ms 0 edits / 8 words Ready, set, go, stop, go, wait, stop, go.
+Samantha3 full --no-dynamic-ctx 944 ms 0 edits / 8 words Ready, set, go, stop, go, wait, stop, go.
+Daniel3 q8  205 ms 3 edits / 8 words Ready, Set, Go, Stock, Go, Wait, Stock, Go, Go,
+Daniel3 q5  206 ms 2 edits / 8 words Ready, set, go, stock, go, wait, stock, go,
+Daniel3 live  1522 ms 2 edits / 8 words Ready, set, go, stock, go, wait, stock, go.
+Daniel3 moon  135 ms 0 edits / 8 words Ready, set, go, stop, go, wait, stop, go.
+Daniel3 full --no-dynamic-ctx 946 ms 2 edits / 8 words Ready, set, go, stock, go, wait, stock, go.
+Karen3 q8  162 ms 1 edits / 8 words Ready, sit, go, stop, go, wait, stop, go.
+Karen3 q5  219 ms 1 edits / 8 words Ready, sit, go, stop, go, wait, stop, go.
+Karen3 live  511 ms 1 edits / 8 words Ready, sit, go, stop, go, wait, stop, go.
+Karen3 moon  167 ms 1 edits / 8 words Ready, sit, go, stop, go, wait, stop, go.
+Karen3 full --no-dynamic-ctx 996 ms 1 edits / 8 words Ready, sit, go, stop, go, wait, stop, go.
+Samantha4 q8  183 ms 0 edits / 12 words First, check the mirror. Next, turn left. Then wait for the light.
+Samantha4 q5  184 ms 0 edits / 12 words First, check the mirror. Next, turn left, then wait for the light.
+Samantha4 live  364 ms 0 edits / 12 words First, check the mirror. Next, turn left, then wait for the light.
+Samantha4 moon  131 ms 0 edits / 12 words First, check the mirror, next, turn left, then wait for the light.
+Samantha4 full --no-dynamic-ctx 2364 ms 0 edits / 12 words First, check the mirror. Next, turn left. Then wait for the light.
+Daniel4 q8  170 ms 0 edits / 12 words First, check the mirror. Next, turn left, then wait for the light.
+Daniel4 q5  221 ms 0 edits / 12 words First, check the mirror. Next, turn left, then wait for the light.
+Daniel4 live  1741 ms 0 edits / 12 words First, check the mirror. Next, turn left, then wait for the light.
+Daniel4 moon  177 ms 0 edits / 12 words First, check the mirror, next, turn left, then wait for the light.
+Daniel4 full --no-dynamic-ctx 1219 ms 0 edits / 12 words First, check the mirror. Next, turn left. Then wait for the light.
+Karen4 q8  133 ms 0 edits / 12 words First, check the mirror. Next, turn left. Then wait for the light.
+Karen4 q5  183 ms 0 edits / 12 words First, check the mirror. Next, turn left, then wait for the light.
+Karen4 live  358 ms 0 edits / 12 words First, check the mirror. Next, turn left, then wait for the light.
+Karen4 moon  138 ms 0 edits / 12 words First, check the mirror. Next, turn left, then wait for the light.
+Karen4 full --no-dynamic-ctx 1206 ms 0 edits / 12 words First, check the mirror. Next, turn left. Then wait for the light.
+Samantha5 q8  1356 ms 1 edits / 9 words We need two more weeks to complete the repairs. Pairs
+Samantha5 q5  312 ms 1 edits / 9 words We need to more weeks to complete the repairs.
+Samantha5 live  170 ms 0 edits / 9 words We need two more weeks to complete the repairs.
+Samantha5 moon  92 ms 1 edits / 9 words We need to more weeks to complete the repairs.
+Samantha5 full --no-dynamic-ctx 2718 ms 1 edits / 9 words We need two more weeks to complete the repairs. Pairs
+Daniel5 q8  365 ms 4 edits / 9 words We need 2 more weeks to complete the repairs. Email NATO ali
+Daniel5 q5  661 ms 4 edits / 9 words We need 2 more weeks to complete the repairs. Last complement Reve
+Daniel5 live  1582 ms 0 edits / 9 words We need two more weeks to complete the repairs.
+Daniel5 moon  109 ms 0 edits / 9 words We need two more weeks to complete the repairs.
+Daniel5 full --no-dynamic-ctx 1162 ms 0 edits / 9 words We need two more weeks to complete the repairs.
+Karen5 q8  402 ms 0 edits / 9 words We need two more weeks to complete the repairs.
+Karen5 q5  518 ms 1 edits / 9 words We need 2 more weeks to complete the repairs.
+Karen5 live  185 ms 0 edits / 9 words We need two more weeks to complete the repairs.
+Karen5 moon  103 ms 0 edits / 9 words We need two more weeks to complete the repairs.
+Karen5 full --no-dynamic-ctx 1036 ms 0 edits / 9 words We need two more weeks to complete the repairs.
+Samantha6 q8  188 ms 9 edits / 9 words WasitLawDwAtLw App ocean ah
+Samantha6 q5  4357 ms 6 edits / 9 words Was it blow? Was it blow? Was it slow? Was it blow?
+Samantha6 live  1375 ms 3 edits / 9 words Was it flow? Was it low? Was it flow?
+Samantha6 moon  205 ms 1 edits / 9 words Was it plume? Was it blue? Was it blue?
+Samantha6 full --no-dynamic-ctx 1420 ms 3 edits / 9 words Was it loo, was it loo, was it looo?"
+Daniel6 q8  4724 ms 0 edits / 9 words Was it blue? Was it blue? Was it blue?
+Daniel6 q5  4328 ms 0 edits / 9 words Was it blue? Was it blue? Was it blue?
+Daniel6 live  1711 ms 3 edits / 9 words was it the was it Was it and
+Daniel6 moon  211 ms 1 edits / 9 words Was it blue? 1. Was it blue? Was it blue?
+Daniel6 full --no-dynamic-ctx 1222 ms 1 edits / 9 words was it blow was it blue was it blue
+Karen6 q8  2880 ms 1 edits / 9 words was it blue? was it blue? blue? was it blue?
+Karen6 q5  6911 ms 3 edits / 9 words Was it blue? Was it blue? was it blue? Did it red?
+Karen6 live  - ms - edits / - words (1, b'{"error":{"kind":"RepetitionLoop","message":"RepetitionLoop"}}\n')
+Karen6 moon  1210 ms 1 edits / 9 words Was it blue? Was it it? Blue, was it blue?
+Karen6 full --no-dynamic-ctx 1629 ms 0 edits / 9 words was it blue? Was it blue? Was it blue?
+Samantha7 q8  186 ms 3 edits / 10 words rehearsal begins in 20 minutes. Please take your seeds.
+Samantha7 q5  196 ms 3 edits / 10 words rehearsal begins in 20 minutes. Please take your seeds.
+Samantha7 live  299 ms 2 edits / 10 words The rehearsal begins in 20 minutes. Please take your seeds.
+Samantha7 moon  166 ms 2 edits / 10 words The rehearsal begins in 20 minutes. Please take your seeds.
+Samantha7 full --no-dynamic-ctx 1604 ms 2 edits / 10 words rehearsal begins in 20 minutes. Please take your seats.
+Daniel7 q8  170 ms 1 edits / 10 words The rehearsal begins in 20 minutes. Please take your seats.
+Daniel7 q5  246 ms 1 edits / 10 words the rehearsal begins in 20 minutes. Please take your seats.
+Daniel7 live  341 ms 1 edits / 10 words the rehearsal begins in 20 minutes. Please take your seats.
+Daniel7 moon  134 ms 1 edits / 10 words The rehearsal begins in 20 minutes. Please take your seats.
+Daniel7 full --no-dynamic-ctx 1386 ms 1 edits / 10 words The rehearsal begins in 20 minutes. Please take your seats.
+Karen7 q8  127 ms 1 edits / 10 words the rehearsal begins in 20 minutes. Please take your seats.
+Karen7 q5  166 ms 1 edits / 10 words the rehearsal begins in 20 minutes. Please take your seats.
+Karen7 live  259 ms 1 edits / 10 words The rehearsal begins in 20 minutes. Please take your seats.
+Karen7 moon  123 ms 2 edits / 10 words The rehearsal begins in 20 minutes. Please take your seeds.
+Karen7 full --no-dynamic-ctx 1650 ms 1 edits / 10 words The rehearsal begins in 20 minutes. Please take your seats.

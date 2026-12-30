@@ -1,0 +1,234 @@
+go at example.org	=> [REDACTED:EMAIL]
+visit us at example.org	=> visit [REDACTED:EMAIL]
+email anna at smith dot co dot uk	=> email [REDACTED:EMAIL]
+Jane.Doe+clinic@example.com	=> [REDACTED:EMAIL]
+JANE@exämple.org	=> JANE@exämple.org
+alice@example.co.uk	=> [REDACTED:EMAIL]
+one@example.com, two@example.com	=> [REDACTED:EMAIL], [REDACTED:EMAIL]
+bob@a.com and carol@example.org	=> [REDACTED:EMAIL] and [REDACTED:EMAIL]
+call (212) 555-0123 x99 or 212-555-7890	=> call [REDACTED:PHONE] or [REDACTED:PHONE]
+tel +44 (0)20 7946 0123	=> tel +44 (0)[REDACTED:PHONE]
+(+1) 212-555-0199	=> (+1) [REDACTED:PHONE]
+010-1234-5678	=> [REDACTED:PHONE]
++49 30 123456 ext. 42	=> [REDACTED:PHONE]
+ID 123 45 6789	=> ID [REDACTED:SSN]
+account 123456789	=> account 123456789
+123.45.6789	=> 123.45.6789
+111 22 3333 444 55 6666	=> [REDACTED:CARD]
+212-555-0199, 212-555-0198	=> [REDACTED:PHONE], [REDACTED:PHONE]
+212 555 0199 212 555 0198	=> [REDACTED:CARD]
+10.10.10.10:8080	=> [REDACTED:IP]:8080
+IP:192.0.2.1	=> IP:192.0.2.1
+2001:db8::1	=> [REDACTED:IP]
+fe80::1%en0	=> [REDACTED:IP]%en0
+::ffff:192.0.2.128	=> [REDACTED:IP].0.2.128
+192.0.2.1/24	=> [REDACTED:IP]/24
+[2001:db8::2]:443	=> [[REDACTED:IP]]:443
+1/1/1995	=> [REDACTED:DOB]
+02/03/1995	=> [REDACTED:DOB]
+2/29/2000	=> 2/29/2000
+5/12/1986	=> 5/12/1986
+31/1/1988	=> 31/1/1988
+1995/12-25	=> [REDACTED:DOB]
+31.12.2000	=> 31.12.2000
+hTTps://one.org/x(y)z.	=> [REDACTED:URL])z.
+https : //example.org/private	=> https : //example.org/private
+https://example.org/a,https://example.org/b	=> [REDACTED:URL]
+https://example.org. More	=> [REDACTED:URL] More
+www.example.com/privacy	=> www.example.com/privacy
+john.smith at mail dot school dot example dot org	=> [REDACTED:EMAIL]
+https://example.org/one(two)/private	=> [REDACTED:URL])/private
+abc@example.com and bob@company.travel	=> [REDACTED:EMAIL] and [REDACTED:EMAIL]
+"first last"@example.com	=> "first last"@example.com
+foo@sub.example.co.za	=> [REDACTED:EMAIL]
+alice@example.xn--p1ai	=> [REDACTED:EMAIL]--p1ai
+contact 555-0199	=> contact 555-0199
+Alice at sign sample dot net	=> Alice at sign sample dot net
+(alice)@example.org	=> (alice)@example.org
+** ass **
+[Script Info]
+ScriptType: v4.00+
+PlayResX: 1920
+PlayResY: 1080
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,Arial,48,&H00FFFFFF,&H0000FFFF,&H00000000,&H64000000,0,0,0,0,100,100,0,0,1,2,1,2,40,40,40,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:00.00,0:00:01.65,Default,SPEAKER_102,0,0,0,,{\kt1}{\kf9}Hello{\kt10}{\kf1},{\kt140} {\kf25}world
+Dialogue: 0,0:00:01.65,0:00:01.66,Default,,0,0,0,,a\Nb	c\Nx
+Dialogue: 0,0:00:01.66,0:00:01.67,Default,,0,0,0,,€15.50 💕
+Dialogue: 0,0:00:01.67,0:00:02.00,Default,SPEAKER_03,0,0,0,,alpha & beta <c>gamma</c> --> four\N\N88\N00:03:04,555
+
+** srt **
+1
+00:00:00,000 --> 00:00:01,650
+[SPEAKER_102]
+Hello, world
+
+2
+00:00:01,650 --> 00:00:01,653
+a
+b	c
+x
+
+3
+00:00:01,653 --> 00:00:01,657
+€15.50 💕
+
+4
+00:00:01,660 --> 00:00:01,999
+[SPEAKER_03]
+alpha & beta
+<c>gamma</c>
+-->
+four
+
+88
+00:03:04
+,555
+
+
+** vtt **
+WEBVTT
+
+00:00:00.000 --> 00:00:01.650
+<v SPEAKER_102>Hello, world</v>
+
+00:00:01.650 --> 00:00:01.653
+a
+b	c
+x
+
+00:00:01.653 --> 00:00:01.657
+€15.50 💕
+
+00:00:01.660 --> 00:00:01.999
+<v SPEAKER_03>alpha &amp; beta
+&lt;c&gt;gamma&lt;/c&gt;
+--&gt;
+four
+88
+00:03:04
+,555</v>
+
+
+** jsonl **
+{"id":0,"start":0.000,"end":1.650,"text":"Hello, world","speaker":"SPEAKER_102","avg_logprob":0.0000,"words":[{"word":"Hello","start":0.005,"end":0.101,"probability":0.9000,"approximate":true},{"word":",","start":0.101,"end":0.105,"probability":0.5000,"approximate":false},{"word":"world","start":1.400,"end":1.649,"probability":0.8000,"approximate":false}]}
+{"id":1,"start":1.650,"end":1.653,"text":"a\nb\tc\r\nx","avg_logprob":0.0000}
+{"id":2,"start":1.653,"end":1.657,"text":"€15.50 💕","confidence_available":false,"avg_logprob":0.0000}
+{"id":3,"start":1.660,"end":1.999,"text":"alpha & beta <c>gamma</c> --> four\n\n88\n00:03:04,555","speaker":"SPEAKER_03","avg_logprob":0.0000}
+
+** tsv **
+start	end	text
+0	1650	Hello, world
+1650	1653	a b c  x
+1653	1657	€15.50 💕
+1660	1999	alpha & beta <c>gamma</c> --> four  88 00:03:04,555
+
+** csv **
+start_ms,end_ms,speaker,avg_logprob,text
+0,1650,SPEAKER_102,0.0000,"Hello, world"
+1650,1653,,0.0000,"a b	c  x"
+1653,1657,,0.0000,"€15.50 💕"
+1660,1999,SPEAKER_03,0.0000,"alpha & beta <c>gamma</c> --> four  88 00:03:04,555"
+
+** md **
+# Transcript
+
+- **Language**: `fr` (100.0%)
+- **Duration**: 2.00s
+- **RTF**: 0.060
+
+### SPEAKER_102
+
+- **`[00:00]`** Hello, world
+- **`[00:01]`** a
+b	c
+x
+- **`[00:01]`** €15.50 💕
+### SPEAKER_03
+
+- **`[00:01]`** alpha & beta <c>gamma</c> --> four
+
+88
+00:03:04,555
+
+** lrc **
+[00:00.00]Hello, world
+[00:01.65]a b	c x
+[00:01.65]€15.50 💕
+[00:01.66]alpha & beta <c>gamma</c> --> four 88 00:03:04,555
+
+** html **
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Transcript — zig-speech-recognition</title>
+<style>
+:root{--bg:#0f1117;--fg:#e6edf3;--mut:#8b949e;--card:#161b22;--bd:#30363d;--acc:#58a6ff}
+body{font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--fg);max-width:860px;margin:2rem auto;padding:0 1rem;line-height:1.6}
+header{display:flex;flex-wrap:wrap;gap:1rem;align-items:center;justify-content:space-between;border-bottom:1px solid var(--bd);padding-bottom:1rem;margin-bottom:1.25rem}
+.meta{color:var(--mut);font-size:.9rem}
+input,select{background:var(--card);color:var(--fg);border:1px solid var(--bd);border-radius:8px;padding:.45rem .8rem}
+input{width:200px}
+button{background:var(--card);color:var(--fg);border:1px solid var(--bd);border-radius:8px;padding:.45rem .75rem;cursor:pointer;font-size:.85rem}
+button:hover{border-color:var(--acc);color:var(--acc)}
+.tools{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center}
+.seg{background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:.85rem 1rem;margin-bottom:.75rem}
+.ts{font-family:ui-monospace,monospace;font-size:.82rem;color:var(--acc);margin-right:.6rem}
+.spk{display:inline-block;font-size:.75rem;font-weight:600;padding:.1rem .5rem;border-radius:999px;background:#1f6feb33;color:#79c0ff;margin-right:.5rem}
+.w{cursor:default;border-radius:3px;padding:0 1px}.w:hover{background:#388bfd33}
+.w-low{border-bottom:1px dotted #f85149}.w-med{border-bottom:1px dotted #d29922}
+</style></head><body><header><div><h1 style="margin:0;font-size:1.25rem">Transcript</h1><div class="meta">Language: <b>fr</b> (100.0%) &middot; Duration: <b>2.00s</b> &middot; Processing: <b>100ms</b> (<b>RTF 0.060</b>)</div></div><div class="tools"><input id="q" type="search" placeholder="Filter transcript..." oninput="flt()"><select id="spk" onchange="flt()"><option value="">All speakers</option><option value="unknown">Unknown</option><option value="SPEAKER_03">SPEAKER_03</option><option value="SPEAKER_102">SPEAKER_102</option></select><button onclick="const txt=vis().map(e=>e.dataset.text).join('\n');navigator.clipboard?.writeText(txt);this.textContent='Copied!';setTimeout(()=>this.textContent='Copy',1200)">Copy</button>
+<button onclick="dl('transcript.txt',vis().map(e=>e.dataset.text).join('\n')+'\n')">TXT</button>
+<button onclick="let i=0;dl('transcript.srt',vis().map(e=>e.dataset.srt.replace(/^\d+(?=\n\d{2,}:)/gm,()=>String(++i))).join(''))">SRT</button>
+</div></header><main>
+<article class="seg" data-text="Hello, world" data-srt="1
+00:00:00,000 --&gt; 00:00:01,650
+[SPEAKER_102]
+Hello, world
+
+" data-spk="SPEAKER_102"><span class="ts">00:00 &rarr; 00:01</span><span class="spk">SPEAKER_102</span><span class="w" title="Estimated timing · 0.01s–0.10s (90%)"><span style="position:absolute;clip-path:inset(100%)">Estimated timing </span>Hello</span><span class="w w-med" title="0.10s–0.11s (50%)">,</span> <span class="w" title="1.40s–1.65s (80%)">world</span></article>
+<article class="seg" data-text="a
+b	c
+x" data-srt="1
+00:00:01,650 --&gt; 00:00:01,653
+a
+b	c
+x
+
+" data-spk="unknown"><span class="ts">00:01 &rarr; 00:01</span>a
+b	c
+x</article>
+<article class="seg" data-text="€15.50 💕" data-srt="1
+00:00:01,653 --&gt; 00:00:01,657
+€15.50 💕
+
+" data-spk="unknown"><span class="ts">00:01 &rarr; 00:01</span><small title="Recognition confidence unavailable">Confidence unavailable</small> €15.50 💕</article>
+<article class="seg" data-text="alpha &amp; beta &lt;c&gt;gamma&lt;/c&gt; --&gt; four
+
+88
+00:03:04,555" data-srt="1
+00:00:01,660 --&gt; 00:00:01,999
+[SPEAKER_03]
+alpha &amp; beta
+&lt;c&gt;gamma&lt;/c&gt;
+--&gt;
+four
+
+88
+00:03:04
+,555
+
+" data-spk="SPEAKER_03"><span class="ts">00:01 &rarr; 00:01</span><span class="spk">SPEAKER_03</span>alpha &amp; beta &lt;c&gt;gamma&lt;/c&gt; --&gt; four
+
+88
+00:03:04,555</article>
+</main><script>
+function vis(){return [...document.querySelectorAll('.seg')].filter(e=>e.style.display!=='none')}
+function flt(){const v=document.getElementById('q').value.toLowerCase(),s=document.getElementById('spk')?.value||'';document.querySelectorAll('.seg').forEach(e=>{const okT=e.textContent.toLowerCase().includes(v),okS=!s||e.dataset.spk===s;e.style.display=(okT&&okS)?'':'none'})}
+function dl(n,c){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([c],{type:'text/plain;charset=utf-8'}));a.download=n;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
+</script></body></html>
+

@@ -1,0 +1,8 @@
+relative script 0 {   "manifest": "/var/folders/cv/vscx542522j3h3vknn13gbbw0000gn/T/tmpvdyb0t2l/test.tsv",   "total": 1,   "failures": [],   "regressions": [],   "languages": {     "en": {       "clips": 1,       "failed": 0,       "empty": 0,       "falseSpeech": 0,       "words": 1,       "edits 
+language CLI 1  Invalid evaluation row at /var/folders/cv/vscx542522j3h3vknn13gbbw0000gn/T/tmpvdyb0t2l/test.tsv:1
+{"error":{"kind":"InvalidEvaluationRow","message":"I
+relative CLI 1  Invalid evaluation row at /var/folders/cv/vscx542522j3h3vknn13gbbw0000gn/T/tmpvdyb0t2l/test.tsv:1
+{"error":{"kind":"FileNotFound","message":"FileNotFo
+baseline changed labels 0 {   "manifest": "/var/folders/cv/vscx542522j3h3vknn13gbbw0000gn/T/tmpvdyb0t2l/test.tsv",   "total": 1,   "failures": [],   "regressions": [],   "languages": {     "en": {       "clips": 1,       "failed": 0,       "empty": 0,       "falseSpeech": 0,       "words": 1,       "edits 
+line offset 1 {   "manifest": "/var/folders/cv/vscx542522j3h3vknn13gbbw0000gn/T/tmpvdyb0t2l/test.tsv",   "total": 1,   "failures": [     {       "row": 1,       "error": "Error: Error: FileNotFound\n"     }   ],   "regressions": [],   "languages": {     "en": {       "clips": 1,       "failed" 
+long text 0 {   "manifest": "/var/folders/cv/vscx542522j3h3vknn13gbbw0000gn/T/tmpvdyb0t2l/test.tsv",   "total": 1,   "failures": [],   "regressions": [],   "languages": {     "en": {       "clips": 1,       "failed": 0,       "empty": 0,       "falseSpeech": 0,       "words": 70000,       "e 

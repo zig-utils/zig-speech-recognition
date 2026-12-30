@@ -1,0 +1,26 @@
+Build Summary: 15/15 steps succeeded
+test success
++- run test cached
+|  +- compile test debug native cached 105ms MaxRSS:32M
+|     +- options cached
+|     +- options cached
++- run test cached
+|  +- compile test debug native cached 147ms MaxRSS:32M
+|     +- options (reused)
+|     +- options (reused)
++- run test cached
+|  +- compile test debug native cached 147ms MaxRSS:32M
+|     +- options (reused)
+|     +- options (reused)
++- run test cached
+|  +- compile test debug native cached 643ms MaxRSS:32M
+|     +- options (reused)
+|     +- options (reused)
++- run exe c-smoke success 37ms
+   +- compile exe c-smoke debug native cached 637ms MaxRSS:31M
+      +- WriteFile cached
+      +- compile lib zig-speech-recognition debug native cached 92ms MaxRSS:32M
+      |  +- options (reused)
+      |  +- options (reused)
+      +- compile lib zig-speech-recognition debug native (+2 more reused dependencies)
+

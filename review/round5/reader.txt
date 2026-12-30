@@ -1,0 +1,19 @@
+UINT32_MAX read status 2, expected 7, error ReadFailed
+got 71 bytes
+got 71 bytes
+got 71 bytes
+got 71 bytes
+mode 0 delivered 4 status 0 {"task":"transcribe","language":"en","language_probability":1.0000,"segment_count":4,"duration":4.969,"processing_ms":27,"rtf":0.0054,"timings":{"wall_ms":27.77,"input_ms":4.11,"queue_ms":0.00,"inference_ms":21.07,"publish_ms":0.52,"vad_ms":0.64,"mel_ms":9.57,"encode_ms":7.37,"cross_kv_ms":0.53,"decode_ms":3.60,"align_ms":0.00,"diarize_ms":0.00,"draft_ms":0.00,"retry_ms":0.00,"other_ms":1.43},"text":"","segments":[]}
+
+got 71 bytes
+got 71 bytes
+got 71 bytes
+got 71 bytes
+mode 1 delivered 4 status 0 {"task":"transcribe","language":"en","language_probability":1.0000,"segment_count":4,"duration":4.969,"processing_ms":21,"rtf":0.0042,"timings":{"wall_ms":21.73,"input_ms":2.56,"queue_ms":0.00,"inference_ms":18.38,"publish_ms":0.07,"vad_ms":0.06,"mel_ms":11.97,"encode_ms":5.08,"cross_kv_ms":0.35,"decode_ms":0.98,"align_ms":0.00,"diarize_ms":0.00,"draft_ms":0.00,"retry_ms":0.00,"other_ms":0.66},"text":"","segments":[]}
+
+got 71 bytes
+got 71 bytes
+got 71 bytes
+got 71 bytes
+mode 2 delivered 4 status 0 {"task":"transcribe","language":"en","language_probability":1.0000,"segment_count":0,"duration":4.969,"processing_ms":19,"rtf":0.0038,"timings":{"wall_ms":19.32,"input_ms":2.46,"queue_ms":0.00,"inference_ms":16.11,"publish_ms":0.08,"vad_ms":0.08,"mel_ms":10.59,"encode_ms":4.80,"cross_kv_ms":0.12,"decode_ms":0.60,"align_ms":0.00,"diarize_ms":0.00,"draft_ms":0.00,"retry_ms":0.00,"other_ms":0.59},"text":"","segments":[]}
+

@@ -1,0 +1,43 @@
+3 copies q8  - ms - edits / - words (1, b'Error: LowQualityTranscript\n')
+3 copies q8 --compression-ratio-threshold 10 561 ms 0 edits / 48 words The Quick Brown Fox jumps over the Lazy Dog. Please call me back on Friday morning. The Quick Brown Fox jumps over the Lazy Dog. Please call me back on Friday morning. The Quick Brown Fox jumps over the Lazy Dog. Please call me back on Friday morning.
+3 copies q8 --without-timestamps 972 ms 40 edits / 48 words the quick-browned Fox jumps over the lazy dog.
+3 copies q8 --no-condition-on-prev - ms - edits / - words (1, b'Error: LowQualityTranscript\n')
+3 copies q8 --no-dynamic-ctx - ms - edits / - words (1, b'Error: LowQualityTranscript\n')
+3 copies q8 --no-vad - ms - edits / - words (1, b'Error: LowQualityTranscript\n')
+7 copies live --step-ms 200 - ms - edits / - words Command '[PosixPath('zig-out/bin/asr'), 'stream', '-m', PosixPath('/Users/chris/.cache/zig-speech-recognition/models/ggml-tiny.en-q8_0.bin'), '-t', '1', '--json', '--step-ms', '200']' timed out after 120 seconds
+7 copies live --step-ms 500 - ms - edits / - words (1, b'{"error":{"kind":"LowQualityTranscript","message":"LowQualityTranscript"}}\n')
+7 copies live --step-ms 1000 - ms - edits / - words (1, b'{"error":{"kind":"LowQualityTranscript","message":"LowQualityTranscript"}}\n')
+7 copies live --step-ms 1500 17625 ms 3 edits / 112 words The Quick Brown Fox jumps over the lazy dog. Please call me back on Friday morning. The Quick Brown Fox jumps over the Lazy Dog. Please call me back on Friday morning. The quick brown fox jumps over the lazy dog. Please call me back on Friday morning. the quick brown fox jumps over the Lazy Dog. Please call me back on Friday morning. The Quick Brown Fox jumps over the Lazy Dog. Please call me back on Friday morning. The Quick Brown Fox jumps over the Lazy Dog. Please call me back on Friday morning. The Quick Brown Fox jumps over the Lazy Dog. Please on Friday morning.
+7 copies live --step-ms 3000 - ms - edits / - words (1, b'{"error":{"kind":"LowQualityTranscript","message":"LowQualityTranscript"}}\n')
+7 copies live --step-ms 5000 - ms - edits / - words (1, b'{"error":{"kind":"LowQualityTranscript","message":"LowQualityTranscript"}}\n')
+7 copies live --step-ms 10000 - ms - edits / - words (1, b'{"error":{"kind":"LowQualityTranscript","message":"LowQualityTranscript"}}\n')
+middle0.003 moon  1356 ms 11 edits / 43 words The quick brown fox jumps over the lazy dog, please call me back on Friday morning. The quick brown fox jumps over the lazy dog, please call me back on Friday morning.
+middle0.003 q8  870 ms 3 edits / 43 words The quick brown fox jumps over the lazy dog. Please call me back on Friday morning. Every month our club has a meeting at the public library. The quick brown fox jumps over the lazy dog. Please call me back on Friday morning. Learning Learning Learning
+middle0.003 live  3495 ms 11 edits / 43 words the quick brown fox jumps over the lazy dog. Please call me back on Friday morning. The Quick Brown Fox jumps over the Lazy Dog. Please call me back on Friday morning.
+middle0.01 moon  780 ms 11 edits / 43 words The quick brown fox jumps over the lazy dog, please call me back on Friday morning. The quick brown fox jumps over the lazy dog, please call me back on Friday morning.
+middle0.01 q8  670 ms 4 edits / 43 words The quick brown fox jumps over the lazy dog. Please call me back on Friday morning. Every month our club has a meeting at the public library. The quick brown fox jumps over the lazy dog, please call me back on Friday morning. Back on Friday morning.
+middle0.01 live  4135 ms 11 edits / 43 words the quick brown fox jumps over the lazy dog. Please call me back on Friday morning. The Quick Brown Fox jumps over the Lazy Dog. Please call me back on Friday morning.
+middle0.03 moon  1063 ms 5 edits / 43 words The quick brown fox jumps over the lazy dog, please call me back on Friday morning. Every month out of the museum at the public library. The quick brown fox jumps over the lazy dog, please call me back on Friday morning.
+middle0.03 q8  757 ms 4 edits / 43 words The quick brown fox jumps over the lazy dog. Please call me back on Friday morning. Every month our club has a meeting at the public library. The quick brown fox jumps over the lazy dog. Please call me back on Friday morning. Back on Friday morning.
+middle0.03 live  4016 ms 11 edits / 43 words the quick brown fox jumps over the lazy dog. Please call me back on Friday morning. The Quick Brown Fox jumps over the Lazy Dog. Please call me back on Friday morning.
+middle0.1 moon  510 ms 0 edits / 43 words The quick brown fox jumps over the lazy dog, please call me back on Friday morning. Every month our club has a meeting at the public library. The quick brown fox jumps over the lazy dog, please call me back on Friday morning.
+middle0.1 q8  763 ms 0 edits / 43 words The Quick Brown Fox jumps over the Lazy Dog. Please call me back on Friday morning. Every month our club has a meeting at the public library. The Quick Brown Fox jumps over the Lazy Dog. Please call me back on Friday morning.
+middle0.1 live  3739 ms 0 edits / 43 words the quick brown fox jumps over the lazy dog. Please call me back on Friday morning. Every month our club has a meeting at the public library. The Quick Brown Fox jumps over the Lazy Dog. Please call me back on Friday morning.
+middle1 moon  627 ms 0 edits / 43 words The quick brown fox jumps over the lazy dog. Please call me back on Friday morning. Every month our club has a meeting at the public library. The quick brown fox jumps over the lazy dog, please call me back on Friday morning.
+middle1 q8  655 ms 0 edits / 43 words The Quick Brown Fox jumps over the Lazy Dog. Please call me back on Friday morning. Every month our club has a meeting at the public library. The Quick Brown Fox jumps over the Lazy Dog. Please call me back on Friday morning.
+middle1 live  3267 ms 0 edits / 43 words the quick brown fox jumps over the lazy dog. Please call me back on Friday morning. Every month our club has a meeting at the public library. The Quick Brown Fox jumps over the Lazy Dog. Please call me back on Friday morning.
+pair q8  483 ms 2 edits / 27 words The Quick Brown Fox jumps over the lazy dog, please call me back on Friday morning. Every month our club has a meeting at the public library. Library Library
+pair q8 --no-vad 431 ms 0 edits / 27 words The Quick Brown Fox jumps over the lazy dog, please call me back on Friday morning. Every month our club has a meeting at the public library.
+pair q8 --word-timestamps 635 ms 2 edits / 27 words The Quick Brown Fox jumps over the lazy dog, please call me back on Friday morning. Every month our club has a meeting at the public library. Library Library
+pair q8 --diarize 516 ms 0 edits / 27 words The quick-brown fox jumps over the lazy dog. Please call me back on Friday morning. Every month our club has a meeting at the public library.
+pair q8 --speakers 1 --word-timestamps 385 ms 0 edits / 27 words The quick-brown fox jumps over the lazy dog. Please call me back on Friday morning. Every month our club has a meeting at the public library.
+pair q8 --speakers 2 --word-timestamps 436 ms 0 edits / 27 words The quick-brown fox jumps over the lazy dog. Please call me back on Friday morning. Every month our club has a meeting at the public library.
+pad0 live  611 ms 0 edits / 16 words the quick brown fox jumps over the lazy dog. Please call me back on Friday morning.
+pad75 live  591 ms 0 edits / 16 words the quick brown fox jumps over the lazy dog. Please call me back on Friday morning.
+pad350 live  713 ms 0 edits / 16 words the quick brown fox jumps over the lazy dog. Please call me back on Friday morning.
+pad500 live  763 ms 0 edits / 16 words the quick brown fox jumps over the lazy dog. Please call me back on Friday morning.
+pad750 live  535 ms 0 edits / 16 words the quick brown fox jumps over the lazy dog. Please call me back on Friday morning.
+pad1000 live  571 ms 0 edits / 16 words the quick brown fox jumps over the lazy dog. Please call me back on Friday morning.
+pad1250 live  784 ms 0 edits / 16 words the quick brown fox jumps over the lazy dog. Please call me back on Friday morning.
+pad1600 live  621 ms 0 edits / 16 words the quick brown fox jumps over the lazy dog. Please call me back on Friday morning.
+pad2500 live  473 ms 0 edits / 16 words the quick brown fox jumps over the lazy dog. Please call me back on Friday morning.

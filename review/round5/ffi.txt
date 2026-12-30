@@ -1,0 +1,45 @@
+options {"trackId":0} ok "<t1>"
+options {"threads":999} ok "<t1>"
+options {"speakers":1025} ok "<t1>"
+options {"hotwordBoost":101} error Error 1 zig-speech-recognition failed (status 1): InvalidArgument
+options {"vadMinSilenceMs":60001} ok "<t1>"
+options {"repetitionPenalty":0} error RangeError undefined Invalid repetitionPenalty
+options {"hotwords":["hello,world"]} error Error 1 zig-speech-recognition failed (status 1): UnmappedByte
+options {"redact":[""]} error RangeError undefined Empty redaction category
+options {"redact":[]} ok "<t1>"
+options {"temperature":null} error RangeError undefined temperature must be a finite nonnegative float32
+options {"temperature":4} error Error 1 zig-speech-recognition failed (status 1): InvalidArgument
+options {"format":"bad"} error Error 6 zig-speech-recognition failed (status 6): UnsupportedFormat
+options {"language":""} ok "<t1>"
+options {"beamSize":2,"temperature":1} error Error 1 zig-speech-recognition failed (status 1): InvalidArgument
+options {"patience":2} error Error 1 zig-speech-recognition failed (status 1): InvalidArgument
+options {"task":null} error RangeError undefined Invalid task
+options {"format":"srt","maxLineWidth":0} ok "<t1>"
+options {"format":"srt","maxLineWidth":4097} ok "<t1>"
+options {"format":"srt","maxWordsPerCue":5000} ok "<t1>"
+stream {} ok {"confirmedText":"","tentativeText":"","tentativeChanged":false,"audioCursorMs":6}
+stream {"threads":999} ok {"confirmedText":"","tentativeText":"","tentativeChanged":false,"audioCursorMs":6}
+stream {"silenceRmsThreshold":0} ok {"confirmedText":"","tentativeText":"","tentativeChanged":false,"audioCursorMs":6}
+stream {"silenceRmsThreshold":1.1} error Error 1 zig-speech-recognition failed (status 1): InvalidArgument
+stream {"stepMs":10000} error Error 1 zig-speech-recognition failed (status 1): InvalidArgument
+empty f error TypeError undefined bun:ffi cannot convert argument to 'ptr'
+empty s error TypeError undefined bun:ffi cannot convert argument to 'ptr'
+f ok {"confirmedText":"","tentativeText":"","tentativeChanged":false,"audioCursorMs":20}
+s16 ok {"confirmedText":"","tentativeText":"","tentativeChanged":false,"audioCursorMs":40}
+flush ok {"confirmedText":"<t1>","tentativeText":"","tentativeChanged":false,"audioCursorMs":40}
+change 48 after flush ok {"confirmedText":"","tentativeText":"","tentativeChanged":false,"audioCursorMs":19}
+reset after error ok {"confirmedText":"","tentativeText":"","tentativeChanged":false,"audioCursorMs":9}
+partial flush error Error 3 zig-speech-recognition failed (status 3): TruncatedPcmFrame
+correct frame ok {"confirmedText":"","tentativeText":"","tentativeChanged":false,"audioCursorMs":9}
+correct flush ok {"confirmedText":"","tentativeText":"","tentativeChanged":false,"audioCursorMs":10}
+invalid reader error RangeError undefined Invalid reader byte count
+invalid reader error RangeError undefined Invalid reader byte count
+invalid reader error RangeError undefined Invalid reader byte count
+empty bytes error TypeError undefined bun:ffi cannot convert argument to 'ptr'
+empty pathname error TypeError undefined bun:ffi cannot convert argument to 'ptr'
+empty pcm error TypeError undefined bun:ffi cannot convert argument to 'ptr'
+invalid track file error Error 1 zig-speech-recognition failed (status 1): TrackNotFound
+invalid track pcm error Error 1 zig-speech-recognition failed (status 1): TrackNotFound
+invalid track read error Error 2 zig-speech-recognition failed (status 2): EndOfStream
+full subarray remaining 0
+bad opts transfer remaining 0 RangeError threads must be an integer from 1 through 4294967295

@@ -1,0 +1,9 @@
+baseline 0 b'Trained LoRA adapter (rank=8, alpha=16.0, epochs=1, samples=1, online_example_loss=8.3583, online_token_loss=8.3583' b''
+complete 1 b'' b'Error: InvalidEpoch\n'
+different recording 1 b'' b'Error: InvalidEpoch\n'
+different weights 1 b'' b'Error: InvalidEpoch\n'
+invalid float 1 b'' b'Error: InvalidCheckpoint\n'
+interrupted after 1
+resumed control 0 b'Trained LoRA adapter (rank=8, alpha=16.0, epochs=4, samples=1, online_example_loss=7.6937, online_token_loss=7.6937, supervised_tokens=2) -> /var/folders/cv/vs' b''
+resumed different audio 0 b'Trained LoRA adapter (rank=8, alpha=16.0, epochs=4, samples=1, online_example_loss=5.5348, online_token_loss=5.5348, supervised_tokens=2) -> /var/folders/cv/vs' b''
+resumed different weights 0 b'Trained LoRA adapter (rank=8, alpha=16.0, epochs=4, samples=1, online_example_loss=8.0807, online_token_loss=8.0807, supervised_tokens=2) -> /var/folders/cv/vs' b''
