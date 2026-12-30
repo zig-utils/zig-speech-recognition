@@ -25,12 +25,21 @@
     "prebuilt",
     "src",
     "ts/index.ts",
-    "ts/worker.ts"
+    "ts/worker.ts",
+    "ts/catalog.ts",
+    "ts/index.test.ts",
+    "tests/c",
+    "tools",
+    "bench",
+    "scripts/check-pin.ts",
+    "deps.yaml",
+    ".github/workflows/ci.yml",
+    ".github/workflows/release.yml"
   ],
   "scripts": {
     "build": "zig build -Doptimize=fast",
     "build:lib": "zig build lib -Doptimize=fast",
-    "test": "zig build test && zig build lib && bun test ts",
+    "test": "zig build test && zig build lib && bun test ./ts",
     "check:pin": "bun scripts/check-pin.ts",
     "release": "pantry release patch --yes",
     "release:minor": "pantry release minor --yes",
