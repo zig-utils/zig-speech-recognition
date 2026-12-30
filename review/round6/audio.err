@@ -1,0 +1,4 @@
+[aost#0:0 @ 0x7cc2cc0000] Unknown encoder 'libvorbis'
+[aost#0:0 @ 0x7cc2cc0000] Error selecting an encoder
+Error opening output file /var/folders/cv/vscx542522j3h3vknn13gbbw0000gn/T/tmpap65x8qn/libvorbis.ogg.
+Error opening output files: Encoder not found

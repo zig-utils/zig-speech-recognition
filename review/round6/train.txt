@@ -1,0 +1,9 @@
+baseline 0 b'Trained LoRA adapter (format=safetensors, rank=8, alpha=16.0, epochs=1, samples=1, online_example_loss=8.3583, online_token_loss=8.3583, supervised_tokens=2) -> TMP/a.safetensors (24848 bytes)\n' b'' a42d36ff471c55
+original 0 b'Trained LoRA adapter (format=safetensors, rank=8, alpha=16.0, epochs=1, samples=1, online_example_loss=8.3583, online_token_loss=8.3583, supervised_tokens=2) -> TMP/a.safetensors (24848 bytes)\n' b'' a42d36ff471c55
+negative loss 0 b'Trained LoRA adapter (format=safetensors, rank=8, alpha=16.0, epochs=1, samples=1, online_example_loss=-1.0000, online_token_loss=8.3583, supervised_tokens=2) -> TMP/a.safetensors (24848 bytes)\n' b'' a42d36ff471c55
+finite coefficient 0 b'Trained LoRA adapter (format=safetensors, rank=8, alpha=16.0, epochs=1, samples=1, online_example_loss=8.3583, online_token_loss=8.3583, supervised_tokens=2) -> TMP/a.safetensors (24848 bytes)\n' b'' 98cc68eeba7e61
+negative variance 0 b'Trained LoRA adapter (format=safetensors, rank=8, alpha=16.0, epochs=1, samples=1, online_example_loss=8.3583, online_token_loss=8.3583, supervised_tokens=2) -> TMP/a.safetensors (24848 bytes)\n' b'' a42d36ff471c55
+same file 1 b'' b'Invalid training row at TMP/valid.tsv:1\nError: Validation recording also appears in tr' a42d36ff471c55
+same samples, changed metadata 0 b'Saved adapter validation token_loss=8.099547\nTrained LoRA adapter (format=safetensors, rank=8, alpha=16.0, epochs=1, samples=1, online_example_loss=8.3583, online_token_loss=8.3583, supervised_tokens=2) -> TMP/a.safetensors (24848 bytes)\n' b'Attached 1 adapter(s) from TMP/a.safetensors\n' a42d36ff471c55
+regional 1 b'' b'Invalid training row at TMP/training.tsv:1\nError: UnsupportedLanguage\n' a42d36ff471c55
+json 0 b'Trained LoRA adapter (format=safetensors, rank=8, alpha=16.0, epochs=1, samples=1, online_example_loss=8.3583, online_token_loss=8.3583, supervised_tokens=2) -> TMP/a.safetensors (24848 bytes)\n' b'' a42d36ff471c55

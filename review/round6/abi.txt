@@ -1,0 +1,9 @@
+self save 43550795 32187378 42956352
+language SpeechError: zig-speech-recognition failed (status 2): UnsupportedWaveList
+language 163122 {
+  language: "en",
+  probability: 1,
+}
+PCM track SpeechError: zig-speech-recognition failed (status 1): TrackNotFound
+segment keys id,start,end,text,avg_logprob,words
+summary  1 0

@@ -1,0 +1,30 @@
+pcm_mulaw 8000 1 [(79514, 0.0), (79514, 0.0), (79514, 0.0)] 0 {"text":""}
+pcm_mulaw 16000 1 [(79513, 0.0), (79513, 0.0), (79513, 0.0)] 0 {"text":""}
+pcm_mulaw 16000 2 [(79513, 0.0), (79513, 0.0), (79513, 0.0)] 0 {"text":""}
+pcm_alaw 8000 1 [(79514, 0.0), (79514, 0.0), (79514, 0.0)] 0 {"text":""}
+pcm_alaw 16000 1 [(79513, 0.0), (79513, 0.0), (79513, 0.0)] 0 {"text":""}
+pcm_alaw 16000 2 [(79513, 0.0), (79513, 0.0), (79513, 0.0)] 0 {"text":""}
+pcm_u8 8000 1 [(79514, 0.162966), (79514, 0.162966), (79514, 0.162966)] 0 {"text":"The quick brown fox jumps over the lazy dog, please call me back on Friday morning."}
+pcm_u8 16000 1 [(79513, 0.163316), (79513, 0.163316), (79513, 0.163316)] 0 {"text":"The quick-brown fox jumps over the lazy dog, please call me back on Friday morning."}
+pcm_u8 16000 2 [(79513, 0.115533), (79513, 0.115533), (79513, 0.115533)] 0 {"text":"The quick-brown fox jumps over the lazy dog, please call me back on Friday morning."}
+pcm_s16le 8000 1 [(79514, 0.162914), (79514, 0.162914), (79514, 0.162914)] 0 {"text":"The quick brown fox jumps over the lazy dog, please call me back on Friday morning."}
+pcm_s16le 16000 1 [(79513, 0.163249), (79513, 0.163249), (79513, 0.163249)] 0 {"text":"The quick-brown fox jumps over the lazy dog. Please call me back on Friday morning."}
+pcm_s16le 16000 2 [(79513, 0.115432), (79513, 0.115432), (79513, 0.115432)] 0 {"text":"The quick-brown fox jumps over the lazy dog. Please call me back on Friday morning."}
+pcm_s24le 8000 1 [(79514, 0.162914), (79514, 0.162914), (79514, 0.162914)] 0 {"text":"The quick brown fox jumps over the lazy dog, please call me back on Friday morning."}
+pcm_s24le 16000 1 [(79513, 0.163249), (79513, 0.163249), (79513, 0.163249)] 0 {"text":"The quick-brown fox jumps over the lazy dog. Please call me back on Friday morning."}
+pcm_s24le 16000 2 [(79513, 0.115434), (79513, 0.115434), (79513, 0.115434)] 0 {"text":"The quick-brown fox jumps over the lazy dog. Please call me back on Friday morning."}
+pcm_s32le 8000 1 [(79514, 0.162914), (79514, 0.162914), (79514, 0.162914)] 0 {"text":"The quick brown fox jumps over the lazy dog, please call me back on Friday morning."}
+pcm_s32le 16000 1 [(79513, 0.163249), (79513, 0.163249), (79513, 0.163249)] 0 {"text":"The quick-brown fox jumps over the lazy dog. Please call me back on Friday morning."}
+pcm_s32le 16000 2 [(79513, 0.115434), (79513, 0.115434), (79513, 0.115434)] 0 {"text":"The quick-brown fox jumps over the lazy dog. Please call me back on Friday morning."}
+pcm_f32le 8000 1 [(79514, 0.162914), (79514, 0.162914), (79514, 0.162914)] 0 {"text":"The quick brown fox jumps over the lazy dog, please call me back on Friday morning."}
+pcm_f32le 16000 1 [(79513, 0.163249), (79513, 0.163249), (79513, 0.163249)] 0 {"text":"The quick-brown fox jumps over the lazy dog. Please call me back on Friday morning."}
+pcm_f32le 16000 2 [(79513, 0.115434), (79513, 0.115434), (79513, 0.115434)] 0 {"text":"The quick-brown fox jumps over the lazy dog. Please call me back on Friday morning."}
+pcm_f64le 8000 1 [(79514, 0.162914), (79514, 0.162914), (79514, 0.162914)] 0 {"text":"The quick brown fox jumps over the lazy dog, please call me back on Friday morning."}
+pcm_f64le 16000 1 [(79513, 0.163249), (79513, 0.163249), (79513, 0.163249)] 0 {"text":"The quick-brown fox jumps over the lazy dog. Please call me back on Friday morning."}
+pcm_f64le 16000 2 [(79513, 0.115434), (79513, 0.115434), (79513, 0.115434)] 0 {"text":"The quick-brown fox jumps over the lazy dog. Please call me back on Friday morning."}
+adpcm_ima_wav 8000 1 ['InvalidAudio', 'InvalidAudio', 'InvalidAudio'] 1 Error: InvalidAudio
+adpcm_ima_wav 16000 1 ['InvalidAudio', 'InvalidAudio', 'InvalidAudio'] 1 Error: InvalidAudio
+adpcm_ima_wav 16000 2 ['InvalidAudio', 'InvalidAudio', 'InvalidAudio'] 1 Error: InvalidAudio
+adpcm_ms 8000 1 ['InvalidAudio', 'InvalidAudio', 'InvalidAudio'] 1 Error: InvalidAudio
+adpcm_ms 16000 1 ['InvalidAudio', 'InvalidAudio', 'InvalidAudio'] 1 Error: InvalidAudio
+adpcm_ms 16000 2 ['InvalidAudio', 'InvalidAudio', 'InvalidAudio'] 1 Error: InvalidAudio

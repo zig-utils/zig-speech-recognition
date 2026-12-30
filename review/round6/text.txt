@@ -1,0 +1,363 @@
+Call 212.555.0123 ext. 404	=> Call [REDACTED:PHONE]
+(212) 555 0123 extension 12	=> [REDACTED:PHONE]
++1-212-555-0123;ext=19	=> [REDACTED:PHONE];ext=19
++1 212 555 0123 x 729	=> [REDACTED:PHONE]
++44 20 7946 0123 or +44 20 7946 0124	=> [REDACTED:PHONE] or [REDACTED:PHONE]
++33 1 23 45 67 89	=> [REDACTED:PHONE]
++81 (3) 1234-5678	=> +81 (3) 1234-5678
++1 212 555 0123	=> +1 212 555 0123
+212–555–0123	=> 212–555–0123
+phone 555 0199	=> phone 555 0199
+212 555 0199, 2024	=> [REDACTED:PHONE], 2024
+2024 212 555 0199	=> [REDACTED:CARD]
+phone 212 555 0199 at 10:45	=> phone [REDACTED:PHONE] at 10:45
+my card is 4111 1111 1111 1111 01/28	=> my card is [REDACTED:CARD]/28
+4111 1111 1111 1111 and 5555 5555 5555 4444	=> [REDACTED:CARD] and [REDACTED:CARD]
+2024-01-30 18:27:42	=> [REDACTED:PHONE]:27:42
+2024-01-30T18:27:42Z	=> 2024-01-30T18:27:42Z
+January 31, 1990	=> January 31, 1990
+DOB 31.01.1990	=> DOB 31.01.1990
+Born 31/01/90	=> Born 31/01/90
+1/1/2000, 2/2/2000	=> [REDACTED:DOB], [REDACTED:DOB]
+site https://example.org/a?x=12&y=(abc)#tail	=> site [REDACTED:URL]
+https://example.org/a,b	=> [REDACTED:URL]
+https://example.org/a;v=1	=> [REDACTED:URL]
+https://example.org/abc[123]/next	=> [REDACTED:URL]
+https://example.org/path?key=a,b&other=c.	=> [REDACTED:URL].
+www. example.org/sample	=> www. example.org/sample
+example.org/sample	=> example.org/sample
+http colon slash slash example dot org	=> http colon slash slash example dot org
+https://example.org/secret，please	=> [REDACTED:URL]
+ftp://example.org/log	=> ftp://example.org/log
+mailto:user@example.org	=> mailto:[REDACTED:EMAIL]
+O'Reilly+demo@example.org	=> [REDACTED:EMAIL]
+josé@example.org	=> [REDACTED:EMAIL]
+第一个@例子.测试	=> [REDACTED:EMAIL]
+alice @ example . org	=> [REDACTED:EMAIL]
+alice at example.com	=> [REDACTED:EMAIL]
+alice@example dot com	=> [REDACTED:EMAIL]
+alice at example dot com.	=> [REDACTED:EMAIL].
+first dot last at example dot com	=> first dot [REDACTED:EMAIL]
+meet us at nine dot thirty	=> meet [REDACTED:EMAIL]
+arrive at a dot on the map	=> [REDACTED:EMAIL] the map
+alice@example.org，明天	=> [REDACTED:EMAIL]
+info@sample.org—thanks	=> [REDACTED:EMAIL]
+Email:alice@example.org	=> Email:[REDACTED:EMAIL]
+A <alice@example.org>, B <bob@example.org>	=> A <[REDACTED:EMAIL]>, B <[REDACTED:EMAIL]>
+IPv6 2001:db8:1234::42/64	=> IPv6 [REDACTED:IP]/64
+192.0.2.1:8080	=> [REDACTED:IP]:8080
+192.0.2.1.	=> [REDACTED:IP].
+192.0.2.1,198.51.100.2	=> [REDACTED:IP],[REDACTED:IP]
+Host:2001:db8::1	=> Host:[REDACTED:IP]
+https://192.0.2.1:8080/report	=> [REDACTED:URL]
+** ass **
+[Script Info]
+ScriptType: v4.00+
+PlayResX: 1920
+PlayResY: 1080
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,Arial,48,&H00FFFFFF,&H0000FFFF,&H00000000,&H64000000,0,0,0,0,100,100,0,0,1,2,1,2,40,40,40,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:00.00,0:00:01.65,Default,SPEAKER_102,0,0,0,,{\kt1}{\kf9}Hello{\kt10}{\kf1},{\kt140} {\kf25}world
+Dialogue: 0,0:00:01.65,0:00:01.66,Default,,0,0,0,,a\Nb	c\Nx\N€15.50 💕
+Dialogue: 0,0:00:01.66,0:00:01.99,Default,SPEAKER_03,0,0,0,,[00:01.20] alpha & beta <c>gamma</c> --> four\N\N88\N00:03:04,555
+
+** srt **
+1
+00:00:00,000 --> 00:00:01,650
+[SPEAKER_102]
+Hello, brave
+world
+
+2
+00:00:01,650 --> 00:00:01,653
+a
+b c
+x
+
+3
+00:00:01,653 --> 00:00:01,657
+€15.50 💕
+
+4
+00:00:01,660 --> 00:00:01,999
+[SPEAKER_03]
+[00:01.20]
+alpha & beta
+<c>gamma</c>
+--> four
+88
+00:03:04,555
+
+
+** vtt **
+WEBVTT
+
+00:00:00.000 --> 00:00:01.650
+<v SPEAKER_102>Hello, brave
+world</v>
+
+00:00:01.650 --> 00:00:01.653
+a
+b c
+x
+
+00:00:01.653 --> 00:00:01.657
+€15.50 💕
+
+00:00:01.660 --> 00:00:01.999
+<v SPEAKER_03>[00:01.20]
+alpha &amp; beta
+&lt;c&gt;gamma&lt;/c&gt;
+--&gt; four
+88
+00:03:04,555</v>
+
+
+** jsonl **
+{"id":0,"start":0.000,"end":1.650,"text":"Hello, brave world","speaker":"SPEAKER_102","avg_logprob":0.0000,"words":[{"word":"Hello","start":0.005,"end":0.101,"probability":0.9000,"approximate":true},{"word":",","start":0.101,"end":0.105,"probability":0.5000,"approximate":false},{"word":"world","start":1.400,"end":1.649,"probability":0.8000,"approximate":false}]}
+{"id":1,"start":1.650,"end":1.653,"text":"a\nb\tc\r\nx","avg_logprob":0.0000}
+{"id":2,"start":1.653,"end":1.657,"text":"€15.50 💕","confidence_available":false,"avg_logprob":0.0000}
+{"id":3,"start":1.660,"end":1.999,"text":"[00:01.20] alpha & beta <c>gamma</c> --> four\n\n88\n00:03:04,555","speaker":"SPEAKER_03","avg_logprob":0.0000}
+
+** tsv_speakers **
+start_ms	end_ms	speaker	text
+0	1650	SPEAKER_102	Hello, brave world
+1650	1653		a b c  x
+1653	1657		€15.50 💕
+1660	1999	SPEAKER_03	[00:01.20] alpha & beta <c>gamma</c> --> four  88 00:03:04,555
+
+** tsv **
+start	end	text
+0	1650	Hello, brave world
+1650	1653	a b c  x
+1653	1657	€15.50 💕
+1660	1999	[00:01.20] alpha & beta <c>gamma</c> --> four  88 00:03:04,555
+
+** csv **
+start_ms,end_ms,speaker,avg_logprob,text
+0,1650,SPEAKER_102,0.0000,"Hello, brave world"
+1650,1653,,0.0000,"a b	c  x"
+1653,1657,,,"€15.50 💕"
+1660,1999,SPEAKER_03,0.0000,"[00:01.20] alpha & beta <c>gamma</c> --> four  88 00:03:04,555"
+
+** md **
+# Transcript
+
+- **Language**: `fr` (100.0%)
+- **Duration**: 2.00s
+- **RTF**: 0.060
+
+### SPEAKER_102
+
+- **`[00:00]`** Hello, brave world
+
+### Unknown
+
+- **`[00:01]`** a<br>
+  b	c<br>
+  x
+- **`[00:01]`** €15.50 💕
+### SPEAKER_03
+
+- **`[00:01]`** \[00:01.20\] alpha \& beta \<c\>gamma\</c\> \-\-\> four<br>
+  <br>
+  88<br>
+  00:03:04,555
+
+** lrc **
+[00:00.00]Hello, brave world
+[00:01.65]a b	c x €15.50 💕
+[00:01.66][00:01.20] alpha & beta <c>gamma</c> --> four 88 00:03:04,555
+
+** html **
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Transcript — zig-speech-recognition</title>
+<style>
+:root{--bg:#0f1117;--fg:#e6edf3;--mut:#8b949e;--card:#161b22;--bd:#30363d;--acc:#58a6ff}
+body{font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--fg);max-width:860px;margin:2rem auto;padding:0 1rem;line-height:1.6}
+header{display:flex;flex-wrap:wrap;gap:1rem;align-items:center;justify-content:space-between;border-bottom:1px solid var(--bd);padding-bottom:1rem;margin-bottom:1.25rem}
+.meta{color:var(--mut);font-size:.9rem}
+input,select{background:var(--card);color:var(--fg);border:1px solid var(--bd);border-radius:8px;padding:.45rem .8rem}
+input{width:200px}
+button{background:var(--card);color:var(--fg);border:1px solid var(--bd);border-radius:8px;padding:.45rem .75rem;cursor:pointer;font-size:.85rem}
+button:hover{border-color:var(--acc);color:var(--acc)}
+.tools{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center}
+.seg{background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:.85rem 1rem;margin-bottom:.75rem}
+.ts{font-family:ui-monospace,monospace;font-size:.82rem;color:var(--acc);margin-right:.6rem}
+.spk{display:inline-block;font-size:.75rem;font-weight:600;padding:.1rem .5rem;border-radius:999px;background:#1f6feb33;color:#79c0ff;margin-right:.5rem}
+.w{cursor:default;border-radius:3px;padding:0 1px}.w:hover{background:#388bfd33}
+.w-low{border-bottom:1px dotted #f85149}.w-med{border-bottom:1px dotted #d29922}
+</style></head><body><header><div><h1 style="margin:0;font-size:1.25rem">Transcript</h1><div class="meta">Language: <b>fr</b> (100.0%) &middot; Duration: <b>2.00s</b> &middot; Processing: <b>100ms</b> (<b>RTF 0.060</b>)</div></div><div class="tools"><input aria-label="Filter transcript" id="q" type="search" placeholder="Filter transcript..." oninput="flt()"><select aria-label="Filter by speaker" id="spk" onchange="flt()"><option value="">All speakers</option><option value="unknown">Unknown</option><option value="SPEAKER_03">SPEAKER_03</option><option value="SPEAKER_102">SPEAKER_102</option></select><button onclick="copyTranscript(this)">Copy</button>
+<button onclick="dl('transcript.txt',text()+'\n')">TXT</button>
+<button onclick="downloadSrt()">SRT</button>
+<output id="count" aria-live="polite"></output><span id="status" role="status"></span>
+</div></header><main dir="auto" lang="fr" data-text="Hello, brave world a
+b	c
+x €15.50 💕 [00:01.20] alpha &amp; beta &lt;c&gt;gamma&lt;/c&gt; --&gt; four
+
+88
+00:03:04,555">
+<article class="seg" data-text="Hello, brave world" data-srt="1
+00:00:00,000 --&gt; 00:00:01,650
+[SPEAKER_102] Hello, brave world
+
+" data-spk="SPEAKER_102"><span class="ts">00:00.000 &rarr; 00:01.650</span><span class="spk">SPEAKER_102</span><span class="w" title="Estimated timing · 0.01s–0.10s (90%)"><span style="position:absolute;clip-path:inset(100%)">Estimated timing </span>Hello</span><span class="w w-med" title="0.10s–0.11s (50%)">,</span> <span class="w" title="1.40s–1.65s (80%)">world</span></article>
+<article class="seg" data-text="a
+b	c
+x" data-srt="1
+00:00:01,650 --&gt; 00:00:01,653
+a
+b c
+x
+
+" data-spk="unknown"><span class="ts">00:01.650 &rarr; 00:01.653</span>a
+b	c
+x</article>
+<article class="seg" data-text="€15.50 💕" data-srt="1
+00:00:01,653 --&gt; 00:00:01,657
+€15.50 💕
+
+" data-spk="unknown"><span class="ts">00:01.653 &rarr; 00:01.657</span><small title="Recognition confidence unavailable">Confidence unavailable</small> €15.50 💕</article>
+<article class="seg" data-text="[00:01.20] alpha &amp; beta &lt;c&gt;gamma&lt;/c&gt; --&gt; four
+
+88
+00:03:04,555" data-srt="1
+00:00:01,660 --&gt; 00:00:01,999
+[SPEAKER_03] [00:01.20] alpha &amp; beta
+&lt;c&gt;gamma&lt;/c&gt; --&gt; four
+88
+00:03:04,555
+
+" data-spk="SPEAKER_03"><span class="ts">00:01.660 &rarr; 00:01.999</span><span class="spk">SPEAKER_03</span>[00:01.20] alpha &amp; beta &lt;c&gt;gamma&lt;/c&gt; --&gt; four
+
+88
+00:03:04,555</article>
+</main><script>
+function vis(){return [...document.querySelectorAll('.seg')].filter(e=>e.style.display!=='none')}
+function flt(){
+  const v=document.getElementById('q').value.toLowerCase(),s=document.getElementById('spk')?.value||''
+  const rows=document.querySelectorAll('.seg')
+  rows.forEach(e=>{e.style.display=e.dataset.text.toLowerCase().includes(v)&&(!s||e.dataset.spk===s)?'':'none'})
+  document.getElementById('count').textContent=vis().length+' of '+rows.length+' segments'
+}
+function text(){
+  if(!document.getElementById('q').value&&!document.getElementById('spk')?.value)return document.querySelector('main').dataset.text
+  return vis().map(e=>e.dataset.text).join('\n')
+}
+async function copyTranscript(button){
+  const status=document.getElementById('status')
+  button.disabled=true
+  status.textContent=''
+  try{await navigator.clipboard.writeText(text());status.textContent='Copied'}
+  catch{status.textContent='Unable to copy. Download TXT instead.'}
+  finally{button.disabled=false}
+}
+function downloadSrt(){
+  let i=0
+  const cues=vis().flatMap(e=>e.dataset.srt.split('\n\n')).filter(Boolean)
+  dl('transcript.srt',cues.map(c=>c.replace(/^\d+\n/,()=>++i+'\n')+'\n\n').join(''))
+}
+flt()
+function dl(n,c){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([c],{type:'text/plain;charset=utf-8'}));a.download=n;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
+</script></body></html>
+
+** split srt **
+1
+00:00:00,005 --> 00:00:00,101
+[SPEAKER_
+102]
+Hello
+
+2
+00:00:00,101 --> 00:00:00,105
+[SPEAKER_
+102] ,
+
+3
+00:00:01,400 --> 00:00:01,649
+[SPEAKER_
+102]
+world
+
+4
+00:00:01,650 --> 00:00:01,653
+a
+b c
+x
+
+5
+00:00:01,653 --> 00:00:01,657
+€15.50 💕
+
+6
+00:00:01,660 --> 00:00:01,999
+[SPEAKER_
+03]
+[00:01.20
+] alpha &
+beta
+<c>gamma<
+/c> -->
+four
+88
+00:03:04,
+555
+
+
+** split vtt **
+WEBVTT
+
+00:00:00.005 --> 00:00:00.101
+<v SPEAKER_102>Hello</v>
+
+00:00:00.101 --> 00:00:00.105
+<v SPEAKER_102>,</v>
+
+00:00:01.400 --> 00:00:01.649
+<v SPEAKER_102>world</v>
+
+00:00:01.650 --> 00:00:01.653
+a
+b c
+x
+
+00:00:01.653 --> 00:00:01.657
+€15.50 💕
+
+00:00:01.660 --> 00:00:01.999
+<v SPEAKER_03>[00:01.20
+] alpha &amp;
+beta
+&lt;c&gt;gamma&lt;
+/c&gt; --&gt;
+four
+88
+00:03:04,
+555</v>
+
+
+** tiny ass **
+[Script Info]
+ScriptType: v4.00+
+PlayResX: 1920
+PlayResY: 1080
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,Arial,48,&H00FFFFFF,&H0000FFFF,&H00000000,&H64000000,0,0,0,0,100,100,0,0,1,2,1,2,40,40,40,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:00.00,0:00:00.01,Default,SPEAKER_01,0,0,0,,A\NSPEAKER_02: B\NA again
+Dialogue: 0,0:00:00.01,0:00:00.02,Default,SPEAKER_02,0,0,0,,Next
+
+** tiny lrc **
+[00:00.00]A B A again
+[00:00.01]Next
+

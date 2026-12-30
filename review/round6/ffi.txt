@@ -1,0 +1,31 @@
+{"trackId":1} err 6400 0 SpeechError 1 zig-speech-recognition failed (status 1): TrackNotFound
+{"redact":[]} ok 6400 0 ""
+{"redact":["email,"]} ok 6400 0 ""
+{"redact":[" email "]} ok 6400 0 ""
+{"redact":["\temail\t"]} ok 6400 0 ""
+{"language":" "} err 6400 0 SpeechError 1 zig-speech-recognition failed (status 1): UnsupportedLanguage
+{"language":"en-US"} err 6400 0 SpeechError 1 zig-speech-recognition failed (status 1): UnsupportedLanguage
+{"language":"auto"} ok 6400 0 ""
+{"language":"zzz"} err 6400 0 SpeechError 1 zig-speech-recognition failed (status 1): UnsupportedLanguage
+{"task":"translate"} err 6400 0 SpeechError 1 zig-speech-recognition failed (status 1): UnsupportedTask
+{"beamSize":2,"bestOf":2} ok 6400 0 ""
+{"format":"txt","maxWordsPerCue":1} ok 6400 0 "\n"
+{"format":"json","maxLineWidth":10} ok 6400 0 "{\"text\":\"\"}\n"
+{"format":"ass","maxLineWidth":0} ok 6400 0 "[Script Info]\nScriptType: v4.00+\nPlayResX: 1920\nPlayResY: 1080\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsiz
+{"hotwords":["New York, NY"]} err 6400 0 SpeechError 1 zig-speech-recognition failed (status 1): UnmappedByte
+{"hotwords":[""]} ok 6400 0 ""
+{"hotwordBoost":2} ok 6400 0 ""
+{} ok 6400 0 ""
+push16 16000/1 ok 1280 0 {"confirmedText":"","tentativeText":"","tentativeChanged":false,"audioCursorMs":40}
+push16 48000/1 err 1280 0 SpeechError 1 zig-speech-recognition failed (status 1): StreamFormatChanged
+push16 16000/2 err 1280 0 SpeechError 1 zig-speech-recognition failed (status 1): StreamFormatChanged
+push16 16000/1 ok 1280 0 {"confirmedText":"","tentativeText":"","tentativeChanged":false,"audioCursorMs":80}
+switch type ok 2560 0 {"confirmedText":"","tentativeText":"","tentativeChanged":false,"audioCursorMs":120}
+partial view ok 1280 1280 {"confirmedText":"","tentativeText":"","tentativeChanged":false,"audioCursorMs":20}
+stream {"stepMs":1} ok 1280 1280 {"confirmedText":"","tentativeText":"","tentativeChanged":false,"audioCursorMs":20}
+stream {"stepMs":199} ok 1280 1280 {"confirmedText":"","tentativeText":"","tentativeChanged":false,"audioCursorMs":20}
+stream {"stepMs":200} ok 1280 1280 {"confirmedText":"","tentativeText":"","tentativeChanged":false,"audioCursorMs":20}
+stream {"stepMs":1000} ok 1280 1280 {"confirmedText":"","tentativeText":"","tentativeChanged":false,"audioCursorMs":20}
+stream {"silenceCommitMs":1} ok 1280 1280 {"confirmedText":"","tentativeText":"","tentativeChanged":false,"audioCursorMs":20}
+stream {"language":"auto"} ok 1280 1280 {"confirmedText":"","tentativeText":"","tentativeChanged":false,"audioCursorMs":20}
+stream {"agreementN":1} err 1280 1280 RangeError undefined agreementN must be an integer from 2 through 8

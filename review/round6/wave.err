@@ -1,0 +1,12 @@
+[aost#0:0 @ 0x780689c000] Unknown encoder 'gsm_ms'
+[aost#0:0 @ 0x780689c000] Error selecting an encoder
+Error opening output file /var/folders/cv/vscx542522j3h3vknn13gbbw0000gn/T/tmpj3zadyl4/clip.wav.
+Error opening output files: Encoder not found
+[aost#0:0 @ 0x7c2cc14000] Unknown encoder 'gsm_ms'
+[aost#0:0 @ 0x7c2cc14000] Error selecting an encoder
+Error opening output file /var/folders/cv/vscx542522j3h3vknn13gbbw0000gn/T/tmpj3zadyl4/clip.wav.
+Error opening output files: Encoder not found
+[aost#0:0 @ 0x7a12c40000] Unknown encoder 'gsm_ms'
+[aost#0:0 @ 0x7a12c40000] Error selecting an encoder
+Error opening output file /var/folders/cv/vscx542522j3h3vknn13gbbw0000gn/T/tmpj3zadyl4/clip.wav.
+Error opening output files: Encoder not found

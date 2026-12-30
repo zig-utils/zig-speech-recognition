@@ -1,0 +1,6 @@
+{"profile":"serial","clients":1,"threads":1,"budget":4,"maxConcurrentInference":1,"oversubscribed":false,"requests":1,"perSecond":3.117157183819928,"p95Ms":320.62125000000003,"p95QueueMs":1.6}
+{"profile":"shared","clients":1,"threads":4,"budget":4,"maxConcurrentInference":1,"oversubscribed":false,"requests":1,"perSecond":4.290844143131834,"p95Ms":233.03545799999995,"p95QueueMs":0.02}
+{"profile":"serial","clients":2,"threads":1,"budget":4,"maxConcurrentInference":2,"oversubscribed":false,"requests":2,"perSecond":6.264474361659849,"p95Ms":319.22462499999983,"p95QueueMs":0.04}
+{"profile":"shared","clients":2,"threads":2,"budget":4,"maxConcurrentInference":2,"oversubscribed":false,"requests":2,"perSecond":5.713175725858976,"p95Ms":350.0419999999997,"p95QueueMs":0.07}
+{"profile":"serial","clients":4,"threads":1,"budget":4,"maxConcurrentInference":3,"oversubscribed":false,"requests":4,"perSecond":6.192879952406232,"p95Ms":645.8462499999996,"p95QueueMs":394.36}
+{"profile":"shared","clients":4,"threads":2,"budget":4,"maxConcurrentInference":3,"oversubscribed":true,"requests":4,"perSecond":6.841824500787342,"p95Ms":584.549,"p95QueueMs":481.64}

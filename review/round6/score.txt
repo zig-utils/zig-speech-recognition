@@ -1,0 +1,80 @@
+en|$0.50|fifty cents ! 4 wer 0.5 0.56
+en|$1.5|one dollar fifty ! 2 wer 1 0.45
+en|$1.05|one dollar and five cents ! 4 wer 0.25 0.24
+en|$1.50|one dollar and fifty cents ! 4 wer 0.25 0.22
+en|$1.005|$1.05 ! 2 wer 1.5 0.92
+en|£0.01|one penny ! 4 wer 0.75 0.69
+en|€2.50|two euros fifty cents = 4 wer 0 0
+en|£10|10 dollars ! 2 wer 0.5 0.56
+en|$10|ten pounds ! 2 wer 0.5 0.5
+en|$0|zero dollars = 2 wer 0 0
+en|50¢|fifty cents ! 1 wer 2 2
+en|1.2 million|1200000 ! 2 wer 1 0.36
+en|2.5 billion|2500000000 ! 2 wer 1 0.29
+en|one hundred and five thousand|105000 = 1 wer 0 0
+en|one twenty three|123 ! 2 wer 1 0.25
+en|twenty twenty four|2024 ! 2 wer 1 0.2
+en|one hundred percent|100% = 2 wer 0 0
+en|5%|5 ! 2 wer 0.5 0.67
+en|5-10|510 ! 2 wer 1 0.25
+en|5-10|5 10 = 2 wer 0 0
+en|-10|10 ! 1 wer 1 0.33
+en|+10|10 ! 1 wer 1 0.33
+en|−10|10 ! 1 wer 1 0.33
+en|1/2|12 ! 2 wer 1 0.33
+en|1:30|130 ! 2 wer 1 0.25
+en|12:30|twelve thirty = 2 wer 0 0
+en|$5 million|five million dollars ! 3 wer 0.67 0.82
+en|twenty-first|21st = 1 wer 0 0
+en|21st|21 ! 1 wer 1 0.5
+en|3.05|three point zero five = 1 wer 0 0
+en|1.50|1.5 ! 1 wer 1 0.25
+en|001|1 ! 1 wer 1 0.67
+en|1,234.50|1234.50 = 1 wer 0 0
+en|1,23,456|123456 ! 1 wer 1 0.25
+en|1,23|1 23 ! 1 wer 2 0.25
+en|1234,567|1234567 ! 1 wer 1 0.12
+en|it’s|it is = 2 wer 0 0
+en|I'd|I would ! 1 wer 2 1.67
+en|he's|he is = 2 wer 0 0
+en|John's car|John is car ! 2 wer 1 0.2
+en|we're|we are = 2 wer 0 0
+en|they've|they have = 2 wer 0 0
+en|y'all|you all ! 1 wer 2 0.6
+en|u.s.a.|usa ! 3 wer 1 0.4
+en|U.S.|us ! 2 wer 1 0.33
+en|U.S.|u s = 2 wer 0 0
+en|[music] hello|hello ! 2 wer 0.5 0.55
+en|[hello] world|world ! 2 wer 0.5 0.55
+en|(hello) world|world ! 2 wer 0.5 0.55
+en|um uh|hello world ! 0 wer 1 1
+en|we…go|we go = 2 wer 0 0
+en|café|café = 1 wer 0 0
+en|foo/bar|foobar ! 2 wer 1 0.14
+en|R&D|R and D ! 2 wer 0.5 1.33
+fr|1,5|1.5 = 1 wer 0 0
+fr|1.500|1500 = 1 wer 0 0
+fr|1 234,56|1234,56 = 1 wer 0 0
+fr|1 234 567,89|1234567,89 = 1 wer 0 0
+fr|1234 567|1234567 ! 2 wer 1 0.12
+fr|1 234 567|1234567 = 1 wer 0 0
+de|1.234,56|1234,56 = 1 wer 0 0
+de|1.5|15 ! 1 wer 1 0.33
+es|1.500|1500 = 1 wer 0 0
+it|1.500|1500 = 1 wer 0 0
+pt-BR|1.500|1500 = 1 wer 0 0
+ar|١٢٣٫٤٥|123.45 ! 1 wer 1 0.17
+hi|१२३|123 = 1 wer 0 0
+zh-Hant-TW|你好|你 好 ! 1 cer 2 0
+zh_CN|你好|你 好 ERR {"error":{"kind":"UnsupportedLanguage","message":"UnsupportedLanguage"}}
+ja|東京。|東京 = 1 cer 0 0
+zh|ＡＢＣ|abc ! 1 cer 1 1
+th|ภาษา ไทย|ภาษาไทย ! 2 cer 1 0
+vi|má|ma ! 1 wer 1 0.5
+el|ΟΣ|ος = 1 wer 0 0
+tr|İ|i = 1 wer 0 0
+de|Straße|STRASSE = 1 wer 0 0
+fr|école|ecole ! 1 wer 1 0.2
+en-US-extra|hi|hi = 1 wer 0 0
+und|hello|hello = 1 wer 0 0
+en-1234|hello|hello = 1 wer 0 0

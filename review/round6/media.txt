@@ -1,0 +1,7 @@
+pcm_mulaw 200 application/json; charset=utf-8 zsr-1 '{"text":""}\n' wordcount 0 speaker 0 cues 0
+pcm_alaw 200 application/json; charset=utf-8 zsr-2 '{"text":""}\n' wordcount 0 speaker 0 cues 0
+pcm_s16le 200 application/json; charset=utf-8 zsr-3 '{"text":"The quick brown fox jumps over the lazy dog, please call me back on Friday morning."}\n' wordcount 0 speaker 0 cues 0
+adpcm_ms 400 application/json; charset=utf-8 zsr-4 '{"error":{"message":"Transcription failed: InvalidAudio","type":"invalid_request_error"}}\n' wordcount 0 speaker 0 cues 0
+wavl 500 application/json; charset=utf-8 zsr-5 '{"error":{"message":"Transcription failed: UnsupportedWaveList","type":"invalid_request_error"}}\n' wordcount 0 speaker 0 cues 0
+wavl detect 500 application/json; charset=utf-8 zsr-6 '{"error":{"message":"Transcription failed: UnsupportedWaveList","type":"invalid_request_error"}}\n' wordcount 0 speaker 0 cues 0
+valid 200 application/json; charset=utf-8 zsr-7 '{"text":"The quick-brown fox jumps over the lazy dog. Please call me back on Friday morning."}\n' wordcount 0 speaker 0 cues 0

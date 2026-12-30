@@ -1,0 +1,16 @@
+local archive entries 53 excludes nonlocal CI prebuilt assets
+absent bench/main.zig
+present bin/asr.ts
+present include
+present include/zig_speech_recognition.h
+absent scripts/check-pin.ts
+present src/capi.zig
+present src/lib.zig
+present src/main.zig
+present src/server.zig
+absent tests/c/smoke.c
+absent tests/integration.ts
+absent tools/fuzz.zig
+absent ts/index.test.ts
+present ts/worker.ts
+packaged scripts {'build': 'zig build -Doptimize=fast', 'build:lib': 'zig build lib -Doptimize=fast', 'test': 'zig build test && zig build lib && bun test ts', 'check:pin': 'bun scripts/check-pin.ts', 'release': 'pantry release patch --yes', 'release:minor': 'pantry release minor --yes', 'release:major': 'pantry release major --yes'}

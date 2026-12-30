@@ -1,0 +1,3 @@
+Zig pin 0.17.1 agrees across 4 files
+Package version 0.1.28 agrees across build.zig.zon and package.json
+Checked 7 distribution targets

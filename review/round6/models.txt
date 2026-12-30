@@ -1,0 +1,29 @@
+models list 0 [{'alias': 'tiny.en-q8_0', 'filename': 'ggml-tiny.en-q8_0.bin', 'approx_mb': 42, 'cached': True, 'cached_bytes': 0, 'url': 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.en-q8_0.bin'}] 
+models info Q8 0 {"preset":"tiny.en","params":37760256,"weight_bytes":42956352,"adapter_params":0,"adapter_bytes":0,"n_vocab":51864,"n_mels":80,"n_audio_ctx":1500,"n_audio_state":384,"n_audio_head":6,"n_audio_layer":4,"n_text_ctx":448,"n_text_state":384,"n_text_head":6,"n_text_layer":4,"alignment_heads":8} 
+models info review/ms 0 {"path":"review/ms/model.safetensors","architecture":"moonshine","preset":"moonshine","config":{"d_model":288,"n_heads":8,"enc_layers":6,"dec_layers":6,"ff_dim":1152,"vocab_size":32768,"rotary_dim":32,"rope_theta":10000,"bos":1,"eos":2,"max_positions":194},"bytes":108389192,"sha256":null,"sha256_ok":true} 
+transcribe -m review/ms/model.safetensors -t 1 review/ms/ref.wav 0 ['en', 'The quick brown fox jumps over the lazy dog, please call me back on Friday morning.', {'expanded_ms': 0.0, 'expanded_passes': 0, 'low_confidence_windows': 0, 'expanded_encode_ms': 0.0, 'expanded_decode_ms': 0.0, 'early_boundary_retries': 0, 'implausible_text_retries': 0, 'quality_retries': 0, 'loop_retries': 0, 'expanded_sampling_schedules': 0, 'expanded_beam_size': 1, 'expanded_best_of': 1, 'expand 
+transcribe -m review/ms/model.safetensors -t 1 -j 1 review/ms/ref.wav 1  {"error":{"kind":"UnsupportedOption","message":"Moonshine does not support Whisper search, VAD or batch settings"}}
+transcribe -m review/ms/model.safetensors -t 1 --max-words-per-cue 0 review/ms/ref.wav 1  {"error":{"kind":"UnsupportedOption","message":"Moonshine has segment timestamps only and cannot assign speaker label
+transcribe -m review/ms/model.safetensors -t 1 --speakers 0 review/ms/ref.wav 1  {"error":{"kind":"UnsupportedOption","message":"Moonshine has segment timestamps only and cannot assign speaker label
+transcribe -m review/ms/model.safetensors -t 1 -f ass review/ms/ref.wav 0 [Script Info]
+ScriptType: v4.00+
+PlayResX: 1920
+PlayResY: 1080
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,Arial,48,&H00FFFFFF,&H0000FFFF,&H00000000,&H64000000,0,0,0,0,100,100,0,0,1,2,1,2 
+transcribe -m review/ms/model.safetensors -t 1 -f tsv_speakers review/ms/ref.wav 0 start_ms	end_ms	speaker	text
+0	4969		The quick brown fox jumps over the lazy dog, please call me back on Friday morning. 
+transcribe -m review/ms review/ms/ref.wav 1  {"error":{"kind":"IsDir","message":"IsDir"}}
+eval -m review/ms/model.safetensors --manifest TMP/eval.tsv 1  {"error":{"kind":"MissingVocabulary","message":"MissingVocabulary"}}
+models quantize Q8 TMP/out.gguf --type q5_1 0 Quantized Q8 -> TMP/out.gguf (GGUF v3, q5_1) 
+models info TMP/out.gguf 0 {"preset":"tiny.en","params":37760256,"weight_bytes":31571712,"adapter_params":0,"adapter_bytes":0,"n_vocab":51864,"n_mels":80,"n_audio_ctx":1500,"n_audio_state":384,"n_audio_head":6,"n_audio_layer":4,"n_text_ctx":448,"n_text_state":384,"n_text_head":6,"n_text_layer":4,"alignment_heads":8} 
+transcribe -m TMP/out.gguf -t 1 review/ms/ref.wav 0 ['en', 'The Quick Brown Fox jumps over the lazy dog. Please call me back on Friday morning.', {'expanded_ms': 0.0, 'expanded_passes': 0, 'low_confidence_windows': 0, 'expanded_encode_ms': 0.0, 'expanded_decode_ms': 0.0, 'early_boundary_retries': 0, 'implausible_text_retries': 0, 'quality_retries': 0, 'loop_retries': 0, 'expanded_sampling_schedules': 0, 'expanded_beam_size': 1, 'expanded_best_of': 1, 'expand 
+models quantize Q8 TMP/out.bin --type q5_1 0 Quantized Q8 -> TMP/out.bin (GGML, q5_1) 
+models info TMP/out.bin 0 {"preset":"tiny.en","params":37760256,"weight_bytes":31571712,"adapter_params":0,"adapter_bytes":0,"n_vocab":51864,"n_mels":80,"n_audio_ctx":1500,"n_audio_state":384,"n_audio_head":6,"n_audio_layer":4,"n_text_ctx":448,"n_text_state":384,"n_text_head":6,"n_text_layer":4,"alignment_heads":8} 
+transcribe -m TMP/out.bin -t 1 review/ms/ref.wav 0 ['en', 'The Quick Brown Fox jumps over the lazy dog. Please call me back on Friday morning.', {'expanded_ms': 0.0, 'expanded_passes': 0, 'low_confidence_windows': 0, 'expanded_encode_ms': 0.0, 'expanded_decode_ms': 0.0, 'early_boundary_retries': 0, 'implausible_text_retries': 0, 'quality_retries': 0, 'loop_retries': 0, 'expanded_sampling_schedules': 0, 'expanded_beam_size': 1, 'expanded_best_of': 1, 'expand 
+bench -m Q8 -t 1 --iters 2 review/ms/ref.wav 0 ['model', 'cpu', 'threads', 'load_ms', 'duration_ms', 'best_ms', 'mean_ms', 'rtf', 'realtime_x', 'timings', 'mean_timings'] 251ms 
+bench -m Q8 -t 1 --iters 1 0 ['model', 'cpu', 'threads', 'load_ms', 'duration_ms', 'best_ms', 'mean_ms', 'rtf', 'realtime_x', 'timings', 'mean_timings'] 101ms 
+bench -m Q8 -t 1 --iters 1 --no-vad 0 ['model', 'cpu', 'threads', 'load_ms', 'duration_ms', 'best_ms', 'mean_ms', 'rtf', 'realtime_x', 'timings', 'mean_timings'] 219ms 
+bench -m Q8 -t 1 --iters 1 --word-timestamps 0 ['model', 'cpu', 'threads', 'load_ms', 'duration_ms', 'best_ms', 'mean_ms', 'rtf', 'realtime_x', 'timings', 'mean_timings'] 252ms 

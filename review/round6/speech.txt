@@ -1,0 +1,125 @@
+full 24 of 24 edits 16 of 237 exact 15 median ms 1347.0
+live 24 of 24 edits 19 of 237 exact 14 median ms 423.0
+moon 24 of 24 edits 13 of 237 exact 16 median ms 133.5
+q5 24 of 24 edits 15 of 237 exact 13 median ms 221.5
+q8 24 of 24 edits 17 of 237 exact 11 median ms 188.0
+Samantha0 q8 - 1 the train to Oxford leaves at noon from platform 9. 
+Samantha0 q5 - 1 the train to Oxford leaves at noon from platform 9. 
+Samantha0 moon - 2 The train to Oxford leaves it noon from platform 9. 
+Samantha0 live - 1 the train to Oxford leaves at noon from platform 9. [(2000, 'the train to Oxford'), (3000, ' leaves at noon from'), (3193, ' platform 9.')]
+Samantha0 full --no-dynamic-ctx 0 the train to Oxford leaves at noon from platform nine. 
+Daniel0 q8 - 1 The train to Oxford leaves at noon from platform 9. 
+Daniel0 q5 - 1 The train to Oxford leaves at noon from platform 9. 
+Daniel0 moon - 2 The train to Oxford leaves ad noon from platform 9. 
+Daniel0 live - 5 The train to Oxford The train talks for leaves at noon from platform 9. [(2000, 'The train to Oxford'), (3213, ' The train talks for leaves at noon from platform 9.')]
+Daniel0 full --no-dynamic-ctx 3 The train talks for leaves at noon from platform 9. 
+Karen0 q8 - 1 the train to Oxford leaves at noon from platform 9. 
+Karen0 q5 - 2 the train to Oxford leaves at known from Platform 9. 
+Karen0 moon - 1 The train to Oxford leaves at noon from platform 9. 
+Karen0 live - 1 the train to Oxford leaves at noon from platform 9. [(2000, 'the train to Oxford'), (3000, ' leaves at noon from'), (3069, ' platform 9.')]
+Karen0 full --no-dynamic-ctx 1 the train to Oxford leaves at noon from platform 9. 
+Samantha1 q8 - 0 Please bring the green bag, the green bag, and the blue one. 
+Samantha1 q5 - 0 Please bring the green bag, the green bag, and the blue one. 
+Samantha1 moon - 0 Please bring the green bag, the green bag, and the blue one. 
+Samantha1 live - 0 Please bring the green bag, the green bag, and the blue one. [(2000, 'Please bring the green'), (3000, ' bag, the green bag,'), (3481, ' and the blue one.')]
+Samantha1 full --no-dynamic-ctx 0 Please bring the green bag, the green bag, and the blue one. 
+Daniel1 q8 - 0 Please bring the green bag, the green bag, and the blue one. 
+Daniel1 q5 - 0 Please bring the green bag, the green bag and the blue one. 
+Daniel1 moon - 0 Please bring the green bag, the green bag, and the blue one. 
+Daniel1 live - 0 Please bring the green bag, the green bag, and the blue one. [(3000, 'Please bring the green'), (3622, ' bag, the green bag, and the blue one.')]
+Daniel1 full --no-dynamic-ctx 0 Please bring the green bag, the green bag and the blue one. 
+Karen1 q8 - 2 Please bring the green back, the green back, and the blue one. 
+Karen1 q5 - 2 Please bring the green back, the green back, and the blue one. 
+Karen1 moon - 0 Please bring the green bag, the green bag, and the blue one. 
+Karen1 live - 2 Please bring the green back, the green back, and the blue one. [(3557, 'Please bring the green back, the green back, and the blue one.')]
+Karen1 full --no-dynamic-ctx 2 Please bring the green back, the green back, and the blue one. 
+Samantha2 q8 - 0 Before we begin, could you turn the air conditioner off? 
+Samantha2 q5 - 0 Before we begin, could you turn the air conditioner off? 
+Samantha2 moon - 0 Before we begin, could you turn the air conditioner off? 
+Samantha2 live - 0 Before we begin, could you turn the air conditioner off? [(3000, 'Before we begin, could you turn the air'), (3313, ' conditioner off?')]
+Samantha2 full --no-dynamic-ctx 2 Before we begin, could you turn the air conditioner off? Thank you. 
+Daniel2 q8 - 0 before we begin, could you turn the air conditioner off? 
+Daniel2 q5 - 0 before we begin, could you turn the air conditioner off? 
+Daniel2 moon - 0 Before we begin, could you turn the air conditioner off? 
+Daniel2 live - 0 before we begin, could you turn the air conditioner off? [(2000, 'before we begin,'), (3000, ' could you turn the'), (3439, ' air conditioner off?')]
+Daniel2 full --no-dynamic-ctx 0 Before we begin, could you turn the air conditioner off? 
+Karen2 q8 - 0 before we begin, could you turn the air conditioner off? 
+Karen2 q5 - 0 Before we begin, could you turn the air conditioner off? 
+Karen2 moon - 0 Before we begin, could you turn the air conditioner off? 
+Karen2 live - 0 Before we begin, could you turn the air conditioner off? [(3000, 'Before we begin, could you turn the air'), (3253, ' conditioner off?')]
+Karen2 full --no-dynamic-ctx 0 Before we begin, could you turn the air conditioner off? 
+Samantha3 q8 - 0 Turn right, turn left, turn right, turn left, stop. 
+Samantha3 q5 - 0 Turn right, turn left, turn right, turn left, stop. 
+Samantha3 moon - 0 Turn right, turn left, turn right, turn left, stop. 
+Samantha3 live - 0 Turn right, turn left, turn right, turn left, stop. [(4249, 'Turn right, turn left, turn right, turn left, stop.')]
+Samantha3 full --no-dynamic-ctx 1 Turn right, turn left, turn right, turn left, stop. you 
+Daniel3 q8 - 0 Turn right, turn left, turn right, turn left, stop. 
+Daniel3 q5 - 0 turn right turn left turn right turn left stop 
+Daniel3 moon - 0 Turn right, turn left, turn right, turn left, stop. 
+Daniel3 live - 0 Turn right, turn left, turn right, turn left, stop. [(4607, 'Turn right, turn left, turn right, turn left, stop.')]
+Daniel3 full --no-dynamic-ctx 1 Turn right, turn left, turn right, turn left, stop. you 
+Karen3 q8 - 2 turn right turn lived turn right turn lived stop 
+Karen3 q5 - 0 Turn right, turn left, turn right, turn left, stop. 
+Karen3 moon - 2 Turn right, turn lift, turn right, turn lift, stop. 
+Karen3 live - 0 Turn right, turn left, turn right, turn left, stop. [(2000, 'Turn right,'), (4000, ' turn left,'), (4652, ' turn right, turn left, stop.')]
+Karen3 full --no-dynamic-ctx 0 Turn right, turn left, turn right, turn left, stop. 
+Samantha4 q8 - 2 Can you email Rob in about the budget on Tuesday? 
+Samantha4 q5 - 2 Can you email Rob in about the budget on Tuesday? 
+Samantha4 moon - 0 Can you email Robin about the budget on Tuesday? 
+Samantha4 live - 2 Can you email Rob in about the budget on Tuesday? [(2000, 'Can you email'), (2762, ' Rob in about the budget on Tuesday?')]
+Samantha4 full --no-dynamic-ctx 0 Can you email Robin about the budget on Tuesday? 
+Daniel4 q8 - 1 Can you email Robyn about the budget on Tuesday? 
+Daniel4 q5 - 0 Can you email Robin about the budget on Tuesday? 
+Daniel4 moon - 0 Can you email Robin about the budget on Tuesday? 
+Daniel4 live - 1 Can you email Robyn about the budget on Tuesday? [(2000, 'Can you email'), (2811, ' Robyn about the budget on Tuesday?')]
+Daniel4 full --no-dynamic-ctx 0 Can you email Robin about the budget on Tuesday? 
+Karen4 q8 - 1 Can you email Robyn about the budget on Tuesday? 
+Karen4 q5 - 1 Can you email Robyn about the budget on Tuesday? 
+Karen4 moon - 0 Can you email Robin about the budget on Tuesday? 
+Karen4 live - 1 Can you email Robyn about the budget on Tuesday? [(2000, 'Can you email'), (2668, ' Robyn about the budget on Tuesday?')]
+Karen4 full --no-dynamic-ctx 0 Can you email Robin about the budget on Tuesday? 
+Samantha5 q8 - 0 Some of the apples fell into the river during the storm. 
+Samantha5 q5 - 0 Some of the apples fell into the river during the storm. 
+Samantha5 moon - 0 Some of the apples fell into the river during the storm. 
+Samantha5 live - 0 Some of the apples fell into the river during the storm [(2000, 'Some of the apples fell'), (2870, ' into the river during the storm')]
+Samantha5 full --no-dynamic-ctx 0 Some of the apples fell into the river during the storm. 
+Daniel5 q8 - 0 Some of the apples fell into the river during the storm. 
+Daniel5 q5 - 0 Some of the apples fell into the river during the storm. 
+Daniel5 moon - 0 Some of the apples fell into the river during the storm. 
+Daniel5 live - 0 Some of the apples fell into the river during the storm. [(2000, 'Some of the apples'), (3054, ' fell into the river during the storm.')]
+Daniel5 full --no-dynamic-ctx 0 Some of the apples fell into the river during the storm. 
+Karen5 q8 - 1 Some of the apples fell into the river dearing the storm. 
+Karen5 q5 - 1 Some of the apples fell into the river dewearing the storm. 
+Karen5 moon - 1 Some of the apples fell into the river dealing the storm. 
+Karen5 live - 0 Some of the apples fell into the river during the storm. [(2000, 'Some of the apples'), (3000, ' fell into the river'), (3056, ' during the storm.')]
+Karen5 full --no-dynamic-ctx 1 Some of the apples fell into the river dearing the storm. 
+Samantha6 q8 - 1 No, No, No, I said now Now, Now, Now 
+Samantha6 q5 - 1 No, no, no, I said now, now, now, now. 
+Samantha6 moon - 1 No, no, no, i said now, now, now, now. 
+Samantha6 live - 0 No, no, no, I said now, now, now. [(3943, 'No, no, no, I said now, now, now.')]
+Samantha6 full --no-dynamic-ctx 0 No, no, no, I said now, now, now. 
+Daniel6 q8 - 1 No no no, I said now, now, now, now. 
+Daniel6 q5 - 1 No no no, I said now, now, now, now. 
+Daniel6 moon - 3 No, no, no. I said no. No. No. 
+Daniel6 live - 4 No, no, no, I said no, no, no, no. [(3288, 'No, no, no, I said no, no, no, no.')]
+Daniel6 full --no-dynamic-ctx 4 No, no, no, I said no, no, no, no. 
+Karen6 q8 - 2 No, no, no, no, I said now, now, now, now. 
+Karen6 q5 - 2 No, no, no, no, I said now, now, now, now. 
+Karen6 moon - 0 No, no, no. I said now, now, now. 
+Karen6 live - 1 No, no, no, I said now, now, now, now. [(4090, 'No, no, no, I said now, now, now, now.')]
+Karen6 full --no-dynamic-ctx 0 No, no, no, I said now, now, now. 
+Samantha7 q8 - 0 Both offices will close early tomorrow because of the snow. 
+Samantha7 q5 - 0 Both offices will close early tomorrow because of the snow. 
+Samantha7 moon - 0 Both offices will close early tomorrow because of the snow. 
+Samantha7 live - 0 Both offices will close early tomorrow because of the snow. [(3000, 'Both offices will close early tomorrow'), (3336, ' because of the snow.')]
+Samantha7 full --no-dynamic-ctx 0 Both offices will close early tomorrow because of the snow. 
+Daniel7 q8 - 0 Both offices will close early tomorrow because of the snow. 
+Daniel7 q5 - 0 Both offices will close early tomorrow because of the snow. 
+Daniel7 moon - 0 Both offices will close early tomorrow because of the snow. 
+Daniel7 live - 0 Both offices will close early tomorrow because of the snow. [(3369, 'Both offices will close early tomorrow because of the snow.')]
+Daniel7 full --no-dynamic-ctx 0 Both offices will close early tomorrow because of the snow. 
+Karen7 q8 - 1 Both officers will close early tomorrow because of the snow. 
+Karen7 q5 - 1 Both officers will close early tomorrow because of the snow. 
+Karen7 moon - 1 Both officers will close early tomorrow because of the snow. 
+Karen7 live - 1 Both officers will close early tomorrow because of the snow. [(2000, 'Both officers will'), (3000, ' close early tomorrow'), (3360, ' because of the snow.')]
+Karen7 full --no-dynamic-ctx 1 Both officers will close early tomorrow because of the snow. 
