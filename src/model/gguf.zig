@@ -90,19 +90,61 @@ const TensorDesc = struct {
     ne: [4]usize,
     qtype: quant.QuantType,
     offset: usize,
+    start: usize = 0,
+    end: usize = 0,
 };
 
 pub fn loadFromBytes(allocator: std.mem.Allocator, bytes: []const u8) !wm_mod.WhisperModel {
-    return loadFromBytesInternal(allocator, bytes, false);
+    return loadWithOptions(allocator, bytes, .{});
 }
 
 /// Zero-copy GGUF loader: borrows aligned 2D quantized weights directly from `bytes` (e.g. mmap)
-/// and packs all vocabulary strings into a single contiguous slab (1 malloc/free instead of 51k!).
+/// and immutable vocabulary strings. Keep the backing bytes alive for the full model lifetime.
 pub fn loadFromBytesBorrowed(allocator: std.mem.Allocator, bytes: []const u8) !wm_mod.WhisperModel {
-    return loadFromBytesInternal(allocator, bytes, true);
+    return loadWithOptions(allocator, bytes, .{ .borrow_weights = true });
 }
 
-fn loadFromBytesInternal(allocator: std.mem.Allocator, bytes: []const u8, borrow_weights: bool) !wm_mod.WhisperModel {
+pub const Diagnostics = struct {
+    descriptor: ?usize = null,
+    expected_bytes: usize = 0,
+    available_bytes: usize = 0,
+    declared_alignment: ?u32 = null,
+    token_copy_bytes: usize = 0,
+};
+pub const LoadOptions = struct {
+    borrow_weights: bool = false,
+    strict_alignment: bool = false,
+    diagnostics: ?*Diagnostics = null,
+};
+
+const Range = struct {
+    first: usize,
+    limit: usize,
+    index: usize,
+    fn less(_: void, x: Range, y: Range) bool {
+        return x.first < y.first or (x.first == y.first and x.index < y.index);
+    }
+};
+fn validateRanges(ranges: []Range, info: *Diagnostics) !void {
+    std.mem.sort(Range, ranges, {}, Range.less);
+    var end: usize = 0;
+    for (ranges) |r| {
+        // This loader assigns independent Whisper parameters. Shared slices
+        // have no alias metadata and are not a supported representation.
+        if (r.first < end) {
+            info.descriptor = r.index;
+            info.expected_bytes = r.limit - r.first;
+            info.available_bytes = 0;
+            return error.OverlappingTensors;
+        }
+        end = r.limit;
+    }
+}
+pub fn loadWithOptions(allocator: std.mem.Allocator, bytes: []const u8, opts: LoadOptions) !wm_mod.WhisperModel {
+    var fallback: Diagnostics = .{};
+    const info = opts.diagnostics orelse &fallback;
+    info.* = .{};
+    const borrow_weights = opts.borrow_weights;
     if (!isGguf(bytes) or bytes.len < 24 or bytes.len > ggml.max_model_bytes) return error.InvalidModel;
     var r = Reader{ .data = bytes, .pos = 4 };
 
@@ -114,12 +156,19 @@ fn loadFromBytesInternal(allocator: std.mem.Allocator, bytes: []const u8, borrow
 
     var hp = wm_mod.HParams{};
     var alignment: usize = 32;
-    var raw_tokens: ?[][]u8 = null;
+    // Preserve the source filter bank. Recomputing the Slaney coefficients
+    // can change a close token decision even with identical Q8 matrices.
+    var filters: []f32 = &.{};
+    errdefer allocator.free(filters);
+    var raw_tokens: ?[][]const u8 = null;
+    var declared_vocab: ?u32 = null;
+    var seen: std.StringHashMapUnmanaged(void) = .empty;
+    defer seen.deinit(allocator);
     var token_slab: ?[]u8 = null;
     errdefer {
         if (token_slab) |slab| allocator.free(slab);
         if (raw_tokens) |toks| {
-            if (token_slab == null) for (toks) |t| allocator.free(t);
+            // Token bytes are either in the slab above or borrowed.
             allocator.free(toks);
         }
     }
@@ -128,8 +177,14 @@ fn loadFromBytesInternal(allocator: std.mem.Allocator, bytes: []const u8, borrow
         const key = try r.readStr();
         const vtype = try r.readU32();
 
+        if (std.mem.eql(u8, key, "general.alignment") or std.mem.eql(u8, key, "tokenizer.ggml.tokens") or std.mem.startsWith(u8, key, "whisper.")) {
+            if ((try seen.getOrPut(allocator, key)).found_existing) return error.DuplicateMetadata;
+        }
         if (std.mem.eql(u8, key, "general.alignment")) {
-            alignment = @max(1, @as(usize, try r.readIntValue(vtype)));
+            const declared = try r.readIntValue(vtype);
+            info.declared_alignment = declared;
+            if (opts.strict_alignment and (declared == 0 or !std.math.isPowerOfTwo(declared))) return error.InvalidAlignment;
+            alignment = @max(1, declared);
         } else if (std.mem.eql(u8, key, "whisper.audio_ctx")) {
             hp.n_audio_ctx = try r.readIntValue(vtype);
         } else if (std.mem.eql(u8, key, "whisper.audio_state")) {
@@ -149,32 +204,24 @@ fn loadFromBytesInternal(allocator: std.mem.Allocator, bytes: []const u8, borrow
         } else if (std.mem.eql(u8, key, "whisper.n_mels")) {
             hp.n_mels = try r.readIntValue(vtype);
         } else if (std.mem.eql(u8, key, "whisper.n_vocab")) {
-            hp.n_vocab = try r.readIntValue(vtype);
+            declared_vocab = try r.readIntValue(vtype);
+        } else if (std.mem.eql(u8, key, "whisper.mel_filters")) {
+            if (filters.len != 0 or vtype != 9 or try r.readU32() != 6) return error.InvalidMelFilters;
+            const len = try r.readU64();
+            if (len == 0 or len > 256 * @import("../audio/mel.zig").N_FREQ_BINS) return error.InvalidMelFilters;
+            filters = try allocator.alloc(f32, @intCast(len));
+            for (filters) |*coeff| {
+                coeff.* = @bitCast(try r.readU32());
+                if (!std.math.isFinite(coeff.*)) return error.InvalidMelFilters;
+            }
         } else if (std.mem.eql(u8, key, "tokenizer.ggml.tokens") and vtype == 9) {
             const elem_type = try r.readU32();
             const count = try r.readU64();
             if (raw_tokens != null or elem_type != 8 or count > 200_000) return error.InvalidModel;
             const n_tok: usize = @intCast(count);
-            // Pre-scan total token bytes to allocate ONE contiguous slab!
-            var scan_r = r;
-            var total_bytes: usize = 0;
-            for (0..n_tok) |_| {
-                const s = try scan_r.readStr();
-                total_bytes += s.len;
-            }
-            const slab = try allocator.alloc(u8, @max(total_bytes, 1));
-            errdefer allocator.free(slab);
-            const toks = try allocator.alloc([]u8, n_tok);
+            const toks = try allocator.alloc([]const u8, n_tok);
             errdefer allocator.free(toks);
-            var spos: usize = 0;
-            for (0..n_tok) |i| {
-                const s = try r.readStr();
-                const dst = slab[spos .. spos + s.len];
-                @memcpy(dst, s);
-                toks[i] = dst;
-                spos += s.len;
-            }
-            token_slab = slab;
+            for (toks) |*piece| piece.* = try r.readStr();
             raw_tokens = toks;
             hp.n_vocab = @intCast(count);
         } else {
@@ -182,6 +229,7 @@ fn loadFromBytesInternal(allocator: std.mem.Allocator, bytes: []const u8, borrow
         }
     }
 
+    if (declared_vocab) |count| if (count != hp.n_vocab) return error.VocabularySizeMismatch;
     const n_tensors: usize = @intCast(tensor_count_u64);
     const descs = try allocator.alloc(TensorDesc, n_tensors);
     defer allocator.free(descs);
@@ -211,13 +259,51 @@ fn loadFromBytesInternal(allocator: std.mem.Allocator, bytes: []const u8, borrow
     const data_base = if (rem == 0) r.pos else r.pos + (alignment - rem);
     if (data_base > bytes.len) return error.InvalidModel;
 
+    const ranges = try allocator.alloc(Range, descs.len);
+    defer allocator.free(ranges);
+    for (descs, 0..) |*d, index| {
+        info.descriptor = index;
+        info.expected_bytes = 0;
+        info.available_bytes = 0;
+        if (opts.strict_alignment and d.offset % alignment != 0) return error.InvalidAlignment;
+        const cols = if (d.n_dims == 3) d.ne[0] * d.ne[1] else d.ne[0];
+        const rows = if (d.n_dims == 3) d.ne[2] else d.ne[1];
+        const size = try std.math.mul(usize, rows, d.qtype.rowBytes(cols));
+        info.expected_bytes = size;
+        d.start = std.math.add(usize, data_base, d.offset) catch return error.InvalidModel;
+        info.available_bytes = bytes.len -| d.start;
+        if (size > info.available_bytes) return error.InvalidModel;
+        d.end = d.start + size;
+        ranges[index] = .{ .first = d.start, .limit = d.end, .index = index };
+    }
+    info.descriptor = null;
+    info.expected_bytes = 0;
+    info.available_bytes = 0;
+    try validateRanges(ranges, info);
     var model = blk: {
         const toks = raw_tokens orelse return error.MissingVocabulary;
+        if (!borrow_weights) {
+            var total: usize = 0;
+            for (toks) |piece| total += piece.len;
+            const slab = try allocator.alloc(u8, @max(total, 1));
+            info.token_copy_bytes = total;
+            var start: usize = 0;
+            for (toks) |*piece| {
+                const dst = slab[start..][0..piece.len];
+                @memcpy(dst, piece.*);
+                piece.* = dst;
+                start += dst.len;
+            }
+            token_slab = slab;
+        }
         var tokenizer = try tok_mod.Tokenizer.initFromSlab(allocator, toks, token_slab, hp.n_vocab);
+        tokenizer.borrowed_tokens = borrow_weights;
         raw_tokens = null;
         token_slab = null;
         errdefer tokenizer.deinit(allocator);
-        break :blk try wm_mod.WhisperModel.initEmpty(allocator, hp, tokenizer, &.{});
+        const result = try wm_mod.WhisperModel.initEmpty(allocator, hp, tokenizer, filters);
+        filters = &.{};
+        break :blk result;
     };
     errdefer model.deinit(allocator);
 
@@ -225,11 +311,7 @@ fn loadFromBytesInternal(allocator: std.mem.Allocator, bytes: []const u8, borrow
         const cols: usize = if (d.n_dims == 3) d.ne[0] * d.ne[1] else d.ne[0];
         const rows: usize = if (d.n_dims == 3) d.ne[2] else if (d.n_dims == 2) d.ne[1] else 1;
         const nelements = d.ne[0] * d.ne[1] * d.ne[2] * d.ne[3];
-        const byte_len: usize = if (d.n_dims == 1) d.qtype.rowBytes(d.ne[0]) else rows * d.qtype.rowBytes(cols);
-        const start = std.math.add(usize, data_base, d.offset) catch return error.InvalidModel;
-        const end = std.math.add(usize, start, byte_len) catch return error.InvalidModel;
-        if (end > bytes.len) return error.InvalidModel;
-        try assignGgufTensor(allocator, &model, d.name, d.qtype, rows, cols, nelements, bytes[start..end], borrow_weights);
+        try assignGgufTensor(allocator, &model, d.name, d.qtype, rows, cols, nelements, bytes[d.start..d.end], borrow_weights);
     }
 
     try model.validate();
@@ -432,7 +514,7 @@ pub fn saveToWriter(allocator: std.mem.Allocator, m: *const wm_mod.WhisperModel,
     try out.appendSlice(allocator, &GGUF_MAGIC);
     try appendU32(allocator, &out, 3); // version 3
     try appendU64(allocator, &out, tensors.items.len);
-    const kv_count: u64 = 13;
+    const kv_count: u64 = if (m.mel_filters.len == 0) 13 else 14;
     try appendU64(allocator, &out, kv_count);
 
     // Metadata KV pairs
@@ -448,6 +530,13 @@ pub fn saveToWriter(allocator: std.mem.Allocator, m: *const wm_mod.WhisperModel,
     try appendKvU32(allocator, &out, "whisper.text_layer", h.n_text_layer);
     try appendKvU32(allocator, &out, "whisper.n_mels", h.n_mels);
     try appendKvU32(allocator, &out, "whisper.n_vocab", h.n_vocab);
+    if (m.mel_filters.len != 0) {
+        try appendGgufStr(allocator, &out, "whisper.mel_filters");
+        try appendU32(allocator, &out, 9);
+        try appendU32(allocator, &out, 6); // FLOAT32
+        try appendU64(allocator, &out, m.mel_filters.len);
+        for (m.mel_filters) |coeff| try appendU32(allocator, &out, @bitCast(coeff));
+    }
     // tokenizer.ggml.tokens array
     try appendGgufStr(allocator, &out, "tokenizer.ggml.tokens");
     try appendU32(allocator, &out, 9); // GGUF_TYPE_ARRAY
@@ -498,6 +587,7 @@ test "GGUF header magic detection, corrupt rejection, and GGUF v3 Q5_1 round-tri
     });
     defer synth.deinit(a);
 
+    synth.mel_filters[0] = 0.000125;
     const blob = try saveToBytes(a, &synth, .q5_1);
     var reloaded = try loadFromBytesBorrowed(a, blob);
     reloaded.backing = .{ .heap = blob };
@@ -506,11 +596,68 @@ test "GGUF header magic detection, corrupt rejection, and GGUF v3 Q5_1 round-tri
     try std.testing.expectEqual(@as(u32, 32), reloaded.hparams.n_audio_state);
     try std.testing.expectEqual(quant.QuantType.q5_1, reloaded.d_te.qtype);
     try std.testing.expect(!reloaded.d_te.owned);
+    try std.testing.expectEqualSlices(f32, synth.mel_filters, reloaded.mel_filters);
+    for (synth.tokenizer.tokens, reloaded.tokenizer.tokens) |left, right| try std.testing.expectEqualSlices(u8, left, right);
 
+    try std.testing.expect(reloaded.tokenizer.borrowed_tokens);
+    try std.testing.expect(reloaded.tokenizer.token_slab == null);
+    for (reloaded.tokenizer.tokens) |piece| if (piece.len != 0) {
+        try std.testing.expect(@intFromPtr(piece.ptr) >= @intFromPtr(blob.ptr) and @intFromPtr(piece.ptr) + piece.len <= @intFromPtr(blob.ptr) + blob.len);
+    };
+    var copied = try loadFromBytes(a, blob);
+    defer copied.deinit(a);
+    var payload: usize = 0;
+    for (reloaded.tokenizer.tokens, copied.tokenizer.tokens) |borrowed, owned| {
+        payload += borrowed.len;
+        try std.testing.expectEqualStrings(borrowed, owned);
+    }
+    try std.testing.expectEqual(@max(payload, 1), copied.tokenizer.token_slab.?.len);
+    const invalid = try a.dupe(u8, blob);
+    defer a.free(invalid);
+    const offset = std.mem.indexOf(u8, invalid, "whisper.n_vocab").? + "whisper.n_vocab".len + 4;
+    std.mem.writeInt(u32, invalid[offset..][0..4], 129, .little);
+    var diagnostic: Diagnostics = .{};
+    const inspected = LoadOptions{ .diagnostics = &diagnostic, .strict_alignment = true };
+    try std.testing.expectError(error.VocabularySizeMismatch, loadWithOptions(a, invalid, inspected));
+    try std.testing.expectEqual(0, diagnostic.token_copy_bytes);
+    // Move the declaration after the token array without changing the payload offset.
+    const start = offset - "whisper.n_vocab".len - 12;
+    const record_size = offset + 4 - start;
+    var token_end = std.mem.indexOf(u8, blob, "tokenizer.ggml.tokens").? + "tokenizer.ggml.tokens".len + 16;
+    for (reloaded.tokenizer.tokens) |token| token_end += 8 + token.len;
+    @memcpy(invalid[start .. token_end - record_size], blob[offset + 4 .. token_end]);
+    @memcpy(invalid[token_end - record_size .. token_end], blob[start .. offset + 4]);
+    std.mem.writeInt(u32, invalid[token_end - 4 ..][0..4], 129, .little);
+    try std.testing.expectError(error.VocabularySizeMismatch, loadWithOptions(a, invalid, inspected));
+    try std.testing.expectEqual(0, diagnostic.token_copy_bytes);
+    @memcpy(invalid, blob);
+    const field = std.mem.indexOf(u8, invalid, "general.alignment").? + "general.alignment".len + 4;
+    @memcpy(invalid[field - 4 - "general.alignment".len .. field - 4], "ignored.alignment");
+    var omitted = try loadWithOptions(a, invalid, inspected);
+    omitted.deinit(a);
+    @memcpy(invalid, blob);
+    std.mem.writeInt(u32, invalid[field..][0..4], 0, .little);
+    try std.testing.expectError(error.InvalidAlignment, loadWithOptions(a, invalid, inspected));
+    try std.testing.expectError(error.InvalidModel, loadWithOptions(a, blob[0 .. blob.len - 1], inspected));
+    try std.testing.expect(diagnostic.descriptor != null and diagnostic.expected_bytes > diagnostic.available_bytes);
+    @memcpy(invalid, blob);
+    const duplicate = std.mem.indexOf(u8, invalid, "whisper.audio_layer").?;
+    @memcpy(invalid[duplicate..][0.."whisper.audio_state".len], "whisper.audio_state");
+    try std.testing.expectError(error.DuplicateMetadata, loadFromBytesBorrowed(a, invalid));
     // Also verify GGUF v3 BF16 round-trip
     const bf_blob = try saveToBytes(a, &synth, .bf16);
     var bf_reloaded = try loadFromBytesBorrowed(a, bf_blob);
     bf_reloaded.backing = .{ .heap = bf_blob };
     defer bf_reloaded.deinit(a);
     try std.testing.expectEqual(quant.QuantType.bf16, bf_reloaded.d_te.qtype);
+}
+
+test "tensor intervals reject exact and partial aliases but allow adjacency" {
+    var info: Diagnostics = .{};
+    var spans = [_]Range{ .{ .first = 12, .limit = 24, .index = 0 }, .{ .first = 0, .limit = 12, .index = 1 } };
+    try validateRanges(&spans, &info);
+    spans[1].first = 11;
+    try std.testing.expectError(error.OverlappingTensors, validateRanges(&spans, &info));
+    spans[1] = spans[0];
+    try std.testing.expectError(error.OverlappingTensors, validateRanges(&spans, &info));
 }
