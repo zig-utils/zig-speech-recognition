@@ -29,6 +29,8 @@ jobs:
         with:
           version: 0.11.236
 
+      - run: bun scripts/check-pin.ts --compiler
+
       - name: Cross-compile CLI and FFI library (${{ matrix.slug }})
         run: |
           set -euo pipefail
@@ -51,8 +53,94 @@ jobs:
             prebuilt/${{ matrix.slug }}
             dist/*
 
-  release:
+  package:
     needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: release-*
+          merge-multiple: true
+      - run: |
+          chmod +x prebuilt/*/asr
+          bun scripts/check-pin.ts --artifacts
+          python3 scripts/verify-archives.py
+          echo 'FreeBSD x64 archive verified. Staged execution is checked separately by freebsd-smoke.' >> "$GITHUB_STEP_SUMMARY"
+          mkdir -p staged
+          bun pm pack --destination staged
+          mkdir unpacked
+          tar -xzf staged/*.tgz -C unpacked
+          (cd unpacked/package && bun ../../scripts/check-pin.ts --artifacts)
+      - uses: actions/upload-artifact@v7
+        with:
+          name: staged-package
+          path: staged/*.tgz
+
+  freebsd-smoke:
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          name: staged-package
+      - run: tar -xzf ./*.tgz
+      - uses: vmactions/freebsd-vm@6039daf7922cbb2e6f15e364505b13e777a06c45 # v1
+        with:
+          usesh: true
+          run: |
+            set -eu
+            test "$(uname -s)" = FreeBSD
+            lib="$PWD/package/prebuilt/freebsd-x64"
+            chmod +x "$lib/asr"
+            "$lib/asr" version
+            cc -std=c99 -Ipackage/include tests/c/smoke.c -L"$lib" -lzig-speech-recognition -lm -o smoke
+            LD_LIBRARY_PATH="$lib" ./smoke
+      - run: echo 'FreeBSD x64 staged CLI and native synthetic transcription passed.' >> "$GITHUB_STEP_SUMMARY"
+
+  package-smoke:
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel, windows-latest, windows-11-arm]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/download-artifact@v7
+        with:
+          name: staged-package
+      - shell: bash
+        run: |
+          mkdir consumer
+          cd consumer
+          echo '{"private":true}' > package.json
+          bun add ../*.tgz
+          expected=$(bun -e "console.log((await Bun.file('node_modules/zig-speech-recognition/package.json').json()).version)")
+          version=$(bun run asr version)
+          [[ "$version" == *"$expected"* ]] || { echo "Installed CLI version mismatch ($version)"; exit 1; }
+          bun -e '
+            import { SpeechModel, SpeechWorker } from "zig-speech-recognition"
+            using m = SpeechModel.synthetic()
+            if (m.info().n_mels !== 80) throw new Error("Synthetic FFI smoke failed")
+            const worker = await SpeechWorker.synthetic()
+            try {
+              await worker.createStream()
+              const result = await worker.pushPcm(new Float32Array(1600))
+              if (result.audioCursorMs !== 100) throw new Error("Worker stream failed")
+              await worker.flush()
+            } finally { await worker.close() }
+          '
+
+  release:
+    needs: [package-smoke, freebsd-smoke]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -89,7 +177,19 @@ jobs:
       - name: The binding loads the packaged Linux library
         run: |
           rm -rf zig-out
-          bun test ts
+          bun test ./ts
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: staged-package
+          path: staged
+      - name: Compare the publication payload with the smoke-tested archive
+        run: |
+          python3 scripts/verify-archives.py
+          mkdir candidate
+          bun scripts/check-pin.ts --artifacts
+          bun pm pack --destination candidate
+          python3 scripts/compare-packages.py staged/*.tgz candidate/*.tgz
 
       - name: Create the GitHub release
         uses: pantry-pm/pantry/packages/action@bb70619f679b5458ea847b13adb2652ed045cb56
@@ -140,3 +240,8 @@ jobs:
         run: pantry publish --npm --access public --ignore-scripts
         env:
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+      - name: Check public registry downloads against the tested files
+        env:
+          CHECK_NPM: ${{ vars.NPM_PUBLISH }}
+        run: python3 scripts/verify-published.py staged/*.tgz
