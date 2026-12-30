@@ -35,3 +35,36 @@ coverage/
 # Philippine benchmark audio, manifests and results (never committed)
 bench/ph/data/
 bench/ph/results/
+
+# Review probes: keep scripts, data and results, not what they build or fetch
+review/**/__pycache__/
+review/**/*.a
+review/**/*.dylib
+review/**/*.safetensors
+review/pipe/cold/
+review/pipe/*-pkg/
+review/pipe/invalid-fetch/
+review/round4/out/
+review/swapped/
+review/fix4/*
+!review/fix4/*.*
+review/fix4/*.log
+review/accel
+review/live
+review/rss
+review/compressed/new
+review/compressed/newasr
+review/compressed/old
+review/compressed/oldasr
+review/compressed/pinned
+review/fix3/ingress
+review/fix3/live
+review/fix3/profilemetal
+review/fix3/rotation
+review/fix3/smoke
+review/ms/probe
+review/ms/ref.pcm
+review/round4/allocations
+review/round4/ingress
+review/round4/zig-out
+review/streaming/before
