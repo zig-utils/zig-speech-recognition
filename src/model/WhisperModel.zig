@@ -318,6 +318,7 @@ pub const WhisperModel = struct {
         base_bytes: usize = 0,
         adapter_params: u64 = 0,
         adapter_bytes: usize = 0,
+        matrix_counts: std.EnumArray(@FieldType(WeightMatrix, "qtype"), usize) = .initFill(0),
 
         fn add(self: *WeightStats, block: anytype) void {
             inline for (@typeInfo(@TypeOf(block.*)).@"struct".field_names) |name| {
@@ -325,6 +326,7 @@ pub const WhisperModel = struct {
                 if (@TypeOf(value) == WeightMatrix) {
                     self.base_params += @as(u64, value.rows) * value.cols;
                     self.base_bytes += value.bytes.len;
+                    self.matrix_counts.getPtr(value.qtype).* += 1;
                     if (value.lora) |adapter| {
                         const n = adapter.a.len + adapter.b.len;
                         self.adapter_params += n;
