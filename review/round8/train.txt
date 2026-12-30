@@ -1,0 +1,25 @@
+empty 1  {"error":{"kind":"NoTrainingSteps","message":"NoTrainingSteps"}}
+comment 1  {"error":{"kind":"NoTrainingSteps","message":"NoTrainingSteps"}}
+copy 1  {"error":{"kind":"ValidationOverlap","message":"Validation recording also appears in training. Use --allow-validation-overlap for an in-sample score.","clip":"b
+blank 1  {"error":{"kind":"InvalidTrainingRow","message":"Expected audio and transcript","clip":"b.wav","operation":"train","manifest":"valid.tsv","line":1}}
+unsupported 1  {"error":{"kind":"UnsupportedLanguage","message":"Unsupported language","clip":"b.wav","operation":"train","manifest":"valid.tsv","line":1}}
+zero lr 1  {"error":{"kind":"InvalidLearningRate","message":"InvalidLearningRate"}}
+neg lr 1  {"error":{"kind":"InvalidLearningRate","message":"InvalidLearningRate"}}
+zero rank 1  {"error":{"kind":"InvalidLoraRank","message":"InvalidLoraRank"}}
+save 0 {"adapter":"adapter.safetensors","format":"safetensors","bytes":24848,"rank":8,"alpha":16,"epochs":1,"resume_epoch":0,"processed_this_run":1,"samples_seen":1,"encoder_cache_hits":0,"validation_overlaps":0,"in_sample":false,"samples":1,"validation_samples":0,"validation_token_loss":null,"online_token_loss":2.261016607284546,"online_example_loss":2.261016607284546,"supervised_tokens":11} 
+completed with validation 1  {"error":{"kind":"UnsupportedLanguage","message":"Unsupported language","clip":"b.wav","operation":"train","manifest":"valid.tsv","line":1}}
+completed rate 1  {"error":{"kind":"IncompatibleCheckpoint","message":"IncompatibleCheckpoint"}}
+completed rank 1  {"error":{"kind":"IncompatibleCheckpoint","message":"IncompatibleCheckpoint"}}
+completed cache 2  {"error":{"kind":"UnknownOption","message":"Unknown option '--cache-mb'"}}
+repeat 0 {"adapter":"adapter.safetensors","format":"safetensors","bytes":24848,"rank":8,"alpha":16,"epochs":1,"resume_epoch":0,"processed_this_run":2,"samples_seen":2,"encoder_cache_hits":0,"validation_overlaps":0,"in_sample":false,"samples":2,"validation_samples":0,"validation_token_loss":null,"online_token_loss":7.044491767883301,"online_example_loss":7.044491767883301,"supervised_tokens":4} 
+empty reference 1  {"error":{"kind":"InvalidTrainingRow","message":"Expected audio and transcript","clip":"a.wav","operation":"train","manifest":"train.tsv","line":1}}
+wrong language 1  {"error":{"kind":"UnsupportedLanguage","message":"Unsupported language","clip":"a.wav","operation":"train","manifest":"train.tsv","line":1}}
+auto 1  {"error":{"kind":"UnsupportedLanguage","message":"Unsupported language","clip":"a.wav","operation":"train","manifest":"train.tsv","line":1}}
+alias 0 {"adapter":"adapter.safetensors","format":"safetensors","bytes":24848,"rank":8,"alpha":16,"epochs":1,"resume_epoch":0,"processed_this_run":1,"samples_seen":1,"encoder_cache_hits":0,"validation_overlaps":0,"in_sample":false,"samples":1,"validation_samples":0,"validation_token_loss":null,"online_token_loss":6.581244945526123,"online_example_loss":6.581244945526123,"supervised_tokens":2} 
+padded 0 {"adapter":"adapter.safetensors","format":"safetensors","bytes":24848,"rank":8,"alpha":16,"epochs":1,"resume_epoch":0,"processed_this_run":1,"samples_seen":1,"encoder_cache_hits":0,"validation_overlaps":0,"in_sample":false,"samples":1,"validation_samples":1,"validation_token_loss":0.4980335533618927,"online_token_loss":2.261016607284546,"online_example_loss":2.261016607284546,"supervised_tokens":11} 
+shifted 0 {"adapter":"adapter.safetensors","format":"safetensors","bytes":24848,"rank":8,"alpha":16,"epochs":1,"resume_epoch":0,"processed_this_run":1,"samples_seen":1,"encoder_cache_hits":0,"validation_overlaps":0,"in_sample":false,"samples":1,"validation_samples":1,"validation_token_loss":0.5180850625038147,"online_token_loss":2.261016607284546,"online_example_loss":2.261016607284546,"supervised_tokens":11} 
+silence 0 {"adapter":"adapter.safetensors","format":"safetensors","bytes":24848,"rank":8,"alpha":16,"epochs":1,"resume_epoch":0,"processed_this_run":1,"samples_seen":1,"encoder_cache_hits":0,"validation_overlaps":0,"in_sample":false,"samples":1,"validation_samples":1,"validation_token_loss":6.178901672363281,"online_token_loss":2.261016607284546,"online_example_loss":2.261016607284546,"supervised_tokens":11} 
+overlap flag alone 0 {"adapter":"adapter.safetensors","format":"safetensors","bytes":24848,"rank":8,"alpha":16,"epochs":1,"resume_epoch":0,"processed_this_run":1,"samples_seen":1,"encoder_cache_hits":0,"validation_overlaps":0,"in_sample":false,"samples":1,"validation_samples":0,"validation_token_loss":null,"online_token_loss":2.261016607284546,"online_example_loss":2.261016607284546,"supervised_tokens":11} 
+invalid seed 1  {"error":{"kind":"Overflow","message":"Overflow"}}
+checkpoint failed path 1  {"error":{"kind":"NotDir","message":"NotDir"}}
+completed cache disabled 1  {"error":{"kind":"IncompatibleCheckpoint","message":"IncompatibleCheckpoint"}}

@@ -1,0 +1,11 @@
+subset accepted
+unreadable accepted
+write only accepted
+executable ValueError
+missing tarball KeyError 1
+Verified zig-speech-recognition@0.1.28 from https://registry.pantry.dev
+mismatched version accepted 1
+Verified zig-speech-recognition@0.1.28 from https://registry.pantry.dev
+mismatched name accepted 1
+Verified zig-speech-recognition@0.1.28 from https://registry.pantry.dev
+wrong declared size accepted 1

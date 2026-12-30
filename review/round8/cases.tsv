@@ -1,0 +1,170 @@
+mask	Call me: 555-0123
+mask	Please ring 555 0199
+mask	Mobile: 07700 900123
+mask	fax: 555.1234
+mask	telephone number: 555-0100
+mask	Call +1 (202) 555-0110 ext. 123456789
+mask	Call +1 (202) 555-0110 ext 12 34
+mask	Call +1 (202) 555-0110 x 12 and 13
+mask	Phone 212.555.0101;ext=333
+mask	+1 202 555 0199 extension number 301
+mask	phone: (212) 555-0100, extension: 22
+mask	phone: (212) 555-0100 extn 99
+mask	phone: 212 555 0100 / 646 555 0101
+mask	Call 202-555-0100 202-555-0101 202-555-0102
+mask	phone (212) 555‑0100
+mask	Card 4111 1111 1111 1111 CVV 123
+mask	4111-1111-1111-1111 5555-5555-5555-4444
+mask	SSN: 123 45 6789. Born 4/1/1990.
+mask	My SSN is 1 2 3 4 5 6 7 8 9.
+mask	SSN 123–45–6789 or １２３－４５－６７８９
+mask	Card: ４１１１　１１１１　１１１１　１１１１
+mask	Total 123 456 7890 units
+mask	IP address is 192 dot 168 dot 1 dot 1
+mask	IP: 127 dot 0.0 dot 1
+mask	IPv4 192 dot 168 dot 0 dot 4
+mask	IP: 127 dot 0 dot 0 dot 1st
+mask	IP [2001:db8::1]:443
+mask	IP 10.0.0.1/24 and 01.02.03.04
+mask	email: a+b@x.io; other@x.io
+mask	email jane hyphen doe at example dot com
+mask	email a period b at example dot com
+mask	say first dot last @ example dot org
+mask	Email first underscore last@example.com
+mask	Email j o e at example dot com
+mask	Email Jane at example dot technology
+mask	Email jo at example dot io.
+mask	Email jane at example dot co dot nz
+mask	Email jane at example dot com. Bob will help.
+mask	Email jane at example dot com dot
+mask	Email 名字@例子.测试
+mask	メールはalice@example.comです
+mask	Email jane＠example．com
+mask	Email jane @ example . org
+mask	abc@example.com,def@example.com
+mask	Call Jo at work dot Tomorrow is good.
+mask	Review https://example.org?a=1&b=2.
+mask	Visit example.com/path or ftp://example.net/a
+mask	Open HTTPS : / / example.org/a?b=c
+mask	Born 31st of January 2020
+mask	Date of birth: 1 Jan. 2000
+mask	Born 12th September, 1980
+mask	Born Feb. 29, 2000
+mask	Born 02/29/1900
+mask	Born 31/12/2001
+mask	Born 1 May 2001st
+mask	Born May 2 20245
+mask	on March 3nd 2001
+mask	Call 555-0100. 2024 is a year.
+mask	Call (202) 555-0199 then at 2:30
+mask	She waited at home dot then left.
+split	Call +1 202 555 0123 extension number 	 456 please
+split	SSN 123 45 67	89 now
+split	Email first dot middle dot last at example dot co	 dot nz please
+split	DOB 29 February	 2000 today
+split	Birthday 26th September 	2000 today
+split	Call ２０２ ５５５ ０１	００ now
+split	IP address is 10 dot 0 dot 0 dot 	 1 now
+split	Email first underscore middle plus last at example dot domain dot co	 dot uk today
+en	-$0.50	minus fifty cents
+en	$-0.01	minus one cent
+en	- $3	minus three dollars
+en	$ - 3	minus three dollars
+en	£ -1.20	minus one pound twenty pence
+en	$0.05	five cents
+en	€0.02	two cents
+en	$01.01	one dollar and one cent
+en	$3.00 million	three million dollars
+en	$3.50 million	three million five hundred thousand dollars
+en	$0.5 million	five hundred thousand dollars
+en	1.5 million dollars	one million five hundred thousand dollars
+en	£1.2 billion	one billion two hundred million pounds
+en	$1.005	one dollar
+en	1.01 dollars	one dollar and one cent
+en	zero dollars and twenty five cents	$0.25
+en	zero pounds and a penny	£0.01
+en	1 penny	one pence
+en	one dollar and zero cents	$1
+en	$0.00	zero dollars
+en	5%	five per cent
+en	50 %	fifty percent
+en	-12.0%	minus twelve percent
+en	50km	50 kilometers
+en	one km	one kilometer
+en	2.5km	two point five kilometres
+en	A1 km	A1 kilometers
+en	Room one two	Room 12
+en	room one two three four	room 1234
+en	code one two three	code 123
+en	one oh one cats	101 cats
+en	in twenty oh five	in 2005
+en	in nineteen hundred	in 1900
+en	2024 was great	twenty twenty four was great
+en	it was 2024	it was twenty twenty four
+en	19 99	1999
+en	1/4, please	a quarter please
+en	3/4.	three quarters
+en	3/4/24	three quarters 24
+en	one and one half	1.5
+en	2 and a half	2.5
+en	half an hour	0.5 an hour
+en	one quarter of a dollar	0.25 of a dollar
+en	a quarter past three	0.25 past three
+en	one halfback	0.5 back
+en	minus one and a half	-1.5
+en	2 1/2	2.5
+en	20th century	twentieth century
+en	one hundred and first	101st
+en	a hundredth	100th
+en	twenty first	21st
+en	two hundred thousandth	200000th
+en	one millionth	1000000th
+en	zero hundred	0
+en	zero thousand	0
+en	one hundred thousand million	100000000000
+en	in 1,234.56	in twelve hundred thirty four point five six
+en	two point zero five billion	2050000000
+en	-0.05 million	-50000
+en	one point five thousand two hundred	1700
+en	one point five	1.50
+en	Dr. 9	Doctor 9
+en	Park Dr near here	Park doctor near here
+en	Mrs. Jones	Missus Jones
+en	Dr. O’Neil	doctor o'neil
+en	3+	3
+en	A+	A
+en	B+ blood	B positive blood
+en	2 + 3	2 3
+en	C#	C
+en	C++	C plus plus
+en	A & B and C	D
+en	rock & roll	rock and roll
+en	12:30 pm	12:30 p.m.
+en	e.g.	eg
+en	M.I.T.'s	MIT's
+en	U.S.-based	US based
+en	I. A.	IA
+en	wouldn't've	would not have
+en	must’ve	must have
+en	he'll	he will
+en	[ Music ]	
+en	[background   noise]	
+en	(silence)	
+en	[laughter)	
+en	[inaudible]	
+en	[noise]go	go
+en	one[noise]two	one two
+en	hello♪world	hello world
+en	♪♪	
+en	organising	organizing
+en	colorful	colourful
+en	aluminium	aluminum
+de	1.234,50	1234,5
+fr	1 234,50	1234,5
+fr	1 234,50	1234,5
+de	1.000	1000
+es	1,25	1.25
+tr	İSTANBUL	istanbul
+tr	ＩＳＴＡＮＢＵＬ	ıstanbul
+ar	١٫٥٪	1.5%
+en	1,000,000.10	1000000.1
