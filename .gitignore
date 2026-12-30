@@ -68,3 +68,5 @@ review/round4/allocations
 review/round4/ingress
 review/round4/zig-out
 review/streaming/before
+# Over the GitHub file limit. compare.zsh writes it and 3600.flac has the same samples.
+review/streaming/3600.wav

@@ -1,0 +1,1 @@
+{"task":"transcribe","language":"en","language_probability":1.0000,"duration":3600.000,"processing_ms":2839,"rtf":0.0008,"timings":{"vad_ms":397.56,"mel_ms":0.00,"encode_ms":0.00,"cross_kv_ms":0.00,"decode_ms":0.00,"align_ms":0.00,"diarize_ms":0.00,"draft_ms":0.00,"retry_ms":0.00,"other_ms":2441.96},"text":"","segments":[]}

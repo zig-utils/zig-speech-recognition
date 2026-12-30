@@ -1,0 +1,20 @@
+from pathlib import Path
+import subprocess,selectors
+model=str(Path.home()/'.cache/zig-speech-recognition/models/ggml-tiny.en-q8_0.bin')
+p=subprocess.Popen(['zig-out/bin/asr','transcribe','-m',model,'--live','-t','2','-l','en','-'], stdin=subprocess.PIPE,stdout=subprocess.PIPE)
+data=Path('review/streaming/68.wav').read_bytes()
+try:
+ cut=32*32000+44
+ for i in range(0,cut,1379):p.stdin.write(data[i:min(i+1379,cut)])
+ p.stdin.flush()
+ sel=selectors.DefaultSelector()
+ sel.register(p.stdout,selectors.EVENT_READ)
+ assert sel.select(25),'no output until EOF'
+ line=p.stdout.readline()
+ print('BEFORE EOF',line,flush=True)
+ assert line and p.poll() is None
+ out,_=p.communicate(data[cut:],timeout=60)
+ print('AFTER EOF',out)
+ assert p.returncode==0 and (line+out).count(b'Please call')==3
+finally:
+ if p.poll() is None: p.kill()
