@@ -471,6 +471,18 @@ pub const MoonshineModel = struct {
     pub const Window = struct {
         text: []u8,
         stop: enum { eos, limit, repetition },
+        token_count: usize = 0,
+        log_sum: f64 = 0,
+
+        fn append(a: std.mem.Allocator, first: Window, second: Window, budget: usize) !?Window {
+            if (first.token_count + second.token_count > budget) return null;
+            return .{
+                .text = try std.mem.join(a, " ", &.{ std.mem.trim(u8, first.text, " "), std.mem.trim(u8, second.text, " ") }),
+                .stop = .eos,
+                .token_count = first.token_count + second.token_count,
+                .log_sum = first.log_sum + second.log_sum,
+            };
+        }
     };
     const max_samples = 160000;
     const min_samples = 895;
@@ -499,7 +511,7 @@ pub const MoonshineModel = struct {
         return result.segments;
     }
 
-    const Recording = struct { segments: []Segment, duration_ms: u32 };
+    const Recording = struct { segments: []Segment, duration_ms: u32, segment_count: u32, inference_ms: f64, stats: transcriber.WindowStats, low_confidence_windows: u32 };
 
     pub fn transcribeSource(self: *const MoonshineModel, a: std.mem.Allocator, source: ingest.Source, pre: ingest.PreprocessOptions, bos: u32, eos: u32, budget: usize, threads: usize, output: transcriber.SegmentOutput) !Recording {
         if (output.callback_only and output.callback == null) return error.InvalidArgument;
@@ -514,7 +526,8 @@ pub const MoonshineModel = struct {
         try source.conditioned(a, pre, .{ .ctx = &stream, .write = WindowDecoder.write, .cancelled = output.cancelled });
         while (stream.pending.items.len != 0) try stream.advance();
         _ = try transcriber.publishSegments(a, &stream.segments, stream.published, true, output);
-        return .{ .duration_ms = @intCast(stream.cursor / 16), .segments = try stream.segments.toOwnedSlice(a) };
+        stream.stats.activity_without_text = stream.next_id == 0 and (stream.stats.short_samples > 0 or stream.stats.empty_samples > 0);
+        return .{ .segment_count = stream.next_id, .stats = stream.stats, .low_confidence_windows = stream.warnings, .inference_ms = @as(f64, @floatFromInt(stream.inference_ns)) / 1e6, .duration_ms = @intCast(stream.cursor / 16), .segments = try stream.segments.toOwnedSlice(a) };
     }
 
     const WindowScratch = struct {
@@ -542,6 +555,10 @@ pub const MoonshineModel = struct {
         output: transcriber.SegmentOutput,
         published: usize = 0,
         next_id: u32 = 0,
+        warnings: u32 = 0,
+        last_warning: ?u32 = null,
+        stats: transcriber.WindowStats = .{},
+        inference_ns: u64 = 0,
         a: std.mem.Allocator,
         model: *const MoonshineModel,
         bos: u32,
@@ -573,33 +590,355 @@ pub const MoonshineModel = struct {
             self.pending.items.len = tail.len;
         }
 
+        // Reject sustained stationary tones or broadband noise. Ignore edge
+        // frames, which may contain a DC-removal transient.
+        fn stationary(pcm: []const f32) bool {
+            if (pcm.len < 3200) return false;
+            // Reject sparse electrical clicks with almost no sustained
+            // signal. Actual voiced or musical frames contain many samples.
+            const peak = @max(std.mem.max(f32, pcm), -std.mem.min(f32, pcm));
+            var occupied: usize = 0;
+            for (pcm) |v| {
+                if (@abs(v) > peak * 0.2) occupied += 1;
+            }
+            if (occupied < pcm.len / 500) return true;
+            // When a stream is quiet between impulses, measure the occupied
+            // frames as well. Resampling can spread a click over many samples.
+            var occupied_frames: usize = 0;
+            var index: usize = 0;
+            while (index + 160 <= pcm.len) : (index += 160) {
+                const frame = pcm[index..][0..160];
+                if (std.mem.max(f32, frame) - std.mem.min(f32, frame) > peak * 0.02) occupied_frames += 1;
+            }
+            if (occupied_frames * 10 < pcm.len / 160) return true;
+            // Reject a single decaying impulse with no sustained release.
+            // Require four complete energy blocks before testing stationarity.
+            if (occupied_frames <= 6 and occupied * 24 < pcm.len) return true;
+            if (pcm.len < 8000) return false;
+            var lo: f32 = std.math.inf(f32);
+            var hi: f32 = 0;
+            var at: usize = 1600;
+            while (at + 1600 <= pcm.len) : (at += 1600) {
+                var energy: f32 = 0;
+                for (pcm[at..][0..1600]) |v| energy += v * v;
+                lo = @min(energy, lo);
+                hi = @max(energy, hi);
+            }
+            return hi <= lo * (if (pcm.len < 16000) @as(f32, 1.03) else 1.45);
+        }
+
+        test "a click, pop or steady chord cannot become a short command" {
+            var pcm: [8000]f32 = @splat(0);
+            pcm[100] = 0.5;
+            try std.testing.expect(stationary(&pcm));
+            for (&pcm, 0..) |*x, i| {
+                const t: f32 = @floatFromInt(i);
+                x.* = @sin(0.08 * t) * @exp(-t / 130);
+            }
+            try std.testing.expect(stationary(&pcm));
+            for (&pcm, 0..) |*x, i| {
+                const t: f32 = @as(f32, @floatFromInt(i)) * std.math.pi / 8000;
+                x.* = (@sin(220 * t) + @sin(277 * t) + @sin(330 * t)) * 0.1;
+            }
+            try std.testing.expect(stationary(&pcm));
+            @memset(pcm[3200..], 0);
+            try std.testing.expect(!stationary(&pcm));
+        }
+        fn matchesClause(first: []const u8, rest: []const u8, count: usize) bool {
+            const delimiters = " .,?!\r\n\t";
+            var head = std.mem.tokenizeAny(u8, first, delimiters);
+            const word = head.next() orelse return false;
+            if (head.next() != null) return false;
+            var tail = std.mem.tokenizeAny(u8, rest, delimiters);
+            // The last onset starts a longer clause with the same word.
+            for (1..count) |_| if (!std.ascii.eqlIgnoreCase(word, tail.next() orelse return false)) return false;
+            return !std.ascii.eqlIgnoreCase(word, tail.next() orelse return false);
+        }
+
+        // A split at the end of a pause can leave the next word with too
+        // little left context. Decode the two sides with their own margins,
+        // keeping only words the model actually emitted on each side.
+        fn recoverClause(self: *WindowDecoder, pcm: []const f32, starts: []const usize) !?Window {
+            const a = self.a;
+            var buf: std.ArrayList(f32) = .empty;
+            defer buf.deinit(a);
+            try buf.appendNTimes(a, 0, 160 -| starts[0]);
+            try buf.appendSlice(a, pcm[0..starts[1]]);
+            const first = try self.attempt(buf.items, true);
+            defer a.free(first.text);
+            if (first.stop != .eos) return null;
+            buf.clearRetainingCapacity();
+            try buf.appendNTimes(a, 0, 1600);
+            const rest = pcm[starts[1]..];
+            try buf.appendSlice(a, rest[0..transcriber.speechEnd(rest, false)]);
+            const second = try self.attempt(buf.items, true);
+            defer a.free(second.text);
+            if (second.stop != .eos or !matchesClause(first.text, second.text, starts.len)) return null;
+            return Window.append(a, first, second, self.budget);
+        }
+
+        // A failed long regular opening can lose its first attack at a
+        // window split. Compare the first run with the last beat followed
+        // by its own clause. Accept only agreement on all measured beats.
+        // Only reuse the opening of a loop if it contains one complete
+        // copy per measured attack. At most one copy can overlap the
+        // independently decoded closing request. Never invent missing words.
+        fn verifiedPrefix(text: []const u8, tail: []const u8, attacks: usize) ?[]const u8 {
+            const delims = " .,?!\r\n\t";
+            var suffix = std.mem.tokenizeAny(u8, tail, delims);
+            const word = suffix.next() orelse return null;
+            const next = suffix.next() orelse return null;
+            if (std.ascii.eqlIgnoreCase(next, word)) return null;
+            var it = std.mem.tokenizeAny(u8, text, delims);
+            for (0..attacks) |_| if (!std.ascii.eqlIgnoreCase(it.next() orelse return null, word)) return null;
+            const end = it.index;
+            if (it.next()) |extra| {
+                if (!std.ascii.eqlIgnoreCase(extra, word) or it.next() != null) return null;
+            }
+            return text[0..end];
+        }
+
+        fn recoverOpening(self: *WindowDecoder, pcm: []const f32, loop: Window) !?Window {
+            if (!transcriber.rhythmicPhrase(pcm)) return null;
+            const a = self.a;
+            var starts: [10]usize = undefined;
+            var ends: [10]usize = undefined;
+            var n: usize = 0;
+            var i: usize = 0;
+            while (i + 160 <= pcm.len) : (i += 160) {
+                const frame = pcm[i..][0..160];
+                if (std.mem.max(f32, frame) - std.mem.min(f32, frame) < 0.0012) continue;
+                if (n == 0 or i - ends[n - 1] >= 1600) {
+                    if (n == starts.len) return null;
+                    starts[n] = i;
+                    n += 1;
+                }
+                ends[n - 1] = i + 160;
+            }
+            if (n < 5 or n > 6) return null;
+            if (ends[n - 1] - starts[n - 1] > ends[0] - starts[0]) {
+                const cut = (starts[n - 1] + ends[n - 2]) / 2;
+                const tail = try self.attempt(pcm[cut..], true);
+                defer a.free(tail.text);
+                if (tail.stop == .eos and loop.token_count + tail.token_count <= self.budget) {
+                    if (verifiedPrefix(loop.text, tail.text, n - 1)) |prefix| {
+                        // The loop's scores include an unpublished token.
+                        return .{ .stop = .eos, .text = try std.mem.concat(a, u8, &.{ prefix, ". ", std.mem.trim(u8, tail.text, " ") }) };
+                    }
+                }
+            }
+            if (n == 6 or ends[0] - starts[0] < 7680) return self.recoverClause(pcm, starts[0..n]);
+            var buf: std.ArrayList(f32) = .empty;
+            defer buf.deinit(a);
+            // Use half of a gap-compressed window to avoid conditioning on
+            // the next command. Reject any cut outside the third release.
+            var release: usize = 0;
+            for (0..n) |k| {
+                if (k != 0) try buf.appendNTimes(a, 0, if (k + 1 == n) 640 else 320);
+                try buf.appendSlice(a, pcm[starts[k]..ends[k]]);
+                if (k == 2) release = buf.items.len;
+            }
+            const cut = buf.items.len / 2;
+            if (cut > release or release - cut > 2560) return null;
+            const first = try self.attempt(buf.items[0..cut], true);
+            defer a.free(first.text);
+            if (first.stop != .eos) return null;
+            const delimiters = " .,?!\r\n\t";
+            var it = std.mem.tokenizeAny(u8, first.text, delimiters);
+            const word = it.next() orelse return null;
+            for (0..2) |_| if (!std.ascii.eqlIgnoreCase(word, it.next() orelse return null)) return null;
+            if (it.next() != null) return null;
+            buf.clearRetainingCapacity();
+            try buf.appendNTimes(a, 0, 2400);
+            try buf.appendSlice(a, pcm[starts[3]..ends[3]]);
+            try buf.appendNTimes(a, 0, 1280);
+            try buf.appendSlice(a, pcm[starts[4]..ends[4]]);
+            const second = try self.attempt(buf.items, true);
+            defer a.free(second.text);
+            if (second.stop != .eos) return null;
+            var tail = std.mem.tokenizeAny(u8, second.text, delimiters);
+            if (!std.ascii.eqlIgnoreCase(word, tail.next() orelse return null) or std.ascii.eqlIgnoreCase(word, tail.next() orelse return null)) return null;
+            return Window.append(a, first, second, self.budget);
+        }
+
+        test "complete rhythmic phrase is not split at its first internal gap" {
+            var samples: [72000]f32 = @splat(0);
+            for ([_]usize{ 0, 9000, 18000, 27000, 36000, 62000 }, 0..) |start, i| {
+                for (samples[start..][0..if (i == 4) @as(usize, 13000) else 5400], 0..) |*x, j| x.* = if (j % 2 == 0) 0.04 else -0.04;
+            }
+            try std.testing.expectEqual(null, openingEnd(samples[0..54000]));
+            const cut = openingEnd(&samples).?;
+            try std.testing.expect(cut > 49000 and cut < 62000);
+        }
+
+        fn attempt(self: *WindowDecoder, samples: []const f32, retry: bool) !Window {
+            self.stats.decoded_samples += samples.len;
+            self.stats.retry_count +|= @intFromBool(retry);
+            return self.model.decodeInto(self.a, samples, self.bos, self.eos, self.budget, self.threads, &self.scratch, self.output.cancelled);
+        }
+        // Look for a *complete* repeated phrase followed by a separate
+        // answer. Analysing both turns as one destroys the pulse pattern.
+        // Keep the original clock, including all but 10 ms of the gap.
+        fn openingEnd(samples: []const f32) ?usize {
+            if (samples.len < 22000 + 6400 + min_samples) return null;
+            const threshold = @max(0.00015, @min(0.0012, (std.mem.max(f32, samples) - std.mem.min(f32, samples)) * 0.01));
+            var last: usize = 0;
+            var i: usize = 0;
+            while (i + 160 <= samples.len) : (i += 160) {
+                const b = samples[i..][0..160];
+                if (std.mem.max(f32, b) - std.mem.min(f32, b) < threshold) continue;
+                if (last >= 18000 and i - last >= 6400 and samples.len - i >= min_samples and transcriber.rhythmicPhrase(samples[0..last])) return i - 160;
+                last = i + 160;
+            }
+            return null;
+        }
+
+        fn transient(pcm: []const f32) bool {
+            const start = pcm[0..1600];
+            const rest = pcm[1600..6400];
+            if (std.mem.max(f32, start) - std.mem.min(f32, start) <= 0.12 or std.mem.max(f32, rest) - std.mem.min(f32, rest) >= 0.0012) return false;
+            var busy: usize = 0;
+            for (0..10) |i| {
+                const block = start[i * 160 ..][0..160];
+                if (std.mem.max(f32, block) - std.mem.min(f32, block) >= 0.0012) busy += 1;
+            }
+            return busy <= 3;
+        }
+        test "an isolated impulse cannot erase a sustained onset or a second syllable" {
+            var pcm: [6400]f32 = @splat(0);
+            pcm[100] = 0.8;
+            try std.testing.expect(transient(&pcm));
+            pcm[1700] = 0.05;
+            try std.testing.expect(!transient(&pcm));
+            pcm[1700] = 0;
+            for (1..7) |i| pcm[i * 160] = 0.1;
+            try std.testing.expect(!transient(&pcm));
+        }
         fn advance(self: *WindowDecoder) !void {
             if (self.output.cancelled) |flag| if (flag.load(.acquire)) return error.Cancelled;
             var limit: usize = max_samples;
+            var retried = false;
+            // Preserve the original onset context when a loop forces a
+            // narrower first window that no longer includes the full run.
+            const opening_end = openingEnd(self.pending.items);
+            const pulsed = opening_end != null or transcriber.hasPulsedOpening(self.pending.items);
             while (true) {
-                const size = boundary(self.pending.items, limit);
+                const candidate = if (opening_end) |cut| if (cut <= limit) cut else boundary(self.pending.items, limit) else boundary(self.pending.items, limit);
+                const pending = self.pending.items[0..candidate];
+                // Separate a short isolated transient from sustained speech. A
+                // click must not set the occupancy threshold for the next phrase.
+                if (candidate > 12800) {
+                    if (transient(pending)) {
+                        self.stats.discard(.transient, self.cursor, 6400);
+                        return self.consume(6400, try std.math.add(usize, self.cursor, 6400));
+                    }
+                }
+                const turn = if (transcriber.isolatedTurnWithPad(pending, 160)) |cut| (if (self.cursor == 0 and cut < 12800 and pending.len - cut > 24000) @as(?usize, null) else cut) else null;
+                const size = if (transcriber.rhythmicPhrase(pending)) candidate else turn orelse transcriber.acousticTurn(pending) orelse candidate;
                 const end = try std.math.add(usize, self.cursor, size);
                 if (end / 16 > std.math.maxInt(u32)) return error.StreamTooLong;
                 // The acoustic window may be shorter than the input span.
                 // Consume its silence on the recording clock without asking
                 // the language model to invent a transcript for padding.
-                const active = transcriber.speechEnd(self.pending.items[0..size], false);
-                if (active == 0) return self.consume(size, end);
-                const result = try self.model.decodeInto(self.a, self.pending.items[0..active], self.bos, self.eos, self.budget, self.threads, &self.scratch, self.output.cancelled);
+                var active = transcriber.speechEnd(self.pending.items[0..size], self.cursor != 0);
+                // Long added silence changes the final convolution frame
+                // and the tail used for recovery. Keep 190 ms of release.
+                if (pulsed and active < size and active >= 3840) active -= 800;
+                if (active == 0) {
+                    self.stats.discard(.silent, self.cursor, size);
+                    return self.consume(size, end);
+                }
+                if (@import("../audio/vad.zig").singleCarrier(self.pending.items[0..active]) or stationary(self.pending.items[0..active])) {
+                    self.stats.discard(.stationary, self.cursor, size);
+                    return self.consume(size, end);
+                }
+                var onset: usize = 0;
+                while (onset + 160 <= active) : (onset += 160) {
+                    const frame = self.pending.items[onset..][0..160];
+                    if (std.mem.max(f32, frame) - std.mem.min(f32, frame) >= 0.0006) break;
+                }
+                const lead = onset;
+                onset = if (onset == active or onset + 160 > active) 0 else onset -| 3200;
+                if (active - onset < min_samples and self.cursor != 0) {
+                    self.stats.discard(.short, self.cursor, size);
+                    return self.consume(size, end);
+                }
+                const start_ns = transcriber.monotonicNs();
+                // Match the 10 ms left context retained by isolatedTurnWithPad.
+                // Synthetic context affects inference only, never timestamps.
+                // Trim excess digital lead only. Keep real room tone and
+                // recording timestamps intact for a pulsed opening.
+                const opening = pulsed;
+                if (opening and lead > 1600 and std.mem.allEqual(f32, pending[0 .. lead - 1600], 0)) onset = lead - 1600;
+                const input = self.pending.items[onset..active];
+                // Repeated attacks need more context than a single command.
+                // Only supply missing silence, never shift recording time.
+                const pad: usize = if (pulsed) 1600 -| lead else if (self.cursor != 0 or onset != 0) 0 else if (active <= 16800) 160 else 0;
+                const anchored = if (pad != 0)
+                    try std.mem.concat(self.a, f32, &.{ (@as([1600]f32, @splat(0)))[0..pad], input })
+                else
+                    null;
+                defer if (anchored) |buf| self.a.free(buf);
+                var result = try self.attempt(anchored orelse input, retried);
+
+                if (result.stop == .repetition and pulsed) {
+                    errdefer self.a.free(result.text);
+                    if (try self.recoverOpening(input, result)) |recovered| {
+                        self.stats.recoveries +|= 1;
+                        self.a.free(result.text);
+                        result = recovered;
+                        // Every recovery path checks the same word on both sides of a split.
+                        self.stats.confirmed_openings +|= 1;
+                    } else self.stats.disputed_openings +|= 1;
+                }
+                const check_count = result.stop == .eos and !pulsed and transcriber.connectedRunWarning(pending[0..size], result.text);
+                if (check_count and input.len + 1280 <= max_samples) {
+                    errdefer self.a.free(result.text);
+                    // Change inference context only. Never remove a word solely
+                    // because the acoustic envelope has fewer peaks.
+                    const alternate = try std.mem.concat(self.a, f32, &.{ &@as([1280]f32, @splat(0)), input });
+                    defer self.a.free(alternate);
+                    const vote = try self.attempt(alternate, true);
+                    var adopted = false;
+                    defer if (!adopted) self.a.free(vote.text);
+                    self.stats.connected_checks +|= 1;
+                    if (vote.stop == .eos and transcriber.supportedCorrection(pending[0..size], result.text, vote.text)) {
+                        self.a.free(result.text);
+                        result = vote;
+                        adopted = true;
+                        self.stats.connected_repairs +|= 1;
+                    }
+                }
+                self.inference_ns += transcriber.monotonicNs() -| start_ns;
                 if (result.stop != .eos) {
                     self.a.free(result.text);
                     if (size < 2 * min_samples) return if (result.stop == .limit) error.TokenLimitReached else error.RepetitionLoop;
+                    retried = true;
                     limit = size / 2;
                     continue;
                 }
                 if (result.text.len > 0) {
+                    // Count an unresolved loop once, even if several window
+                    // reductions were needed before the first publication.
+                    const score: f32 = if (result.token_count == 0) 0 else @floatCast(result.log_sum / @as(f64, @floatFromInt(result.token_count)));
+                    var reasons: u16 = 0;
+                    if (retried) reasons |= transcriber.Warning.retry;
+                    if (result.token_count == 0 or score < -0.65) reasons |= transcriber.Warning.acoustic;
+                    if (if (pulsed) transcriber.rhythmMismatch(pending[0..size], result.text) else transcriber.connectedRunWarning(pending[0..size], result.text)) reasons |= transcriber.Warning.rhythm;
+                    if (reasons != 0) {
+                        self.warnings +|= 1;
+                        self.stats.warn(&self.last_warning, @intCast((self.cursor + onset) / 16), @intCast((self.cursor + active) / 16));
+                    }
                     {
                         errdefer self.a.free(result.text);
-                        try self.segments.append(self.a, .{ .id = self.next_id, .start_ms = @intCast(self.cursor / 16), .end_ms = @intCast((self.cursor + active) / 16), .text = result.text });
+                        try self.segments.append(self.a, .{ .id = self.next_id, .warning_flags = reasons, .confidence_available = result.token_count > 0, .avg_logprob = score, .start_ms = @intCast((self.cursor + onset) / 16), .end_ms = @intCast((self.cursor + active) / 16), .text = result.text });
                     }
                     self.next_id += 1;
                     self.published = try transcriber.publishSegments(self.a, &self.segments, self.published, false, self.output);
-                } else self.a.free(result.text);
+                } else {
+                    self.stats.discard(.empty, self.cursor, size);
+                    self.a.free(result.text);
+                }
                 return self.consume(size, end);
             }
         }
@@ -682,6 +1021,7 @@ pub const MoonshineModel = struct {
         scratch.decoder.?.cancelled = cancel;
         const decoder_mod = @import("../decode/decoder.zig");
         var cur_tok = bos_token;
+        var log_sum: f64 = 0;
         for (0..budget) |_| {
             try check(cancel);
             try self.decodeStepWithWorkspace(&scratch.decoder.?, cur_tok, &scratch.cross.?, &scratch.causal.?, logits, n_threads);
@@ -706,6 +1046,13 @@ pub const MoonshineModel = struct {
                 stop = .eos;
                 break;
             }
+            // Log probability of the selected token. Center on the maximum
+            // before exponentiation and omit the unprinted EOS token.
+            if (!std.math.isFinite(best_val)) return error.NonFiniteLogits;
+            var denom: f64 = 0;
+            for (logits) |logit| denom += @exp(logit - best_val);
+            if (!std.math.isFinite(denom) or denom < 1) return error.NonFiniteLogits;
+            log_sum -= @log(denom);
             try generated.append(allocator, best_id);
             if (decoder_mod.hasRepetitionLoop(generated.items)) {
                 stop = .repetition;
@@ -714,7 +1061,7 @@ pub const MoonshineModel = struct {
             cur_tok = best_id;
         }
         try check(cancel);
-        return .{ .text = try self.tokenizer.decode(allocator, generated.items), .stop = stop };
+        return .{ .text = try self.tokenizer.decode(allocator, generated.items), .stop = stop, .token_count = generated.items.len, .log_sum = log_sum };
     }
 };
 
@@ -1073,4 +1420,37 @@ test "Moonshine requires configured projection shapes and compatible heads" {
     try std.testing.expectEqual(32, (try c.resolve()).rotary_dim);
     c.decoder_num_attention_heads = 7;
     try std.testing.expectError(error.InvalidModel, c.resolve());
+}
+
+test "sparse impulses are distinct from quiet modulated audio" {
+    var signal: [32000]f32 = @splat(0);
+    for (0..10) |i| {
+        signal[i * 3200] = 0.3;
+        signal[i * 3200 + 1] = -0.3;
+    }
+    try std.testing.expect(MoonshineModel.WindowDecoder.stationary(&signal));
+    for (&signal, 0..) |*sample, i| {
+        const level: f32 = if (i / 1600 % 2 == 0) 0.0008 else 0.002;
+        sample.* = if (i % 80 < 40) level else -level;
+    }
+    try std.testing.expect(!MoonshineModel.WindowDecoder.stationary(&signal));
+}
+
+test "recovered clause requires the same word on each onset and a distinct continuation" {
+    const match = MoonshineModel.WindowDecoder.matchesClause;
+    try std.testing.expect(match("Go.", "Go, go, go. Go home.", 5));
+    try std.testing.expect(!match("No.", "Go, go, go. Go home.", 5));
+    try std.testing.expect(!match("Go.", "Go, go, go. Go go home.", 5));
+    try std.testing.expect(!match("Go.", "Go, go. Go home.", 5));
+    try std.testing.expect(!match("Go.", "Go, go, go, go.", 5));
+    try std.testing.expect(!match("Go. Go.", "Go, go, go. Go home.", 5));
+}
+
+test "a loop cannot manufacture an opening or change a closing command" {
+    const prefix = MoonshineModel.WindowDecoder.verifiedPrefix;
+    try std.testing.expectEqualStrings("Go, go, go, go", prefix("Go, go, go, go, go", "Go home.", 4).?);
+    try std.testing.expectEqual(null, prefix("Go go go", "Go home.", 4));
+    try std.testing.expectEqual(null, prefix("Go go go go go go", "Go home.", 4));
+    try std.testing.expectEqual(null, prefix("Go go go go", "Don't go.", 4));
+    try std.testing.expectEqual(null, prefix("Go go go go", "Go go home.", 4));
 }
