@@ -1,0 +1,12 @@
+[
+  {"name":"log-mel 5s 80bins","mean":1277493.77,"stddev":1059215.42,"min":307375,"max":9128625,"p50":866625,"p75":1483833,"p99":5232667,"ops_per_sec":782.78,"iterations":784},
+  {"name":"vad 5s spectral","mean":62357.19,"stddev":121100.83,"min":25042,"max":3197833,"p50":25709,"p75":71792,"p99":508833,"ops_per_sec":16036.64,"iterations":10000},
+  {"name":"sgemm 64x384x384","mean":619581.84,"stddev":831218.44,"min":220917,"max":17196875,"p50":411333,"p75":669292,"p99":3809875,"ops_per_sec":1613.99,"iterations":1616},
+  {"name":"vocabulary q8_0 51865x384","mean":1259631.73,"stddev":842234.35,"min":233333,"max":5538541,"p50":1018042,"p75":1551000,"p99":4211709,"ops_per_sec":793.88,"iterations":794},
+  {"name":"hot matvec q8_0 384x384","mean":9601.82,"stddev":56720.76,"min":3041,"max":4102625,"p50":8875,"p75":9000,"p99":59917,"ops_per_sec":104146.90,"iterations":10000},
+  {"name":"matvec q4_0 384x384","mean":10019.34,"stddev":30343.58,"min":4166,"max":1713875,"p50":11750,"p75":11875,"p99":31416,"ops_per_sec":99806.93,"iterations":10000},
+  {"name":"matmul4x4 q8_0 sdot","mean":14332.39,"stddev":33681.29,"min":7209,"max":1804958,"p50":7417,"p75":20708,"p99":68709,"ops_per_sec":69772.06,"iterations":10000},
+  {"name":"matmul4x4 q5_0 sdot","mean":21878.18,"stddev":31563.38,"min":12708,"max":1236791,"p50":12834,"p75":34958,"p99":104667,"ops_per_sec":45707.65,"iterations":10000},
+  {"name":"gelu simd 98k mt","mean":570280.50,"stddev":543507.56,"min":55583,"max":4789417,"p50":393125,"p75":685667,"p99":2761291,"ops_per_sec":1753.52,"iterations":1754},
+  {"name":"flash-attn 64x150 h6 d64","mean":815838.73,"stddev":658326.75,"min":277833,"max":13019958,"p50":661917,"p75":934125,"p99":2713750,"ops_per_sec":1225.73,"iterations":1226}
+]
