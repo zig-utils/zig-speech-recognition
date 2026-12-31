@@ -125,7 +125,11 @@ punctuation. Code switching does not change this rule:
 - Confirmed words are never sent twice. When a later hypothesis respells
   them (`matas` to `matakas`) or splits one (`nangahimbawa` to
   `nangang himbawa`), the stream lines the new text up with what it already
-  confirmed and continues after it.
+  confirmed and continues after it. A merged pair (`na ang` to `naang`)
+  no longer anchors on an earlier `ang` and repeats half the sentence.
+- When the confirmed text primes the model to skip ahead and write a
+  phrase of three or more words twice, the span is decoded again without
+  that history, and the stream keeps the reading that does not repeat.
 - A short clip that Whisper reads back in a loop at the end of the stream
   keeps its first reading, and a loop in a span under half a second keeps
   its first copy, so the stream finishes instead of failing with
@@ -143,10 +147,10 @@ punctuation. Code switching does not change this rule:
 
 With fixed endpoints, also splitting at short replies scored 42.42% on the
 Cebuano set. Offline decoding of the same clips scores 37.98% and 28.98%.
-The shipped two-epoch Cebuano adapter streams at 40.28% with fixed
-endpoints (36.91% offline). It improves 9 clips and worsens 8, and two of
-the worse clips repeat a phrase across a commit boundary, which accounts
-for the difference.
+The shipped two-epoch Cebuano adapter streams at 37.21% with fixed
+endpoints (36.91% offline), and `fil_ph` without an adapter at 33.61%.
+Before the two repeat fixes above they scored 40.28% and 33.74%; the fixes
+improved 3 Cebuano clips and 1 Filipino clip and worsened none.
 
 ## Benchmarking on Apple Silicon
 

@@ -633,6 +633,17 @@ pub const StreamSession = struct {
             const fresh = try decoder.decodeWithScratch(self.allocator, self.model, cross_kv, dur_ms, dec_opts, &self.dec_scratch);
             res.deinit(self.allocator);
             res = fresh;
+        } else if (self.prompt_tokens.items.len != 0 and repeatedPhrase(res.text)) {
+            // The confirmed text can prime the model to skip the next words
+            // and write a phrase twice. Keep the unprimed reading if it differs.
+            const initial = self.opts.decode.prompt_tokens;
+            dec_opts.prompt_tokens = initial[initial.len -| self.model.hparams.n_text_ctx / 2 ..];
+            const fresh = try decoder.decodeWithScratch(self.allocator, self.model, cross_kv, dur_ms, dec_opts, &self.dec_scratch);
+            if (fresh.incomplete() or fresh.text.len == 0 or repeatedPhrase(fresh.text)) fresh.deinit(self.allocator) else {
+                self.prompt_tokens.clearRetainingCapacity();
+                res.deinit(self.allocator);
+                res = fresh;
+            }
         }
         if (mode == .expanded and dec_opts.beam_size > 1 and transcriber.rhythmMismatch(pcm[context..], res.text)) {
             // Compare alternate constraints on the same encoded speech.
@@ -1123,6 +1134,9 @@ fn alignedSuffix(prefix: []const u8, text: []const u8) []const u8 {
         if (second > 0 and std.ascii.eqlIgnoreCase(std.mem.trim(u8, text[0..first], " .,!?"), std.mem.trim(u8, text[first .. first + second], " .,!?"))) return afterUnits(text, count);
     }
     if (length == 0) return fuzzySuffix(words[0..n], text, begin -| 32, count) orelse text;
+    // One shared word far from the boundary is usually a coincidence, as
+    // when "na ang" is rewritten "naang" and an earlier "ang" matches.
+    if (length == 1 and distance > 2) return fuzzySuffix(words[0..n], text, begin -| 32, count) orelse best;
     return best;
 }
 
@@ -1234,6 +1248,35 @@ fn repeatedTranscript(tokens: []const u32, dur_ms: u32) ?usize {
         if (!std.mem.eql(u32, tokens[at .. at + n], tokens[0..n])) return null;
     }
     return n;
+}
+
+/// True when the text ends with a phrase of three or more words written
+/// twice in a row ("ang 1967 mid-Swar ang 1967 mid-Swar"), ignoring case and
+/// punctuation. Shorter repeats are often real speech ("sige sige").
+fn repeatedPhrase(text: []const u8) bool {
+    var words: [96][]const u8 = undefined;
+    var n: usize = 0;
+    var rest = text;
+    while (rest.len != 0) {
+        const end = nextUnit(rest);
+        const word = std.mem.trim(u8, rest[0..end], " .,!?");
+        rest = rest[end..];
+        if (word.len == 0) continue;
+        if (n == words.len) {
+            std.mem.copyForwards([]const u8, words[0 .. n - 1], words[1..n]);
+            n -= 1;
+        }
+        words[n] = word;
+        n += 1;
+    }
+    var k: usize = 3;
+    outer: while (k * 2 <= n) : (k += 1) {
+        for (words[n - k .. n], words[n - 2 * k .. n - k]) |x, y| {
+            if (!std.ascii.eqlIgnoreCase(x, y)) continue :outer;
+        }
+        return true;
+    }
+    return false;
 }
 
 fn isCandidateList(language: ?[]const u8) bool {
@@ -1374,7 +1417,17 @@ test "stream aligns insertions, deletions, and repeated words" {
     try std.testing.expectEqualStrings(" ng liyon ay", alignedSuffix("I'm Ang mga pride", "Ang mga ride ng liyon ay"));
     try std.testing.expectEqualStrings(" na", alignedSuffix("ting nangahimbawa", "ting nangang himbawa na"));
     try std.testing.expectEqualStrings(" na", alignedSuffix("lupa in at", "lupain at na"));
+    // A merged final pair does not anchor on an earlier copy of its word.
+    try std.testing.expectEqualStrings(" yota, tobihangin ugalayong.", alignedSuffix(
+        "Si Aris Total sa kapilosopo adunay tiyo rang teoria nga ang tanan kay binuhat sa usa ka kombin na siya sa usa daghahan pa sa upat ka elemento, pao ka na ang",
+        "Si Aris Total sa Kapilosopo adon nai teorang teoria nga ang tanan kay binuhat sa usa ka kombinasyong sa usa, daghahan pa sa upat ka elemento, pao ka naang yota, tobihangin ugalayong.",
+    ));
     try std.testing.expectEqual(@as(u32, 2), closeness("matas", "matakas"));
+    try std.testing.expect(repeatedPhrase("Ang 1967 mid-Swar ang 1967 mid-Swar"));
+    try std.testing.expect(repeatedPhrase("sa mga utlanan. Ang 1967 mid-Swar, ang 1967 mid-Swar."));
+    try std.testing.expect(!repeatedPhrase("sa wala pa ang 1967 mid-Swar."));
+    try std.testing.expect(!repeatedPhrase("sige sige nga nga"));
+    try std.testing.expect(!repeatedPhrase(""));
     try std.testing.expectEqual(@as(u32, 2), closeness("Niño", "nino"));
     try std.testing.expectEqual(@as(u32, 1), closeness("nangahimbawa", "nanganghimbawa"));
     try std.testing.expectEqual(mismatch, closeness("we", "new"));
