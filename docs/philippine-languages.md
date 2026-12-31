@@ -138,11 +138,15 @@ punctuation. Code switching does not change this rule:
 
 | `small`, 25 clips, streamed | Adaptive endpoint | Fixed endpoint |
 | --- | ---: | ---: |
-| `ceb_ph`, Cebuano adapter | 45.33% | 38.90% |
+| `ceb_ph`, one-epoch Cebuano adapter | 45.33% | 38.90% |
 | `fil_ph`, no adapter | 39.05% | 33.74% |
 
 With fixed endpoints, also splitting at short replies scored 42.42% on the
 Cebuano set. Offline decoding of the same clips scores 37.98% and 28.98%.
+The shipped two-epoch Cebuano adapter streams at 40.28% with fixed
+endpoints (36.91% offline). It improves 9 clips and worsens 8, and two of
+the worse clips repeat a phrase across a commit boundary, which accounts
+for the difference.
 
 ## Benchmarking on Apple Silicon
 
@@ -227,7 +231,8 @@ vary between runs, so they are given as ranges:
 `large-v3-turbo` is the most accurate model for both languages, and `small`
 is the fastest one that is still usable. Cebuano stays far behind Filipino on
 every model because Whisper has no Cebuano training label. A LoRA adapter
-trained on FLEURS (below) brings `small` to 37.83% on the same clips.
+trained on FLEURS (below) brings `small` to 36.91% on the same clips
+(50.08% without it on the current build).
 
 Multilingual models with a shallow decoder (`tiny`, `base` and
 `large-v3-turbo`, under 12 decoder layers) always encode the full 30 s window. Trimming it to the
@@ -300,27 +305,33 @@ To train your own:
 ```bash
 bun scripts/ph-bench.ts prepare --download --split train --configs ceb_ph
 # writes bench/ph/data/ceb_ph.train.tsv, skipping the 16 clips over 30 s
-asr train -m small -l ceb --manifest bench/ph/data/ceb_ph.train.tsv -o adapters/ceb-small.safetensors --epochs 1 -t 8
+asr train -m small -l ceb --manifest bench/ph/data/ceb_ph.train.tsv -o adapters/ceb-small.safetensors --epochs 2 -t 8 --shuffle-seed 7
 ```
 
-One epoch over 3,243 clips (a 29.9 s cutoff; the script now keeps 3,245) took 67 minutes on the M2 Pro (1.2 s per clip,
-1.6 GB peak) and produced a 49 KB adapter. On the first 100 FLEURS test
-clips with `-l ceb`:
+Two epochs over 3,245 clips took 118 minutes on the M2 Pro (1.1 s per clip
+per epoch, 1.3 GB peak) and produced a 49 KB adapter. On the first 100
+FLEURS test clips with `-l ceb`, all measured on the same build:
 
 | Adapter | WER | CER | S/I/D |
 | --- | ---: | ---: | --- |
-| none | 50.31% | 14.74% | 1041/106/164 |
-| 200 clips, 1 epoch | 42.75% | 12.76% | 855/95/164 |
-| 3,243 clips, 1 epoch | 38.26% | 11.70% | 748/144/105 |
+| none | 49.46% | 14.19% | 1041/87/161 |
+| 3,243 clips, 1 epoch (first release) | 38.26% | 11.92% | 749/146/102 |
+| 3,245 clips, 2 epochs (shipped) | 36.15% | 11.16% | 726/129/87 |
 
-The full adapter improved 79 of the 100 clips and worsened 11. It mostly
-teaches Cebuano function words the base model writes in Tagalog or drops:
-across those clips `nga` rose from 29 to 166 (175 in the references) as
-Tagalog `ng` fell from 62 to 0, `og` from 2 to 32 (41) and `usa` from 3 to
-38 (37). It also raises insertions, mostly by splitting a word in two
-(see below). On the 25-clip benchmark set it scores 37.83% against the
-base 50.38%, ahead of `medium` (43.95%) and `large-v3-turbo` (40.12%)
-without an adapter, at `small`'s speed.
+On an earlier build, 200 clips for one epoch scored 42.75% against a
+50.31% base, so most of the gain comes from more data.
+
+The shipped adapter improved 84 of the 100 clips and worsened 6. Against
+the one-epoch adapter it improved 39 and worsened 27, and on the 225 dev
+clips it scores 34.66% against 37.20% (1448/204/224 against 1538/226/249).
+It mostly teaches Cebuano function words the base model writes in Tagalog
+or drops: across the test clips `nga` rose from 28 to 170 (175 in the
+references) as Tagalog `ng` fell from 60 to 1, `og` from 2 to 27 (41) and
+`usa` from 3 to 36 (37). It also raises insertions, mostly by splitting a
+word in two (see below), though the second epoch halved immediate repeats
+such as `nga nga` from 15 to 7. On the 25-clip benchmark set it scores
+36.91% against the base 50.08%, ahead of `medium` (43.95%) and
+`large-v3-turbo` (40.12%) without an adapter, at `small`'s speed.
 
 A leading space on training targets, matching how Whisper writes text,
 made no measurable difference, so targets are encoded as written.
@@ -365,7 +376,7 @@ probability is above the threshold, whatever its log probability.
 
 | 25 or 100 clips, `small` | Before | After |
 | --- | ---: | ---: |
-| `ceb_ph` 25, Cebuano adapter | 42.11% | 37.98% |
+| `ceb_ph` 25, one-epoch Cebuano adapter | 42.11% | 37.98% |
 | `ceb_ph` 25, no adapter | 51.15% | 50.08% |
 | `fil_ph` 100, no adapter | 27.41% | 26.21% |
 | `fil_ph` 100, Filipino adapter | 24.15% | 23.39% |
@@ -373,8 +384,10 @@ probability is above the threshold, whatever its log probability.
 
 #### Where the extra Cebuano insertions come from
 
-Aligning each hypothesis against its reference (hyphens joined, as the
-scorer does) splits the adapter's insertions on the 100 test clips into:
+This analysis and the rejected fixes below were measured with the
+one-epoch adapter on an earlier build. Aligning each hypothesis against its
+reference (hyphens joined, as the scorer does) splits the adapter's
+insertions on the 100 test clips into:
 
 | Insertion | Base | Adapter |
 | --- | ---: | ---: |
@@ -391,7 +404,7 @@ Two fixes were measured on the 225 dev clips and rejected:
 
 | Change | WER | S/I/D |
 | --- | ---: | --- |
-| Adapter as shipped | 36.59% | 1528/206/246 |
+| One-epoch adapter | 36.59% | 1528/206/246 |
 | Damp a repeated word or word pair, logit penalty 2 | 36.44% | 1522/205/245 |
 | Same, penalty 4 | 36.53% | 1523/208/246 |
 | Same, penalty 8 | 36.64% | 1522/216/245 |
@@ -411,4 +424,5 @@ An adapter only fits the model it was trained on. It mostly corrects
 spelling and word choice the base model already almost gets right. It does
 not teach acoustics the encoder never learned, so start with clean clips
 that match how your users speak, and expect larger gains from more data than
-from more epochs.
+from more epochs: a second epoch over the same Cebuano clips gained about
+2 points, against 12 from the first.

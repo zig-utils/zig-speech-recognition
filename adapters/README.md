@@ -15,13 +15,14 @@ asr transcribe -m small -l ceb --lora adapters/ceb-small-fleurs.safetensors clip
 | --- | --- |
 | Base model | `small` (`ggml-small.bin`, f16, SHA-256 `1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b`) |
 | Target | `decoder.blocks.11.cross_attn.out`, rank 8, alpha 16 |
-| Training data | FLEURS `ceb_ph` train split, 3,243 clips of 30 s or less |
-| Training | `asr train -m small -l ceb --epochs 1 -t 8`, 2026-12-29 |
-| Size | 49 KB, SHA-256 `70308c1f10ca9f944db00295cefcecfd8db8b954afb2ce69f1b6eec3939627c7` |
+| Training data | FLEURS `ceb_ph` train split, 3,245 clips of 30 s or less |
+| Training | `asr train -m small -l ceb --epochs 2 -t 8 --shuffle-seed 7`, 2026-12-31, 118 minutes, 1.3 GB peak |
+| Size | 49 KB, SHA-256 `e16ef9cbb2dc8114e5901147cfe488abbb8ae09c1ff5706172b4c0edaaddd801` |
 
 On the first 100 FLEURS `ceb_ph` test clips with `-l ceb`, WER drops from
-50.31% to 38.26% and CER from 14.74% to 11.70%. Insertions rise from 106
-to 144, mostly words split in two. See
+49.46% to 36.15% and CER from 14.19% to 11.16%. Insertions rise from 87
+to 129, mostly words split in two. The first release, trained for one
+epoch, scored 38.26%. See
 [docs/philippine-languages.md](../docs/philippine-languages.md) for the
 recipe and full results.
 
